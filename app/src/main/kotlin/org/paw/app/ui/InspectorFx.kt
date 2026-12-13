@@ -50,6 +50,10 @@ internal fun InspectorFxTab(controller: SongController, trackId: Int, modifier: 
             }, onCancel = { picking = false })
             return@PanelBody
         }
+        androidx.compose.runtime.key(trackId) {
+            PresetBar(controller, trackId, track.effects)
+        }
+        VSpace(8.dp)
         track.effects.forEachIndexed { index, effect ->
             // Keyed so a card's slider state stays with its effect when the
             // chain reorders or loses one.

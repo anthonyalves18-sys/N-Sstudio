@@ -291,7 +291,7 @@ fun Song.snapDelta(delta: Long, grid: SnapGrid): Long {
 
 // ---- JSON (project.json) ----
 
-private fun Effect.toJson() = JSONObject().apply {
+internal fun Effect.toJson() = JSONObject().apply {
     put("plugin", pluginId)
     put("values", JSONArray(values.map { it.toDouble() }))
     put("bypass", bypass)
@@ -378,7 +378,7 @@ fun Song.toJson(): JSONObject = JSONObject().apply {
     // orphans those clip references but no audio.
 }
 
-private fun effectFromJson(o: JSONObject): Effect {
+internal fun effectFromJson(o: JSONObject): Effect {
     val values = o.getJSONArray("values")
     return Effect(
         pluginId = o.getString("plugin"),

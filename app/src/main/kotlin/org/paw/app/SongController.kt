@@ -1111,6 +1111,29 @@ class SongController(
 
     // ---- effects ----
 
+    internal var copiedChain by mutableStateOf<List<Effect>>(emptyList())
+        private set
+
+    internal fun copyChain(trackId: Int) {
+        copiedChain = song.track(trackId)?.effects.orEmpty().map { it.copy(values = it.values.toList()) }
+        message = "FX copied"
+    }
+
+    internal fun replaceChain(trackId: Int, chain: List<Effect>): Boolean {
+        val track = song.track(trackId) ?: return false
+        if (!org.paw.app.model.compatibleChain(chain, catalog)) {
+            message = "Missing or incompatible effect. Track unchanged."
+            return false
+        }
+        if (chain == track.effects) return true
+        val updated = track.copy(effects = chain.map { it.copy(values = it.values.toList()) })
+        pushUndo()
+        commit(song.withTrack(updated))
+        syncChain(updated)
+        return true
+    }
+
+
     fun addEffect(trackId: Int, plugin: PluginInfo) {
         val track = song.track(trackId) ?: return
         pushUndo()
