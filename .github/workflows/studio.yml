@@ -26,7 +26,8 @@ jobs:
       - name: Sign and verify
         env:
           STUDIO_KEY: ${{ secrets.STUDIO_KEY }}
-          EXPECTED: ${{ vars.STUDIO_CERT_SHA256 }}
+          # Public certificate from verified build 49055143560 (v0.7.0).
+          EXPECTED: f8eadc2b71fe69a4c2935a4654e0b348a2ef7f53e6528345b9fb67a122f62564
         run: |
           set -euo pipefail
           umask 077
@@ -36,11 +37,13 @@ jobs:
           unset STUDIO_KEY
           digest=$(/usr/bin/python3 tools/studio_certificate.py "$work")
           echo "Certificate SHA256 $digest"
-          if [[ -n "$EXPECTED" && "$EXPECTED" != "$digest" ]]; then exit 1; fi
+          if [[ "$EXPECTED" != "$digest" ]]; then exit 1; fi
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           "$signer" sign --key "$work/key.der" --cert "$work/cert.der" --out Studio.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$signer" verify --verbose --print-certs Studio.apk > verification.txt
           grep -F "Signer #1 certificate SHA-256 digest: $digest" verification.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging Studio.apk > manifest.txt
+          grep -F "package: name='com.anthonyalves.nosstudio' versionCode='8' versionName='0.8.0'" manifest.txt
           sha256sum Studio.apk
       - uses: actions/upload-artifact@v4
         with:

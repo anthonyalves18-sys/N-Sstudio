@@ -3,30 +3,52 @@
 #include <random>
 int main() {
     assert(tune::target(61.2f,0,1)==62 && tune::target(63.1f,0,2)==63);
-    for(int r:{44100,48000}) for(int type=0;type<9;++type) {
+    for(int r:{44100,48000}) for(int type=0;type<13;++type) {
         std::vector<float> x(2*r),y(x.size());
         double phase=0;
         std::mt19937 rng(15);
         for(int i=0;i<2*r;i++){
-            float hz=type==2 ? 84.f : type==3 ? 226.f : type==4 ? 448.f :
+            float hz=type>=9 ? 226.f : type==2 ? 84.f : type==3 ? 226.f : type==4 ? 448.f :
                 type==5 ? 220+4*std::sin(33.*i/r) : (i/(r/5))%2 ? 226.f : 335.f;
             phase+=hz*2*M_PI/r;
             x[i]=type==0 ? 0 : type==1 ? (float(rng())/rng.max()-.5f)*.2f :
                 type==7 ? float(i==r) : std::sin(phase)*.4f;
+        }
+        if (type==9) for (int i=0;i<2*r;i++) {
+            float t=float(i-r)/r;
+            x[i]*=.1f+.9f*std::exp(-100*t*t);
         }
         WavWriter w;
         assert(w.open("/tmp/nos-in.wav",r,WavWriter::Format::Float32));
         w.writeSamples((uint8_t*)x.data(),x.size()*4);
         assert(w.finalize());
         float p[]={0,0,100,0,0,0,float(type==8)};
+        if (type==10) p[5]=50;
+        if (type==11) { p[4]=100; p[3]=90; p[2]=60; }
         std::vector<float> data;
-        assert(tune::render("/tmp/nos-in.wav","/tmp/nos-out.wav",p,1,data));
+        assert(tune::render("/tmp/nos-in.wav","/tmp/nos-out.wav",p,type==12 ? 0 : 1,data));
         WavReader rd;
         std::string err;
         assert(rd.open("/tmp/nos-out.wav",err) && rd.frames()==2*r);
         assert(rd.readFrames(0,2*r,y.data(),1)==2*r);
         for(float v:y) assert(std::isfinite(v) && std::abs(v)<=1);
         if(type<2 || type==7) assert(x==y);
+        if (type==10 || type==12) assert(x==y);
+        if (type==9) {
+            auto centre=[&](const auto& v){
+                double energy=0, weighted=0;
+                for (int i=0;i<2*r;i++) { energy+=v[i]*v[i]; weighted+=i*v[i]*v[i]; }
+                return weighted/energy;
+            };
+            double residual=(centre(y)-centre(x))*1000/r;
+            printf("voiced envelope offset %.3f ms\n",residual);
+            assert(std::abs(residual)<5);
+        }
+        if (type==5) for(int j=15;j<180;j++) assert(data[2*j+1]>214 && data[2*j+1]<226);
+        if (type==6 || type==8) for(int j=10;j<200;j+=20) {
+            assert(std::abs(data[2*j+1]-((j/20)%2 ? 226 : 335))<1);
+            assert(std::abs(tune::detect(y.data()+(j-2)*r/100,r/25,r)-((j/20)%2 ? 220 : 329.63))<6);
+        }
         float hz=tune::detect(y.data()+r,r/25,r);
         if(type>=2 && type<=4) { int first=0,last=0,n=0; for(int i=r/2;i<r*3/2;i++) if(y[i-1]<0 && y[i]>=0){ if(!n++) first=i; last=i; } hz=float(n-1)*r/(last-first); }
         printf("%d test %d input %.2f output %.2f\n",r,type,data[201],hz);

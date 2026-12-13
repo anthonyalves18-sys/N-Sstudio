@@ -61,7 +61,7 @@ struct Frame { float hz=0, shift=0, wet=0; int note=0; };
 // Worker only. Analyse once, then drive the shifter at its processing time.
 // Keep dry and wet samples on the original take clock including both ends.
 inline bool render(const std::string& input, const std::string& output, const float *p,
-                   float mix, std::vector<float>& indicators) {
+                   float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled = {}) {
     WavReader reader;
     WavWriter writer;
     std::string error;
@@ -78,6 +78,7 @@ inline bool render(const std::string& input, const std::string& output, const fl
     indicators.clear();
     indicators.push_back(float(hop));
     for (size_t i=0; i<curve.size(); ++i) {
+        if (cancelled && i%32==0 && cancelled()) return false;
         Frame& f=curve[i];
         int64_t start=std::clamp<int64_t>(int64_t(i)*hop-2*hop,0,std::max<int64_t>(0,frames-4*hop));
         if (reader.readFrames(start,4*hop,window.data(),1)!=std::min<int64_t>(frames,4*hop)) return false;
@@ -108,6 +109,7 @@ inline bool render(const std::string& input, const std::string& output, const fl
     std::vector<float> inputBlock(hop*channels),dry(hop*channels),result(hop*channels);
     std::vector<std::vector<float>> src(channels,std::vector<float>(hop)),dst=src;
     for (int64_t pos=0; pos<frames+delay; pos+=hop) {
+        if (cancelled && (pos/hop)%32==0 && cancelled()) return false;
         std::fill(inputBlock.begin(),inputBlock.end(),0.f);
         if (pos<frames && reader.readFrames(pos,hop,inputBlock.data(),channels)!=std::min<int64_t>(hop,frames-pos)) return false;
         for (int i=0;i<hop;i++) for (int c=0;c<channels;c++) src[c][i]=inputBlock[i*channels+c];

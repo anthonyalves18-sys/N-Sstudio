@@ -106,11 +106,11 @@ struct Biquad {
         return y;
     }
 
-    void setLowShelf(float freq, float gainDb, float rate, float q = 1.f/kSqrt2) {
+    void setLowShelf(float freq, float gainDb, float rate, float q = 0.f) {
         const float A = std::pow(10.0f, gainDb * 0.025f);
         const float w0 = 2.0f * kPi * freq / rate;
         const float cw = std::cos(w0);
-        const float alpha = std::sin(w0) / (2.f*q);
+        const float alpha = q>0 ? std::sin(w0)/(2.f*q) : std::sin(w0)*.5f*kSqrt2;
         const float beta = 2.0f * std::sqrt(A) * alpha;
         const float ap1 = A + 1.0f, am1 = A - 1.0f;
         normalise(A * (ap1 - am1 * cw + beta),
@@ -121,11 +121,11 @@ struct Biquad {
                   ap1 + am1 * cw - beta);
     }
 
-    void setHighShelf(float freq, float gainDb, float rate, float q = 1.f/kSqrt2) {
+    void setHighShelf(float freq, float gainDb, float rate, float q = 0.f) {
         const float A = std::pow(10.0f, gainDb * 0.025f);
         const float w0 = 2.0f * kPi * freq / rate;
         const float cw = std::cos(w0);
-        const float alpha = std::sin(w0) / (2.f*q);
+        const float alpha = q>0 ? std::sin(w0)/(2.f*q) : std::sin(w0)*.5f*kSqrt2;
         const float beta = 2.0f * std::sqrt(A) * alpha;
         const float ap1 = A + 1.0f, am1 = A - 1.0f;
         normalise(A * (ap1 + am1 * cw + beta),
@@ -146,6 +146,12 @@ struct Biquad {
     }
 
     void normalise(float b0, float b1, float b2, float a0, float a1, float a2) {
+        // Explicit identity avoids cancellation error on FMA-capable targets.
+        if (b0==a0 && b1==a1 && b2==a2) {
+            mB0=1;
+            mB1=mB2=mA1=mA2=0;
+            return;
+        }
         mB0 = b0 / a0;
         mB1 = b1 / a0;
         mB2 = b2 / a0;

@@ -76,8 +76,8 @@ internal class Tuning(private val dir: File, private val project: File) {
                             val file = File.createTempFile("tune-", ".wav", dir)
                             try {
                                 val readings = Engine.tuneTake(File(project, take).absolutePath,
-                                    file.absolutePath, request.fx.values.toFloatArray(), request.fx.mix)
-                                    ?: error("Render failed")
+                                    file.absolutePath, request.fx.values.toFloatArray(), request.fx.mix) { !isActive }
+                                    ?: run { ensureActive(); error("Render failed") }
                                 results[take] = Result(file, readings)
                             } finally {
                                 if (take !in results) file.delete()

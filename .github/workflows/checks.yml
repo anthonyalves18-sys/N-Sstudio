@@ -5,7 +5,6 @@ on:
     branches: [studio-signing]
 
 permissions:
-  actions: read
   contents: read
 
 jobs:
@@ -48,21 +47,3 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash tools/check-audio.sh
-
-  baseline:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: 49055143560
-          github-token: ${{ github.token }}
-          name: Studio-signed
-          path: stable
-      - name: Verify original signed 0.7.0
-        run: |
-          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$signer" verify --print-certs stable/Studio.apk > stable.txt
-          digest=$(awk '/Signer #1 certificate SHA-256 digest:/ { print $NF }' stable.txt)
-          test "${#digest}" = 64
-          echo "::notice::Stable certificate $digest"
-          sha256sum stable/Studio.apk

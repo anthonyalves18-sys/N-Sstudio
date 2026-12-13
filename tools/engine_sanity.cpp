@@ -341,6 +341,15 @@ static void testEffectHost() {
           "flat EQ chain is bit-exact unity");
     delete chain;
 
+    chain=host.buildChain({"builtin:nos_tune","builtin:paw_comp"}, {{},{-40,8,1,100,0}}, {}, {}, 48000,512);
+    check(chain && chain->unitCount()==1,"offline tuning stays out of real-time chain");
+    buf=ref;
+    chain->process(buf.data(),512);
+    check(chain->compressorLevel(1)<.5f && chain->compressorLevel(0)==1.f,"meter reads the correct slot after offline tuning");
+    chain->setUnitState(1,true,1);
+    check(chain->compressorLevel(1)==1.f,"bypassed compressor meter is idle");
+    delete chain;
+
     // EQ3 controls: low dB, mid dB, mid Hz, high dB. A hot low shelf makes
     // the unit audibly non-unity for the blend/bypass checks below.
     const std::vector<std::vector<float>> hotEq = {{12.0f, 0.0f, 1000.0f, 0.0f}};

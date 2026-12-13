@@ -5,7 +5,7 @@ import androidx.compose.runtime.Immutable
 object Engine {
     external fun eqResponse(settings: FloatArray, rate: Int): FloatArray
     external fun compression(gen: Long, trackId: Int, index: Int): Float
-    external fun tuneTake(input: String, output: String, settings: FloatArray, mix: Float): FloatArray?
+    external fun tuneTake(input: String, output: String, settings: FloatArray, mix: Float, stop: java.util.function.BooleanSupplier): FloatArray?
     init {
         System.loadLibrary("paw-engine")
     }
