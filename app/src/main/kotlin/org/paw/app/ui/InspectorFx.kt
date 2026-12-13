@@ -1,6 +1,8 @@
 package org.paw.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,14 +59,21 @@ internal fun InspectorFxTab(controller: SongController, ui: SongUi, trackId: Int
             PresetBar(controller, trackId, track.effects)
         }
         VSpace(8.dp)
-        track.effects.forEachIndexed { index, effect ->
-            // Keyed so a card's slider state stays with its effect when the
-            // chain reorders or loses one.
-            androidx.compose.runtime.key(index, effect.pluginId) {
-                EffectCard(controller, ui, trackId, index)
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth>=520.dp
+            val rack: @Composable () -> Unit = {
+                track.effects.forEachIndexed { index, effect ->
+                    androidx.compose.runtime.key(index, effect.pluginId) {
+                        Column(if(wide) Modifier.width(272.dp) else Modifier.fillMaxWidth()) {
+                            EffectCard(controller,ui,trackId,index)
+                        }
+                    }
+                }
             }
-            VSpace(8.dp)
+            if(wide) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) { rack() }
+            else Column(verticalArrangement=Arrangement.spacedBy(8.dp)) { rack() }
         }
+        VSpace(8.dp)
         AppButton(
             "+ Add effect",
             onClick = { picking = true },

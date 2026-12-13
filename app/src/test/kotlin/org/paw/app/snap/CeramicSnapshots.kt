@@ -62,4 +62,6 @@ class CeramicSnapshots : SnapshotBase() {
     fun eq() = editor("04-eq",4,"builtin:nos_eq7",true)
     @Test @Config(qualifiers="w880dp-h490dp-240dpi")
     fun comp() = editor("04-compressor",1,"builtin:paw_comp")
+    @Test @Config(qualifiers="w344dp-h810dp-240dpi")
+    fun reverb() = editor("05-reverb",2,"builtin:paw_reverb")
 }

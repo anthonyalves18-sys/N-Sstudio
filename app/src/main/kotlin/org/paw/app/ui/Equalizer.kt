@@ -74,7 +74,7 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
             Offset(0f,y(db.toFloat())*h), Offset(w,y(db.toFloat())*h))
         for (hz in listOf(100f,1000f,10000f)) drawLine(Colors.line,Offset(x(hz)*w,0f),Offset(x(hz)*w,h))
         for (i in 1..curve.lastIndex) {
-            drawLine(Colors.green, Offset((i-1)*w/curve.lastIndex, y(curve[i-1])*h),
+            drawLine(Ceramic.ink, Offset((i-1)*w/curve.lastIndex, y(curve[i-1])*h),
                 Offset(i*w/curve.lastIndex, y(curve[i])*h), 2.dp.toPx())
         }
         for (i in 0..6) {
@@ -84,7 +84,7 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
                 Offset(x(v[b+2])*w, y(if (v[b+1]<3f) v[b+3] else 0f)*h))
         }
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         for (label in listOf("20 Hz","200","2k","20k")) Text(label, style = DimStyle)
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -179,11 +179,12 @@ fun SongScreen(
         val compact = maxWidth < COMPACT_WIDTH
         val short = maxHeight < SHORT_HEIGHT && maxWidth >= 640.dp
         val dense = maxWidth < 480.dp
+        val singleRow = maxWidth >= 650.dp
         val panel = ui.panel
 
         Column(Modifier.fillMaxSize().background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
             SongTopBar(controller, ui, stepBack, onOpenSettings, onRename, short = short, dense=dense)
-            TransportBar(controller, ui, tl, compact, maxWidth >= 650.dp)
+            TransportBar(controller, ui, tl, compact, singleRow)
             // A short window keeps the tabs in the top bar, so the lanes keep their height.
             if (!short) ModeBar(ui, Modifier.fillMaxWidth())
 
