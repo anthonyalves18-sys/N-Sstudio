@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Mixdown WAVs in each song's folder under Documents/PAW, for the share sheet. -->
-    <external-path name="songs" path="Documents/PAW" />
-    <!-- Songs not yet moved out of Android/data/org.paw.app/files. -->
+    <!-- Mixdown WAVs in each song's folder under Documents/NôS Studio, for the share sheet. -->
+    <external-path name="songs" path="Documents/NôS Studio" />
+    <!-- Songs not yet moved out of app-specific storage. -->
     <external-files-path name="files" path="." />
 </paths>

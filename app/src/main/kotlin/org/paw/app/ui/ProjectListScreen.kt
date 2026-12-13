@@ -69,7 +69,7 @@ fun ProjectListScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "PAW!",
+                    "NôS Studio",
                     style = TitleStyle.copy(color = Colors.accent, fontSize = 26.sp),
                     modifier = Modifier.weight(1f),
                 )
@@ -86,7 +86,7 @@ fun ProjectListScreen(
 
             val listState = rememberLazyListState()
             when {
-                loading -> Text("Moving songs to Documents/PAW…", style = DimStyle)
+                loading -> Text("Moving songs to Documents/NôS Studio…", style = DimStyle)
                 empty -> FirstRun(onCreate, Modifier.weight(1f).fillMaxWidth())
                 else -> LazyColumn(
                     Modifier.weight(1f).scrollCues(listState, vertical = true),

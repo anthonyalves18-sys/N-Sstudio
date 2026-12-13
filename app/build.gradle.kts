@@ -10,7 +10,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "org.paw.app"
+        applicationId = "com.anthonyalves.nosstudio"
         minSdk = 31
         targetSdk = 36
         versionCode = 6
@@ -33,9 +33,7 @@ android {
     }
 
     // Release signing reads keystore.properties in the project root (storeFile,
-    // storePassword, keyAlias, keyPassword). The file is untracked. Without it
-    // the release build falls back to the debug key, which is fine for local
-    // testing and wrong for anything published.
+    // storePassword, keyAlias, keyPassword). Without it release stays unsigned.
     val keystoreProps = rootProject.file("keystore.properties")
     if (keystoreProps.exists()) {
         val props = Properties().apply { keystoreProps.inputStream().use { load(it) } }
@@ -48,10 +46,11 @@ android {
     }
 
     buildTypes {
+        debug { applicationIdSuffix = ".debug" }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
-                ?: signingConfigs.getByName("debug")
+
         }
     }
 

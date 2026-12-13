@@ -6,14 +6,14 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
-        android:label="PAW"
+        android:label="NôS Studio"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <!-- Both orientations are supported; layouts adapt via BoxWithConstraints.
              configChanges keeps rotation from recreating the activity (and the
              audio engine with it). -->
         <activity
-            android:name=".MainActivity"
+            android:name="org.paw.app.MainActivity"
             android:exported="true"
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
@@ -25,7 +25,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="org.paw.app.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

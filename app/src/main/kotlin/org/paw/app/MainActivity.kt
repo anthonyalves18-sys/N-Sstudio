@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
                     if (failed > 0) {
                         Toast.makeText(
                             this@MainActivity,
-                            "$failed song(s) could not be moved to Documents/PAW",
+                            "$failed song(s) could not be moved to Documents/NôS Studio",
                             Toast.LENGTH_LONG,
                         ).show()
                     }
@@ -317,7 +317,7 @@ class MainActivity : ComponentActivity() {
                         }
                         OptionsScreen(
                             prefs = prefs,
-                            songsPath = "Internal storage / Documents / PAW",
+                            songsPath = "Internal storage / Documents / NôS Studio",
                             effectsPath = File(getExternalFilesDir(null), "effects").absolutePath,
                             onBack = back,
                             backLabel = if (c != null) "Song" else "Songs",
@@ -331,7 +331,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shareWav(file: File) {
-        val uri = FileProvider.getUriForFile(this, "org.paw.app.fileprovider", file)
+        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "audio/wav"
             putExtra(Intent.EXTRA_STREAM, uri)

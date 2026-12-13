@@ -1,0 +1,44 @@
+name: NôS Studio signed APK
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "cmake;3.31.5" "ndk;28.2.13676358"
+      - run: bash ./gradlew --no-daemon assembleRelease
+      - name: Sign and verify
+        env:
+          STUDIO_KEY: ${{ secrets.STUDIO_KEY }}
+          EXPECTED: ${{ vars.STUDIO_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -f "$work/key.der" "$work/cert.der"' EXIT
+          printf %s "${STUDIO_KEY:?Missing STUDIO_KEY}" | base64 -d > "$work/key.der"
+          unset STUDIO_KEY
+          digest=$(/usr/bin/python3 tools/studio_certificate.py "$work")
+          echo "Certificate SHA256 $digest"
+          if [[ -n "$EXPECTED" && "$EXPECTED" != "$digest" ]]; then exit 1; fi
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --key "$work/key.der" --cert "$work/cert.der" --out Studio.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify --verbose --print-certs Studio.apk > verification.txt
+          grep -F "Signer #1 certificate SHA-256 digest: $digest" verification.txt
+          sha256sum Studio.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Studio-signed
+          path: Studio.apk
+          if-no-files-found: error

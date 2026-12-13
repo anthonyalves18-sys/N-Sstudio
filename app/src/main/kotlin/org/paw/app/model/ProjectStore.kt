@@ -11,13 +11,13 @@ import org.json.JSONObject
 // is no explicit save. Writes go through a temp file so a crash mid-write
 // can't corrupt the last good manifest, and takes are never touched here.
 //
-// Songs live in Documents/PAW, where the Files app and a computer over USB
+// Songs live in Documents/NôS Studio, where the Files app and a computer over USB
 // can find them. Older installs kept them in the app's private folder;
 // migrate() brings those over.
 class ProjectStore(
     context: Context,
     val root: File = File(
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "PAW",
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "NôS Studio",
     ),
 ) {
     private val legacyRoot: File = File(context.getExternalFilesDir(null), "projects")
