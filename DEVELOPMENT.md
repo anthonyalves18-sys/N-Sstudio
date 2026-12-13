@@ -2,6 +2,25 @@
 
 Reviewed 2026-12-13 against [main at cc210ed](https://github.com/anthonyalves18-sys/N-Sstudio/tree/cc210ed0f3d6bb036838755f8ce78af8b9573a25). This is a planning baseline. Release boundaries below are recommendations.
 
+## 0.9.1 · UI refinement and experimental vocal editor (10)
+
+[Before and after, usage, measurements and physical test checklist](docs/v091/README.md) · [Design and upstream review](DESIGN_SYSTEM.md)
+
+The stable [0.9.0 source](https://github.com/anthonyalves18-sys/N-Sstudio/tree/v0.9.0) is the exact signed commit 7e66064. A rollback requires a same-signer rebuild above the installed version code. Do not uninstall. Back up project directories before experimenting with pitch edits. Older versions cannot preserve newer region metadata when re-saving.
+
+The library uses real clip placement and project modification times. Resting lanes are shorter and focus expands one track. The track links distinguish empty, enabled and bypassed states. Opening Tune alone leaves the track untouched. New Tune slots follow project harmony until overridden. Older tracks and imported full presets keep their explicit harmony. A normal preset retains the dedicated Tune slot. A preset with Tune supplies one first slot. The conventional picker cannot insert another. Existing full chain presets remain available and include Tune settings. Manual note locks belong to the project's track and take and never travel with a preset.
+
+The existing offline render worker processes the original recording once per render. The optional source-frame locks blend a manual correction trajectory with the automatic trajectory and meet adjacent locks at a common midpoint. The dry path, original sample count and Signalsmith latency handling are unchanged. A second detection pass measures the actual rendered file before conventional FX. No new real-time callback work. A replaced render invalidates the displayed output and playback uses dry audio until ready. An export attempt during rendering asks the user to retry or bypass Tune.
+
+Manual selection is the first supported workflow. Tap a voiced location for a starting window, adjust the range and choose a target. Scale steps are the default. Chromatic and fractional targets are optional. Region strength, transition width, split, merge, reset and undo are supported. The loop uses song settings and the solo switch uses track settings. This is not automatic note segmentation. Independent drift, vibrato, and formant shaping remain deferred. The existing formant preservation switch is global per track. A fixed source interval is shared by copies on that track. Whole takes render again after edits. Automatic scale membership is not a judgement of harmony or performance.
+
+Debug and release compilation, the UI and model test suite, native audio checks and 15 screen renders passed. The automatic Tune comparison against the stable tag matched all 24 synthetic cases byte for byte. Fold6 installation, sustained device load and perceptual quality remain untested.
+
+[Signed update](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49114692533/artifacts/16677120446) from 01e402b verified as com.anthonyalves.nosstudio version 0.9.1 (10). [Automated checks](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49114656749) and [full-size preview archive](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49114656749/artifacts/16675649430).
+
+- Signer SHA-256 `f8eadc2b71fe69a4c2935a4654e0b348a2ef7f53e6528345b9fb67a122f62564`
+- Studio.apk SHA-256 `681830c5fc8ec44975a76fe52386f28a8743dc263df20d244a8e6619437ed4e3`
+
 ## 0.9.0 Ceramic Edition
 
 [Design system](DESIGN_SYSTEM.md) · [11 screenshots, usage and Fold6 test plan](docs/ceramic/README.md) · [Automated checks](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49106800487)
