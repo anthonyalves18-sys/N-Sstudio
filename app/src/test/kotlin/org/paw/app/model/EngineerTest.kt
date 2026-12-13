@@ -126,4 +126,30 @@ class EngineerTest {
         assertTrue(a.json.getBoolean("ok"))
         assertEquals(16,a.output)
     }
+
+    @Test fun reviewSpansCoverEveryFrameAndUseActualStems()=runBlocking {
+        val focus=Span(137,48000L*275)
+        val parts=reviewRanges(focus,3)
+        assertEquals(focus.from,parts.first().from)
+        assertEquals(focus.until,parts.last().until)
+        assertTrue(parts.zipWithNext().all {(a,b)->a.until==b.from})
+        assertTrue(parts.all { it.size*4<=330L*RATE })
+        val provider=Provider {_,audio,_->
+            assertEquals(2,audio.size)
+            assertTrue(audio.last().label.contains("Dry Vocal"))
+            assertTrue(audio.last().bytes.size>44)
+            response()
+        }
+        assertEquals(song,runner(provider,Mission.Review).run().versions.single().song)
+    }
+
+    @Test fun selectiveRollbackPreservesManualChanges() {
+        val original=song.withTrack(song.tracks.first().copy(effects=listOf(Effect(plugin.id,listOf(0f)))))
+        val accepted=original.withTrack(original.tracks.first().copy(gain=.7f,effects=listOf(Effect(plugin.id,listOf(-3f)))))
+        val manual=accepted.withTrack(accepted.tracks.first().copy(gain=.85f))
+        val undo=rejections(original,accepted,manual,catalog).single().second
+        assertEquals(.85f,undo.tracks.first().gain)
+        assertEquals(original.tracks.first().effects,undo.tracks.first().effects)
+        assertTrue(rejections(original,accepted,undo,catalog).isEmpty())
+    }
 }

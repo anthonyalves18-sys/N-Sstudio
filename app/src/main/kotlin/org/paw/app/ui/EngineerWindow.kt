@@ -119,6 +119,7 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
     val compare=d.task==Mission.Compare
     val master=d.task==Mission.Master
     val required=when(d.task) {
+        Mission.Review->reviewRanges(if(d.focus) Span(c.song.loopStart,c.song.loopEnd) else Span(0,c.song.endFrame),d.tracks.size).size
         Mission.Both->2*(1+d.passes)
         Mission.Mix,Mission.Master,Mission.Refine->1+d.passes
         else->1
@@ -139,7 +140,8 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
         label={Text("Direction")},placeholder={Text("Bring the lead forward without losing its texture.")})
     Toggle("Lock Vocal Tune",d.pitchLock,Colors.accent,{d.pitchLock=!d.pitchLock})
     if(c.song.loopEnd>c.song.loopStart) Toggle("Listen to loop only",d.focus,Colors.accent,{d.focus=!d.focus})
-    Text("Excerpts guide project-wide fader and effect changes. Local measurements cover the full song. No section automation.",style=DimStyle)
+    Text(if(d.task==Mission.Review) "Reviews the entire selected range in synchronized windows. Timestamps are approximate."
+        else "Sampled excerpts guide global changes. Use Review Vocal Performance for complete coverage. Local meters run on the full song.",style=DimStyle)
     if(!c.engineerIdle()) Text("Stop playback and finish recording or exporting first.",style=NameStyle)
     if(d.requests<required || d.limits()==null) Text("Increase the request limit or correct your budget in Settings.",style=NameStyle)
     if(!d.hasKey) Text("Save a Gemini key in Settings first.",style=NameStyle)
@@ -165,7 +167,7 @@ private fun stamp(frames:Long):String {
     if(report==null) {Text("Run a session to see its report.",style=BodyStyle);return}
     Choice("History",d.sessions.map {Date(it.lastModified()).toString()},d.selected) {d.load(it)}
     Text("Listening assessment  /  Gemini",style=NameStyle)
-    Text(report.notes.firstOrNull().orEmpty(),style=BodyStyle)
+    report.notes.filter {it.contains("Remaining · ")}.forEach { Text(it,style=BodyStyle) }
     Text("Vocal review  /  approximate timing",style=NameStyle)
     if(report.regions.isEmpty()) Text("No verified clip locations returned. Unheard sections are unassessed.",style=DimStyle)
     report.regions.forEach {r->
@@ -191,7 +193,18 @@ private fun stamp(frames:Long):String {
     }
     Text(report.notes.lastOrNull().orEmpty(),style=MonoDimStyle)
     Text("Accepted changes · "+report.changes.size,style=NameStyle)
+    report.notes.filter {it.startsWith("Rejected ") || it.endsWith("retained the previous sound.")}.forEach {Text(it,style=DimStyle)}
     report.changes.forEach {Text(it,style=BodyStyle)}
     AppButton(if(details) "Hide details" else "Measurements & decision history",{details=!details})
-    if(details) report.notes.drop(1).forEach {Text(it,style=BodyStyle)}
+    if(details) {
+        val last=report.versions.last()
+        val first=report.versions.first()
+        val current=d.c.song
+        val options=remember(report,current,d.c.catalog) {rejections(first.song,last.song,current,d.c.catalog)}
+        if(options.isNotEmpty()) Text("Reject a change  /  cached previews stay unchanged",style=NameStyle)
+        options.forEach { (label,version)->
+            AppButton(label,{if(current==d.c.song) d.restore(last.copy(name=label,song=version))},padding=6.dp)
+        }
+        report.notes.drop(1).forEach {Text(it,style=BodyStyle)}
+    }
 }

@@ -25,6 +25,13 @@ internal fun excerpts(span:Span,budget:Long):List<Span> {
         Span(a,a+width)
     }
 }
+internal fun reviewRanges(focus:Span,tracks:Int):List<Span> {
+    // At most 330 seconds combined per request. Equal subdivisions avoid a tiny last window.
+    val capacity=minOf(RATE*110L,RATE*330L/(tracks+1))
+    val count=((focus.size+capacity-1)/capacity).toInt().coerceAtLeast(1)
+    return List(count) {i->Span(focus.from+focus.size*i/count,focus.from+focus.size*(i+1)/count)}
+}
+
 internal class SessionRunner(private val original:Song,private val catalog:List<PluginInfo>,private val brief:Brief,
     private val budget:Budget,private val dir:File,private val bounce:Bounce,private val status:(String)->Unit,
     private val analyze:(suspend (File,Boolean,Reading)->Reading)?=null) {
@@ -46,37 +53,44 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         return Version(name,s,f,analyze?.invoke(f,voice,reading) ?: reading)
     }
     private suspend fun sounds(v:Version,spans:List<Span>)=spans.map {Sound(v.name+" · timeline "+it,excerpt(v.file,it))}
-    private suspend fun sources():List<Sound> {
+    private val stems=mutableMapOf<Int,Version>()
+    private suspend fun sources(range:Span=focus,continuous:Boolean=false):List<Sound> {
+        heard.clear()
         val compare=brief.task==Mission.Compare
-        val stems=original.tracks.filter { it.kind==TRACK_AUDIO && it.clips.any { c->c.end>focus.from && c.start<focus.until } }
-        guard(stems.isNotEmpty(),"Import audio in the selected range first.")
+        val available=original.tracks.filter { it.kind==TRACK_AUDIO && it.clips.any { c->c.end>range.from && c.start<range.until } }
+        if(available.isEmpty() && continuous) return emptyList()
+        guard(available.isNotEmpty(),"Import audio in the selected range first.")
         val list=if(compare) brief.compare.map { (id,cid)->
-            val t=stems.single {it.id==id}
+            val t=available.single {it.id==id}
             t.copy(clips=listOf(t.clips.single {it.id==cid}))
-        } else stems
+        } else available
         val result=mutableListOf<Sound>()
         val allowance=minOf(110L*RATE,270L*RATE/list.size)
         for((i,t) in list.withIndex()) {
             val clean=t.copy(effects=emptyList(),gain=1f,pan=0f,mute=false,solo=false)
             val s=original.copy(tracks=listOf(clean),master=Track(MASTER_TRACK_ID,"Master"),patterns=emptyList())
             val label=if(compare) "Take "+(i+1)+" clip "+t.clips.single().id else if(t.id==brief.backing) "Backing" else "Vocal"
-            val v=render("Dry "+label+" track "+t.id,s,true,compare || t.id!=brief.backing)
-            measurements.add(v.name+" "+v.reading.metrics)
+            val v=stems[t.id] ?: render("Dry "+label+" track "+t.id,s,true,compare || t.id!=brief.backing).also {
+                measurements.add(it.name+" "+it.reading.metrics)
+                if(continuous) stems[t.id]=it
+            }
             val pieces=t.clips.sortedBy {it.start}.mapNotNull {
-                val span=Span(maxOf(focus.from,it.start),minOf(focus.until,it.end))
+                val span=Span(maxOf(range.from,it.start),minOf(range.until,it.end))
                 if(span.size>=3) span else null
             }
-            val spans=pieces.flatMap {excerpts(it,allowance/pieces.size.coerceAtLeast(1))}
+            if(pieces.isEmpty()) continue
+            val spans=if(continuous) listOf(Span(pieces.minOf {it.from},pieces.maxOf {it.until}))
+                else pieces.flatMap {excerpts(it,allowance/pieces.size)}
             guard(spans.size in 1..80,"Too many edits. Select a shorter loop.")
             result+=sounds(v,spans)
             heard[t.id]=heard[t.id].orEmpty()+spans
-            v.file.delete()
+            if(!continuous) v.file.delete()
         }
         return result
     }
-    private suspend fun ask(base:Version,candidate:Version?,stage:String,canEdit:Boolean,extra:List<Sound>):JSONObject {
+    private suspend fun ask(base:Version,candidate:Version?,stage:String,canEdit:Boolean,extra:List<Sound>,mixSpans:List<Span> = windows):JSONObject {
         val input=mutableListOf<Sound>()
-        input+=sounds(base,windows)
+        input+=sounds(base,mixSpans)
         if(candidate!=null) input+=sounds(candidate,windows)
         input+=extra
         val s=candidate?.song ?: base.song
@@ -105,6 +119,9 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         require(answer.words("verdict") in listOf("keep","accept","reject"))
         require(canEdit || answer.getJSONArray("edits").length()==0)
         notes.add(stage+" · "+answer.words("assessment")+"\n"+answer.words("strategy")+"\nRemaining · "+answer.words("remaining"))
+        if(extra.isNotEmpty()) {
+            notes.add("Heard · "+input.joinToString(" / ") {it.label})
+        }
         if(extra.isNotEmpty()) for(row in answer.getJSONArray("regions").rows()) {
             advice(original,row,heard)?.let {regions.add(it)}
         }
@@ -141,9 +158,20 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         guard(brief.task!=Mission.Compare || brief.compare.distinct().size==2,"Choose two different clips.")
         val base=render("Original",original)
         versions.add(base)
-        val dry=if(brief.task==Mission.Master) emptyList() else sources()
+        if(brief.task==Mission.Review) {
+            val ranges=reviewRanges(focus,original.tracks.count {it.kind==TRACK_AUDIO && it.clips.isNotEmpty()})
+            guard(ranges.size<=budget.limits.requests,"Increase request limit or review a shorter loop.")
+            for((i,range) in ranges.withIndex()) {
+                val parts=sources(range,true)
+                if(parts.isNotEmpty()) ask(base,null,"Vocal review "+(i+1)+"/"+ranges.size,false,parts,listOf(range))
+            }
+            stems.values.forEach {it.file.delete()}
+            guard(notes.isNotEmpty(),"No audio clips in this range.")
+        }
+        val dry=if(brief.task in listOf(Mission.Master,Mission.Review)) emptyList() else sources()
         when(brief.task) {
             Mission.Both -> {stage("Mix",dry);stage("Master",emptyList())}
+            Mission.Review -> Unit
             Mission.Master -> stage("Master",emptyList())
             Mission.Mix,Mission.Refine -> stage("Mix",dry)
             else -> ask(base,null,brief.task.label,false,dry)

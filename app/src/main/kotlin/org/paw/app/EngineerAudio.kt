@@ -6,6 +6,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlin.math.*
 
 // Offline only. Accept exactly the stereo PCM16 RIFF layout produced by Mixdown.cpp.

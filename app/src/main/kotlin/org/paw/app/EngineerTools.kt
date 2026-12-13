@@ -155,3 +155,39 @@ internal fun restoreMix(current:Song,snapshot:Song,catalog:List<PluginInfo>):Son
     }
     return result
 }
+
+// Offer reversions only while the relevant field still matches the accepted result.
+// A changed topology must be restored as a chain so a slot never points at another plugin.
+internal fun rejections(before:Song,after:Song,now:Song,plugins:List<PluginInfo>):List<Pair<String,Song>> = buildList {
+    for(t in now.tracks+now.master) {
+        val a=before.track(t.id) ?: continue
+        val b=after.track(t.id) ?: continue
+        if(t.clips!=a.clips || b.clips!=a.clips || a.kind!=t.kind) continue
+        val label=t.name+" · "
+        if(a.gain!=b.gain && t.gain==b.gain) add(label+"gain" to now.withTrack(t.copy(gain=a.gain)))
+        if(a.pan!=b.pan && t.pan==b.pan) add(label+"pan" to now.withTrack(t.copy(pan=a.pan)))
+        val ids=b.effects.map {it.pluginId}
+        if(a.effects==b.effects || t.effects.map {it.pluginId}!=ids) continue
+        if(a.effects.map {it.pluginId}!=ids || ids.distinct().size!=ids.size) {
+            if(t.effects==b.effects) add(label+"FX chain" to now.withTrack(t.copy(effects=a.effects)))
+            continue
+        }
+        for(i in ids.indices) {
+            val old=a.effects[i]
+            val accepted=b.effects[i]
+            val live=t.effects[i]
+            val info=plugins.find {it.id==ids[i]} ?: continue
+            fun revert(title:String,effect:Effect) {
+                val chain=t.effects.toMutableList()
+                chain[i]=effect
+                add(label+info.name+" · "+title to now.withTrack(t.copy(effects=chain)))
+            }
+            if(old.mix!=accepted.mix && live.mix==accepted.mix) revert("wet",live.copy(mix=old.mix))
+            if(old.bypass!=accepted.bypass && live.bypass==accepted.bypass) revert("bypass",live.copy(bypass=old.bypass))
+            if(listOf(old,accepted,live).any {it.values.size!=info.ports.size}) continue
+            for(j in info.ports.indices) if(old.values[j]!=accepted.values[j] && live.values[j]==accepted.values[j]) {
+                revert(info.ports[j].name,live.copy(values=live.values.toMutableList().apply {this[j]=old.values[j]}))
+            }
+        }
+    }
+}
