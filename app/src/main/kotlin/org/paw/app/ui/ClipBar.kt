@@ -1,4 +1,5 @@
 package org.paw.app.ui
+import org.paw.app.R
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -60,7 +61,7 @@ internal fun ClipBar(
     val track = song.track(trackId) ?: return
     val clip = track.clips.find { it.id == clipId } ?: return
     var page by remember(sel) { mutableStateOf(ClipPage.Main) }
-    val rowH = if (compact) 48.dp else 44.dp
+    val rowH = 38.dp
 
     BoxWithConstraints(
         modifier
@@ -103,11 +104,14 @@ internal fun ClipBar(
 /** Split, Duplicate and Delete. */
 @Composable
 private fun RowScope.EditActions(controller: SongController, ui: SongUi, track: Track, clip: Clip) {
-    SplitButton(controller, ui, track.id, clip, Modifier.weight(1f))
-    AppButton("Duplicate", onClick = { controller.duplicateClip(track.id, clip.id) },
-        modifier = Modifier.weight(1.4f), fontSize = 12.sp, padding = 4.dp)
-    AppButton("Delete", accent = Colors.red, onClick = { controller.deleteClip(track.id, clip.id) },
-        modifier = Modifier.weight(1.1f), fontSize = 12.sp, padding = 4.dp)
+    val at=controller.song.snapFrame(controller.playheadFrame,ui.snap)
+    Tool(R.drawable.lc_scissors,"Split at playhead",ink=Ceramic.ink,size=34.dp,
+        enabled=at>clip.start+MIN_CLIP_FRAMES && at<clip.end-MIN_CLIP_FRAMES) {
+        controller.splitClip(track.id,clip.id,at)
+    }
+    Tool(R.drawable.lc_copy,"Duplicate",ink=Ceramic.ink,size=34.dp) {controller.duplicateClip(track.id,clip.id)}
+    Tool(R.drawable.lc_trash,"Delete clip",ink=Ceramic.red,size=34.dp) {controller.deleteClip(track.id,clip.id)}
+
 }
 
 /** Loop over the clip, move it a track up or down, and the takes under it. */
@@ -150,19 +154,6 @@ private fun PageBack(onClick: () -> Unit) {
 // Splits at the playhead, on the snap grid. The one control that depends on
 // where the playhead is; reading it here keeps the rest of the bar off the
 // transport's clock.
-@Composable
-private fun SplitButton(controller: SongController, ui: SongUi, trackId: Int, clip: Clip, modifier: Modifier) {
-    val at = controller.song.snapFrame(controller.playheadFrame, ui.snap)
-    AppButton(
-        "Split",
-        enabled = at > clip.start + MIN_CLIP_FRAMES && at < clip.end - MIN_CLIP_FRAMES,
-        onClick = { controller.splitClip(trackId, clip.id, at) },
-        modifier = modifier,
-        fontSize = 12.sp,
-        padding = 6.dp,
-    )
-}
-
 /** Pattern ▾, its repeats with − and +, and Edit. */
 @Composable
 private fun RowScope.PatternMain(

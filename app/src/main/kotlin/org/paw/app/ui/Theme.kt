@@ -57,8 +57,8 @@ val StudioScheme = lightColorScheme(
 )
 object Dimens {
     val unit = 4.dp
-    val touch: Dp = 48.dp
-    val touchBig: Dp = 48.dp
+    val touch: Dp = 34.dp
+    val touchBig: Dp = 40.dp
     val corner: Dp = 8.dp
     val gap: Dp = 8.dp
     val pad: Dp = 12.dp

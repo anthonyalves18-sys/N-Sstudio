@@ -38,6 +38,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -760,6 +762,22 @@ fun ClipLane(
     var dragMode by remember { mutableStateOf<DragMode?>(null) }
     var dragDeltaFrames by remember { mutableLongStateOf(0L) }
 
+    var context by remember(track.id) { mutableStateOf<Pair<Int,DpOffset>?>(null) }
+    context?.let { (id,anchor) ->
+        val hit=track.clips.firstOrNull { it.id==id }
+        if(hit!=null) androidx.compose.material3.DropdownMenu(true,{context=null},offset=anchor) {
+            @Composable fun command(label:String,run:()->Unit) {
+                androidx.compose.material3.DropdownMenuItem(text={androidx.compose.material3.Text(label)},onClick={
+                    context=null
+                    run()
+                })
+            }
+            command("Loop clip") { controller.setLoopRegion(hit.start,hit.end) }
+            command("Duplicate") { controller.duplicateClip(track.id,id) }
+            command("Effects") { ui.open(SongPanel.Inspector(track.id,InspectorTab.Fx)) }
+            command("Delete clip") { controller.deleteClip(track.id,id) }
+        }
+    }
     Canvas(
         modifier
             .clipToBounds()
@@ -768,6 +786,14 @@ fun ClipLane(
             .pointerInput(track.id, tl) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    if(currentEvent.buttons.isSecondaryPressed) {
+                        val frame=tl.frameAt(down.position.x)
+                        controller.song.track(track.id)?.clips?.lastOrNull {frame in it.start until it.end}?.let {
+                            context=it.id to DpOffset(down.position.x.toDp(),(down.position.y-size.height).toDp())
+                            down.consume()
+                        }
+                        return@awaitEachGesture
+                    }
                     val slop = viewConfiguration.touchSlop
                     var acc = Offset.Zero
                     var pastSlop = false

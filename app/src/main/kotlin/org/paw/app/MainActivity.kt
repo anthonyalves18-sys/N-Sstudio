@@ -332,6 +332,7 @@ class MainActivity : ComponentActivity() {
                                                 try {
                                                     val source=c.song
                                                     val dest=withContext(Dispatchers.IO) { store.saveAs(c.projectDir,source,name) }
+                                                    c.colors.relocate(dest.absolutePath,keepSource=true)
                                                     copying=false
                                                     if(c===controller && c.song==source) openSong(dest)
                                                     entries=store.list()

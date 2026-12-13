@@ -59,9 +59,9 @@ import org.paw.app.model.Track
 
 private val GAP = 6.dp
 private val STRIP_PAD = 4.dp
-private val STRIP_MIN_TALL = 108.dp
+private val STRIP_MIN_TALL = 94.dp
 private val STRIP_MIN_SHORT = 140.dp
-private val INDEX_ROW_H = 52.dp
+private val INDEX_ROW_H = 38.dp
 private val READOUT_H = 28.dp
 private val ADD_COLUMN_W = 76.dp
 private val ControlShape = RoundedCornerShape(Dimens.corner)
@@ -404,7 +404,7 @@ private fun ChannelStrip(
         if (short) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 StripName(track.name, nameColor, 2, onOpen, Modifier.weight(1f))
-                FxButton(track.effects.size, onFx)
+                FxButton(track.effects.count { it.pluginId!=org.paw.app.TUNE }, onFx)
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -421,7 +421,7 @@ private fun ChannelStrip(
         } else {
             StripName(track.name, nameColor, 2, onOpen, Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
-            FxButton(track.effects.size, onFx, Modifier.fillMaxWidth())
+            FxButton(track.effects.count { it.pluginId!=org.paw.app.TUNE }, onFx, Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             Fader(controller, track.id, track.gain, { liveGain = it }, Modifier.weight(1f))
             DbReadout(controller, track.id, gain, stacked = false, modifier = Modifier.fillMaxWidth())

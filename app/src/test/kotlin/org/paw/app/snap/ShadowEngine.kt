@@ -267,17 +267,25 @@ class ShadowEngine {
     fun computePeaks(path: String, bucketFrames: Int): ByteArray {
         val frames = takeFrames[java.io.File(path).name] ?: return ByteArray(0)
         val buckets = ((frames + bucketFrames - 1) / bucketFrames).toInt()
-        val seed = java.io.File(path).name.hashCode().toFloat()
-        val out = ByteArray(buckets * 2)
-        for (i in 0 until buckets) {
-            val t = i.toFloat()
-            val phrase = 0.55f + 0.45f * sin(t * 0.011f + seed)
-            val beat = if (sin(t * 0.35f + seed * 2f) > 0.75f) 1.0f else 0.55f
-            val wobble = 0.15f * sin(t * 0.13f + seed * 3f)
-            val amp = (abs(phrase) * beat + wobble).coerceIn(0.04f, 1.0f)
-            val v = (sqrt(amp) * 127f).toInt().coerceIn(1, 127)
-            out[i * 2] = (-v).toByte()
-            out[i * 2 + 1] = v.toByte()
+        // Measure a generated PCM test tone with a pulsed envelope. A large
+        // hash added to Float phase used to erase the detail of the fixture.
+        val seed=java.io.File(path).name.hashCode().mod(1000)
+        val period=170+seed%94
+        val tone=FloatArray(period) { sin(2.0*Math.PI*it/period).toFloat() }
+        val out=ByteArray(buckets*2)
+        for(i in 0 until buckets) {
+            val t=i*bucketFrames/48000.0
+            val pulse=((t*(3+seed%5)+seed*.017)%1)
+            val level=(.52+.42*sin(t*(3+seed%4)+seed))*(1-pulse)*(.8+.2*sin(t*76))
+            var lo=0f
+            var hi=0f
+            for(j in i*bucketFrames until minOf((i+1)*bucketFrames,frames.toInt())) {
+                val sample=tone[j%period]*level.toFloat()
+                lo=minOf(lo,sample)
+                hi=maxOf(hi,sample)
+            }
+            out[2*i]=(-sqrt(-lo)*127).toInt().toByte()
+            out[2*i+1]=(sqrt(hi)*127).toInt().toByte()
         }
         return out
     }

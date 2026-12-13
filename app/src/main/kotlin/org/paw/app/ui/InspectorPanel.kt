@@ -85,7 +85,7 @@ private fun InspectorStrip(controller: SongController, ui: SongUi, p: SongPanel.
     val isMaster = track.id == MASTER_TRACK_ID
     Column(Modifier.fillMaxWidth().background(Colors.panel)) {
         Row(
-            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(ChevronLeftGlyph, onClick = { step(-1) }, enabled = order.size > 1)
@@ -113,12 +113,12 @@ private fun InspectorStrip(controller: SongController, ui: SongUi, p: SongPanel.
 private fun InspectorTabs(controller: SongController, ui: SongUi, p: SongPanel.Inspector, track: Track, compact: Boolean) {
     val isMaster = track.id == MASTER_TRACK_ID
     Row(
-        Modifier.fillMaxWidth().background(Colors.panel).padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 4.dp),
+        Modifier.fillMaxWidth().background(Colors.panel).padding(horizontal = 12.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Segmented(
-            listOf("Track", if (track.effects.isEmpty()) "FX" else "FX ${track.effects.size}"),
+            listOf("Track", "FX ${track.effects.count { it.pluginId!=org.paw.app.TUNE }}"),
             selected = if (p.tab == InspectorTab.Track) 0 else 1,
             onSelect = { ui.open(p.copy(tab = if (it == 0) InspectorTab.Track else InspectorTab.Fx, focusInput = false)) },
             modifier = Modifier.weight(1f),

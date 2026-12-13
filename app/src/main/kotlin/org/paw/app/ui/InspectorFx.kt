@@ -73,7 +73,7 @@ internal fun InspectorFxTab(controller: SongController, ui: SongUi, trackId: Int
             accent = Colors.accent,
             filled = track.effects.isEmpty(),
             modifier = Modifier.fillMaxWidth(),
-            height = 44.dp,
+            height = 34.dp,
         )
     }
 }
@@ -184,7 +184,7 @@ private fun ControlRow(
     onReset: () -> Unit,
     accent: androidx.compose.ui.graphics.Color = Colors.accent,
 ) {
-    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
             style = DimStyle,

@@ -132,7 +132,7 @@ internal fun DesktopMenu(c:SongController,ui:SongUi,files:StudioFiles,library:()
             }
             Text(c.song.name,Modifier.weight(1f).padding(horizontal=6.dp),maxLines=1,overflow=TextOverflow.Ellipsis,
                 style=NameStyle.copy(color=Ceramic.silver,fontSize=12.sp))
-            if(wide || c.saveStatus=="Save failed") Text(c.saveStatus,style=LabelStyle.copy(
+            if(wide || c.saveStatus=="Save failed") Text(c.saveStatus,Modifier.padding(end=8.dp),style=LabelStyle.copy(
                 color=if(c.saveStatus=="Save failed") Ceramic.red else Ceramic.green),maxLines=1)
             Tool(R.drawable.lc_panels_top_left,"Arrangement",ui.mode==SongMode.Tracks) {ui.close();ui.mode=SongMode.Tracks}
             Tool(R.drawable.lc_sliders_vertical,"Mixer",ui.mode==SongMode.Mix) {ui.close();ui.mode=SongMode.Mix}

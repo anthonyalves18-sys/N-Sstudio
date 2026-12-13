@@ -15,7 +15,7 @@ class TrackColors(context: Context, private val song: String) {
     private val changes = mutableStateMapOf<String,Int>()
     // The project directory changes on rename. Move only this project's
     // preference entries after the file operation succeeds.
-    fun relocate(destination: String?) {
+    fun relocate(destination: String?,keepSource:Boolean=false) {
         if (destination == song) return
         val edit = prefs.edit()
         for ((key, value) in prefs.all) {
@@ -23,7 +23,7 @@ class TrackColors(context: Context, private val song: String) {
             val suffix = key.removePrefix(song)
             if (suffix.count { it == '/' } != 2) continue
             if (destination != null) edit.putInt(destination + suffix, value)
-            edit.remove(key)
+            if(!keepSource) edit.remove(key)
         }
         edit.apply()
         changes.clear()
@@ -31,7 +31,7 @@ class TrackColors(context: Context, private val song: String) {
 
     fun read(id: Int, wave: Boolean = false): Color {
         val key = "$song/$id/$wave"
-        val default = if (wave) Ceramic.graphite else
+        val default = if (wave) Color(0xFF254559) else
             listOf(Ceramic.amber,Ceramic.cyan,Ceramic.green,Color(0xFF789CC9),Ceramic.red)[id.mod(5)]
         return Color(changes[key] ?: prefs.getInt(key,default.toArgb()))
     }

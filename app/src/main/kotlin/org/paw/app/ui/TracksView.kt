@@ -69,10 +69,6 @@ import org.paw.app.model.barStartFrame
 
 internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 108.dp else 132.dp
 
-private val OVERVIEW_ROW_H = 48.dp
-private val TRACKS_RULER_H = 28.dp
-private val WIDE_RULER_H = 48.dp
-private val ZOOM_W = 100.dp
 
 /** Makes [trackId] the one the panels act on, and the one Beats opens on
  *  when it is a beat track. */
