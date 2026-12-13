@@ -64,4 +64,21 @@ class CeramicSnapshots : SnapshotBase() {
     fun comp() = editor("04-compressor",1,"builtin:paw_comp")
     @Test @Config(qualifiers="w344dp-h810dp-240dpi")
     fun reverb() = editor("05-reverb",2,"builtin:paw_reverb")
+    @Test @Config(qualifiers="w690dp-h810dp-240dpi")
+    fun mix() { val c=controller(); songWith(c,SongUi(SongMode.Mix)); snap("06-mixer"); c.stop() }
+    @Test @Config(qualifiers="w740dp-h480dp-240dpi")
+    fun library() {
+        val items=listOf("Lead · Clean","Wide harmony","Guitar room","Soft double").map {
+            org.paw.app.model.FxPreset(it,listOf(org.paw.app.model.Effect("builtin:paw_reverb",listOf(60f,40f,20f,30f))))
+        }
+        content {
+            Column(Modifier.fillMaxSize().background(Colors.bg).padding(24.dp)) {
+                Text("FX presets",style=TitleStyle)
+                PresetBrowser(items,{}) {}
+            }
+        }
+        snap("06-presets")
+    }
+    @Test @Config(qualifiers="w1210dp-h712dp-160dpi")
+    fun desktop() { val c=controller();songWith(c);snap("07-desktop");c.stop() }
 }

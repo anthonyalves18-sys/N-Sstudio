@@ -59,8 +59,8 @@ import org.paw.app.model.Track
 
 private val GAP = 6.dp
 private val STRIP_PAD = 4.dp
-private val STRIP_MIN_TALL = 92.dp
-private val STRIP_MIN_SHORT = 112.dp
+private val STRIP_MIN_TALL = 108.dp
+private val STRIP_MIN_SHORT = 140.dp
 private val INDEX_ROW_H = 52.dp
 private val READOUT_H = 28.dp
 private val ADD_COLUMN_W = 76.dp
@@ -257,8 +257,8 @@ private fun StripFrame(
         Modifier
             .width(width)
             .fillMaxHeight()
-            .background(Colors.panel)
-            .border(if (selected) 2.dp else 1.dp, border)
+            .clip(RoundedCornerShape(12.dp)).background(if(master) Colors.raised else Colors.panel)
+            .border(if (selected) 2.dp else 1.dp, border,RoundedCornerShape(12.dp))
             .padding(STRIP_PAD),
         horizontalAlignment = Alignment.CenterHorizontally,
         content = content,
@@ -400,6 +400,7 @@ private fun ChannelStrip(
     val gain = liveGain ?: track.gain
     val nameColor = if (selected) Colors.accent else Colors.text
     StripFrame(width, selected) {
+        Box(Modifier.fillMaxWidth().height(5.dp).background(controller.colors.read(track.id)))
         if (short) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 StripName(track.name, nameColor, 2, onOpen, Modifier.weight(1f))
@@ -451,6 +452,7 @@ private fun MasterStrip(
     var liveGain by remember { mutableStateOf<Float?>(null) }
     val gain = liveGain ?: master.gain
     StripFrame(width, selected, master = true) {
+        Box(Modifier.fillMaxWidth().height(5.dp).background(Ceramic.graphite))
         if (short) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 StripName("Master", Colors.accent, 1, onOpen, Modifier.weight(1f))

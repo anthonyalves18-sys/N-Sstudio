@@ -79,23 +79,22 @@ internal fun PresetBar(controller: SongController, trackId: Int, chain: List<Eff
     if (open && task == null) {
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text("FX presets") },
+            title = { Text("FX presets",style=TitleStyle) },
+            properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false),
+            modifier=Modifier.fillMaxWidth(.94f).widthIn(max=820.dp),
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     error?.let { Text(it) }
                     if (items == null && error == null) Text("Loading…")
                     if (items != null && list.isEmpty()) Text("Save a chain to reuse it in any project.")
-                    for (item in list) {
-                        HorizontalDivider()
-                        Text(item.name, style = MaterialTheme.typography.titleMedium)
+                    PresetBrowser(list,{ start(Action.Load,it) }) { item ->
                         Row {
-                            TextButton({ start(Action.Load, item) }) { Text("Load") }
-                            TextButton({ start(Action.Rename, item) }) { Text("Rename") }
-                            TextButton({ start(Action.Duplicate, item) }) { Text("Duplicate") }
+                            TextButton({ start(Action.Rename,item) }) { Text("Rename") }
+                            TextButton({ start(Action.Duplicate,item) }) { Text("Duplicate") }
                         }
                         Row {
-                            TextButton({ start(Action.Overwrite, item) }, enabled = chain.isNotEmpty()) { Text("Overwrite") }
-                            TextButton({ start(Action.Delete, item) }) { Text("Delete") }
+                            TextButton({ start(Action.Overwrite,item) },enabled=chain.isNotEmpty()) { Text("Overwrite") }
+                            TextButton({ start(Action.Delete,item) }) { Text("Delete") }
                         }
                     }
                 }
@@ -158,4 +157,69 @@ internal fun PresetBar(controller: SongController, trackId: Int, chain: List<Eff
             }) { Text(task.name) }
         },
     )
+}
+
+// Library metadata follows stable IDs. Saving a favorite never rewrites a chain.
+@Composable
+internal fun PresetBrowser(items: List<FxPreset>, load: (FxPreset)->Unit,
+                           actions: @Composable (FxPreset)->Unit) {
+    val context=LocalContext.current
+    val prefs=remember(context) {context.getSharedPreferences("preset-display",0)}
+    var query by remember { mutableStateOf("") }
+    var onlyStars by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    val stars=remember(items) { mutableStateMapOf<String,Boolean>().apply {
+        items.forEach { put(it.id,prefs.getBoolean(it.id,false)) }
+    } }
+    val categories=remember(items) { mutableStateMapOf<String,String>().apply {
+        items.forEach { put(it.id,prefs.getString("group/"+it.id,"").orEmpty()) }
+    } }
+    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+        OutlinedTextField(query,{query=it},label={Text("Name or category")},singleLine=true,modifier=Modifier.weight(1f))
+        HSpace(8.dp)
+        Toggle("★",onlyStars,Colors.warn,{onlyStars=!onlyStars},Modifier.width(48.dp))
+    }
+    VSpace(12.dp)
+    val matches=items.filter {
+        (!onlyStars || stars[it.id]==true) &&
+            (it.name.contains(query,true) || categories[it.id].orEmpty().contains(query,true))
+    }
+    if(items.isNotEmpty() && matches.isEmpty()) Text("No matching presets",style=DimStyle)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cols=if(maxWidth>=580.dp) 2 else 1
+        val w=(maxWidth-8.dp*(cols-1))/cols
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            matches.chunked(cols).forEach { group ->
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    group.forEach { p ->
+                        val id=p.id
+                        val favorite=stars[id]==true
+                        Column(Modifier.width(w).panel().padding(8.dp)) {
+                            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.name,style=NameStyle)
+                                    Text(listOf(categories[id].orEmpty(),"${p.effects.size} FX").filter { it.isNotBlank() }.joinToString(" · "),style=DimStyle)
+                                }
+                                TextButton(onClick={
+                                    stars[id]=!favorite
+                                    prefs.edit().putBoolean(id,!favorite).apply()
+                                }) { Text(if(favorite) "★" else "☆",style=TitleStyle) }
+                            }
+                            Row {
+                                TextButton({load(p)}) { Text("Load") }
+                                TextButton({expanded=if(expanded==id) null else id}) { Text("Manage") }
+                            }
+                            if(expanded==id) {
+                                OutlinedTextField(categories[id].orEmpty(),{ value ->
+                                    categories[id]=value.take(48)
+                                    prefs.edit().putString("group/$id",value.take(48)).apply()
+                                },label={ Text("Category") },singleLine=true)
+                                actions(p)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
