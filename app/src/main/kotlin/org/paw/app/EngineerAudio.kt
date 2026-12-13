@@ -52,11 +52,13 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
     val right=Weight()
     val blocks=mutableListOf<Double>()
     val levels=mutableListOf<Double>()
+    val clipSecs=mutableSetOf<Int>()
     var l2=0.0;var r2=0.0;var cross=0.0;var peak=0.0;var clips=0L
     var bass=0.0;var treble=0.0;var lf=0.0;var hf=0.0
     val chunk=ByteArray(4800*4)
     val samples=ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
     val job=currentCoroutineContext()
+    var frameIndex=0L
     while(f.filePointer<f.length()) {
         job.ensureActive()
         val count=minOf(4800L,(f.length()-f.filePointer)/4).toInt()
@@ -68,7 +70,10 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
             l2+=l*l;r2+=r*r;cross+=l*r
             val top=max(abs(l),abs(r))
             peak=max(peak,top)
-            if(top>=32766.0/32768) clips++
+            if(top>=32766.0/32768) {
+                clips++
+                if(clipSecs.size<40) clipSecs.add(((frameIndex+i)/RATE).toInt())
+            }
             power+=l*l+r*r
             energy+=left.energy(l)+right.energy(r)
             val mono=(l+r)*.5
@@ -76,6 +81,7 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
             hf+=.54406*(mono-hf)
             bass+=lf*lf;treble+=(mono-hf)*(mono-hf)
         }
+        frameIndex+=count
         if(count==4800) blocks.add(energy/count)
         levels.add(db(power/(2*count)))
     }
@@ -91,6 +97,7 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
     val sorted=levels.sorted()
     val info=obj("integratedLUFS" to rounded(integrated),"shortLUFS_3s_step1s" to org.json.JSONArray(short),
         "samplePeakDBFS" to rounded(db(peak*peak)),"nearRailFrames" to clips,
+        "nearRailSeconds" to org.json.JSONArray(clipSecs.sorted().take(20)),
         "rmsDBFS" to rounded(rms),"crestDB" to rounded(db(peak*peak)-rms),
         "p10_100msRmsDB" to rounded(sorted[sorted.size/10]),
         "p90_100msRmsDB" to rounded(sorted[sorted.size*9/10]),
@@ -154,3 +161,84 @@ internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
     return base.copy(metrics=metrics.toString())
 }
 internal fun Reading.estimatedPeakDB():Double=org.json.JSONObject(metrics).optDouble("estimated4xPeakDBTP",db(peak*peak))
+
+// Select high-value listening windows guided by local loudness transitions, clipping hotspots,
+// vocal clip boundaries/punch-ins, and pitch instability while staying strictly within budget.
+internal fun selectImportantSpans(
+    focus:Span,
+    budget:Long,
+    reading:Reading,
+    vocalBoundaries:List<Long> = emptyList(),
+    pitchStepCentsBySec:Map<Int,Int> = emptyMap(),
+):List<Span> {
+    if(focus.size<3 || budget<3) return emptyList()
+    if(focus.size<=budget) return listOf(focus)
+    val n=if(budget>=9L*RATE) 3 else 1
+    val width=budget/n
+    if(n==1) {
+        val mid=focus.from+(focus.size-width)/2
+        return listOf(Span(mid,mid+width))
+    }
+    val json=runCatching { org.json.JSONObject(reading.metrics) }.getOrNull()
+    val shortArr=json?.optJSONArray("shortLUFS_3s_step1s")
+    val clipArr=json?.optJSONArray("nearRailSeconds")
+    val scores=mutableMapOf<Long,Double>()
+    fun addScore(frame:Long,weight:Double) {
+        if(frame !in focus.from until focus.until) return
+        val bucket=((frame-focus.from)/RATE)
+        scores[bucket]=(scores[bucket] ?: 0.0)+weight
+    }
+    // 1. Vocal entrances, exits, and punch-in boundaries
+    vocalBoundaries.forEachIndexed { idx, frame ->
+        addScore(frame,if(idx==0) 5.0 else 3.5)
+    }
+    // 2. Clipping / peak hotspots
+    if(clipArr!=null) for(i in 0 until clipArr.length()) {
+        addScore(clipArr.optInt(i).toLong()*RATE,6.0)
+    }
+    // 3. Verse-to-chorus loudness jumps and climaxes
+    if(shortArr!=null && shortArr.length()>1) {
+        var maxLufs=-120.0
+        var maxSec=-1
+        for(i in 0 until shortArr.length()) {
+            val cur=shortArr.optDouble(i,-120.0)
+            val frame=i.toLong()*RATE
+            if(frame in focus.from until focus.until && cur>maxLufs) {
+                maxLufs=cur; maxSec=i
+            }
+            if(i>0) {
+                val prev=shortArr.optDouble(i-1,-120.0)
+                val jump=abs(cur-prev)
+                if(cur>-50 && prev>-50 && jump>=3.0) addScore(frame,minOf(6.0,jump))
+            }
+        }
+        if(maxSec>=0) addScore(maxSec.toLong()*RATE,5.5)
+    }
+    // 4. Pitch instability / potential tuning artifact hotspots
+    for((sec,cents) in pitchStepCentsBySec) {
+        if(cents>=25) addScore(sec.toLong()*RATE,minOf(5.0,cents/15.0))
+    }
+    if(scores.isEmpty()) {
+        return List(n) { i ->
+            val a=focus.from+(focus.size-width)*(2*i+1)/(2*n)
+            Span(a,a+width)
+        }
+    }
+    // Greedily pick non-overlapping windows centered on top-scored hotspots, falling back to even spread.
+    val chosen=mutableListOf<Span>()
+    fun overlaps(cand:Span)=chosen.any { it.from<cand.until && cand.from<it.until }
+    for((sec,_) in scores.entries.sortedByDescending {it.value}) {
+        if(chosen.size>=n) break
+        val center=focus.from+sec*RATE
+        val start=(center-width/2).coerceIn(focus.from,focus.until-width)
+        val cand=Span(start,start+width)
+        if(!overlaps(cand)) chosen.add(cand)
+    }
+    for(i in 0 until n) {
+        if(chosen.size>=n) break
+        val a=focus.from+(focus.size-width)*(2*i+1)/(2*n)
+        val cand=Span(a,a+width)
+        if(!overlaps(cand)) chosen.add(cand)
+    }
+    return chosen.sortedBy {it.from}
+}

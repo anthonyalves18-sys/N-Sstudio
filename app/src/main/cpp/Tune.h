@@ -83,8 +83,8 @@ inline bool render(const std::string& input, const std::string& output, const fl
     if (!writer.open(output,rate,WavWriter::Format::Float32,channels)) return false;
     std::vector<Frame> curve((frames+hop-1)/hop);
     std::vector<float> window(4*hop);
-    float shift=0;
-    int last=0, held=0;
+    float shift=0, wetSmooth=0;
+    int last=0, held=0, unvoiced=0;
     indicators.clear();
     indicators.push_back(float(hop));
     for (size_t i=0; i<curve.size(); ++i) {
@@ -94,6 +94,7 @@ inline bool render(const std::string& input, const std::string& output, const fl
         if (reader.readFrames(start,4*hop,window.data(),1)!=std::min<int64_t>(frames,4*hop)) return false;
         f.hz=detect(window.data(),4*hop,rate);
         if (f.hz) {
+            unvoiced=0;
             float midi=69+12*std::log2(f.hz/440);
             f.note=target(midi,int(p[0]),int(p[1]));
             if (last && std::abs(midi-last)<std::abs(midi-f.note)+0.06f) f.note=last;
@@ -101,7 +102,10 @@ inline bool render(const std::string& input, const std::string& output, const fl
             last=f.note;
             float delta=f.note-midi;
             float human=p[4]*0.01f*std::min(1.f,held/25.f);
-            float desired=std::abs(delta)*100<=p[5] ? 0 : delta*p[2]*0.01f;
+            // Continuous soft deadzone avoids step-jump warble when vibrato crosses tolerance.
+            float tol=p[5]*0.01f;
+            float mag=std::abs(delta);
+            float desired=mag<=tol ? 0.f : std::copysign((mag-tol)*p[2]*0.01f,delta);
             float speed=p[3]+human*110;
             shift += (desired-shift)*(speed<=0 ? 1.f : -std::expm1(-10.f/speed));
             // Keep the automatic trajectory running independently so that
@@ -132,10 +136,24 @@ inline bool render(const std::string& input, const std::string& output, const fl
                 f.note=std::lround(r[2]);
             }
             f.shift=shift+(manual-shift)*weight;
-            f.wet=mix*std::min(1.f,std::abs(f.shift)*100.f);
+            float targetWet=mix*std::min(1.f,std::abs(f.shift)*100.f);
+            if (targetWet==0.f && wetSmooth==0.f) {
+                f.wet=0.f;
+            } else {
+                wetSmooth += (targetWet-wetSmooth)*(targetWet>wetSmooth ? 0.55f : 0.35f);
+                if (wetSmooth<1e-4f && targetWet==0.f) wetSmooth=0.f;
+                f.wet=wetSmooth;
+            }
+        } else if (last && (std::abs(shift)>1e-4f || wetSmooth>1e-4f) && ++unvoiced<=3) {
+            // Smooth brief 10-30 ms breathy/raspy YIN dropouts instead of snapping dry/shift to 0.
+            shift *= 0.82f;
+            wetSmooth *= 0.72f;
+            f.shift=shift;
+            f.wet=wetSmooth;
         } else {
-            last=held=0;
-            shift=0;
+            last=held=unvoiced=0;
+            shift=0.f;
+            wetSmooth=0.f;
         }
         indicators.push_back(f.hz);
         indicators.push_back(float(f.note));

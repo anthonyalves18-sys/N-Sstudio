@@ -23,9 +23,18 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     var instruction by mutableStateOf("")
     var pitchLock by mutableStateOf(true)
     var focus by mutableStateOf(false)
+    private val backingKey="backing_"+java.security.MessageDigest.getInstance("SHA-256")
+        .digest(c.projectDir.absolutePath.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
     val tracks=c.song.tracks.filter {it.kind==TRACK_AUDIO && it.clips.isNotEmpty()}
     val clips=tracks.flatMap {t-> t.clips.map {t.id to it.id}}
-    var backing by mutableIntStateOf(if(tracks.size>1) 1 else 0)
+    var backing by mutableIntStateOf(run {
+        val saved=prefs.getInt(backingKey,Int.MIN_VALUE)
+        when {
+            saved==-999 -> 0
+            saved!=Int.MIN_VALUE -> tracks.indexOfFirst { it.id==saved }.let { if(it>=0) it+1 else if(tracks.size>1) 1 else 0 }
+            else -> if(tracks.size>1) 1 else 0
+        }
+    })
     var first by mutableIntStateOf(0)
     var second by mutableIntStateOf(if(clips.size>=2) 1 else 0)
     var sessions by mutableStateOf(store.sessions())
@@ -83,7 +92,8 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         rememberLimits()
         launchWork {
             usage=""
-            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model)
+            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model,
+                onRetry={ n,waitMs,_ -> progress="Google busy · retrying ($n) in %.1fs…".format(waitMs/1000.0) })
             val budget=Budget(controls,provider) {input,output,cost->
                 prefs.edit().putLong("tokens",prefs.getLong("tokens",0)+input+output)
                     .putFloat("usd",prefs.getFloat("usd",0f)+cost.toFloat()).apply()
@@ -120,13 +130,16 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     fun run() {
         val controls=limits() ?: return
         rememberLimits()
-        val brief=Brief(task,instruction,tracks.getOrNull(backing-1)?.id,pitchLock,
+        val backingTrackId=tracks.getOrNull(backing-1)?.id
+        prefs.edit().putInt(backingKey,backingTrackId ?: -999).apply()
+        val brief=Brief(task,instruction,backingTrackId,pitchLock,
             if(focus) Span(c.song.loopStart,c.song.loopEnd) else null,
             if(task==Mission.Compare) listOfNotNull(clips.getOrNull(first),clips.getOrNull(second)) else emptyList(),
             report?.let {it.notes.takeLast(5).joinToString("\n")+" "+it.changes.takeLast(6)}.orEmpty())
         launchWork {
             usage=""
-            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model)
+            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model,
+                onRetry={ n,waitMs,_ -> progress="Google busy · retrying ($n) in %.1fs…".format(waitMs/1000.0) })
             val budget=Budget(controls,provider) {input,output,cost->
                 prefs.edit().putLong("tokens",prefs.getLong("tokens",0)+input+output)
                     .putFloat("usd",prefs.getFloat("usd",0f)+cost.toFloat()).apply()
@@ -138,7 +151,11 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                 selected=0
                 sessions=store.sessions()
                 page=1
-                progress=if(result.versions.first().song==result.versions.last().song) "Complete · original retained" else "Complete · changes in mixer"
+                progress=when {
+                    result.notes.any { it.contains("Technical mastering failure") } -> "Stopped · technical mastering failure (see report)"
+                    result.versions.first().song==result.versions.last().song -> "Complete · original retained"
+                    else -> "Complete · changes in mixer"
+                }
             } finally {
                 prefs.edit().putInt("calls",prefs.getInt("calls",0)+budget.count).apply()
                 usage=budget.summary()+if(budget.reserved>0) " · last request usage unknown" else ""

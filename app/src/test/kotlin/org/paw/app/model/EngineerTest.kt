@@ -209,8 +209,22 @@ class EngineerTest {
         val modelErr=Gemini.classifyHttpError(404,err(404,"NOT_FOUND","models/gemini-3.5-flash-lite is not found."),Model.Lite.code)
         assertTrue(modelErr.startsWith("Unsupported model"))
 
-        val rateErr=Gemini.classifyHttpError(429,err(429,"RESOURCE_EXHAUSTED","Quota exceeded for quota metric."),Model.Lite.code)
-        assertTrue(rateErr.startsWith("Rate limit or quota reached"))
+        val rateErr=Gemini.classifyHttpErrorInfo(429,err(429,"RESOURCE_EXHAUSTED","Rate limit exceeded, retry shortly."),Model.Lite.code)
+        assertTrue(rateErr.safe.startsWith("Temporary rate limit reached"))
+        assertEquals(ErrorKind.RateLimit,rateErr.kind)
+        assertTrue(rateErr.retryable)
+
+        val quotaErr=Gemini.classifyHttpErrorInfo(429,err(429,"RESOURCE_EXHAUSTED","You exceeded your current quota, limit: 0 per day."),Model.Lite.code)
+        assertTrue(quotaErr.safe.startsWith("Quota exhausted"))
+        assertEquals(ErrorKind.Quota,quotaErr.kind)
+        assertFalse(quotaErr.retryable)
+
+        val unavailableErr=Gemini.classifyHttpErrorInfo(503,err(503,"UNAVAILABLE","This model is currently experiencing high demand."),Model.Lite.code,retryAfterHeader="3")
+        assertTrue(unavailableErr.safe.startsWith("Temporary service unavailable"))
+        assertFalse(unavailableErr.safe.startsWith("Unsupported model"))
+        assertEquals(ErrorKind.TransientService,unavailableErr.kind)
+        assertTrue(unavailableErr.retryable)
+        assertEquals(3000L,unavailableErr.retryAfterMs)
 
         val malformedErr=Gemini.classifyHttpError(400,err(400,"INVALID_ARGUMENT","Invalid JSON payload received at contents[0]."),Model.Lite.code)
         assertTrue(malformedErr.startsWith("Malformed request"))
@@ -291,11 +305,12 @@ class EngineerTest {
             assertEquals(120,textAns.input)
             assertEquals(45,textAns.output)
 
-            // Stage 2: WAV audio + complete decisionSchema probe
+            // Stage 2: WAV audio + complete decisionSchema probe (includes MEDIUM thinkingConfig)
             val wav=testToneWav()
             val audioAns=client.ask("Audio check",listOf(Sound("Tone",wav)),decisionSchema)
             assertEquals("keep",audioAns.json.getString("verdict"))
             val wireAudio=JSONObject(bodies[1])
+            assertEquals("MEDIUM",wireAudio.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"))
             val parts=wireAudio.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
             val inline=parts.getJSONObject(2).getJSONObject("inlineData")
             assertEquals("audio/wav",inline.getString("mimeType"))
@@ -360,7 +375,7 @@ class EngineerTest {
         assertEquals(1,session.regions.size)
         assertEquals(Span((0.2*RATE).roundToLong(),(1.0*RATE).roundToLong()),session.regions.single().span)
 
-        // Master headroom failure rejects locally without wasting a second API call.
+        // Master headroom failure rejects locally without wasting a second API call when baseline is already safe.
         var masterCalls=0
         val hotMasterProvider=Provider { _, _, _ ->
             masterCalls++
@@ -373,4 +388,403 @@ class EngineerTest {
         assertEquals(song,masterSession.versions.last().song)
         assertTrue(masterSession.notes.any { it.contains("Rejected Master pass 1 by local headroom") })
     }
+
+    // --- v0.9.5 Required Regression Scenarios (1..12) ---
+
+    private val limiterPlugin=PluginInfo("builtin:paw_limiter","PAW Limiter",true,listOf(
+        PluginPort("Threshold (dB)",-1f,-24f,0f,false,false,false),
+        PluginPort("Ceiling (dB)",-1f,-24f,0f,false,false,false),
+        PluginPort("Release (ms)",50f,1f,1000f,true,false,false),
+    ))
+
+    private fun limiterAwareBounce(baseGain:Float=1f):Bounce = Bounce { s, f, dry ->
+        val rawGain=if(dry) baseGain else baseGain*s.tracks.first().gain*s.master.gain
+        val lim=if(dry) null else s.master.effects.lastOrNull { it.pluginId==limiterPlugin.id && !it.bypass && it.mix>0f }
+        val data=ByteBuffer.allocate(96000*4+44).order(ByteOrder.LITTLE_ENDIAN)
+        data.put(wavHeader(96000*4,48000,2))
+        val ceilLin=if(lim!=null) 10.0.pow(lim.values[1].toDouble()/20.0) else 1.0
+        val threshLin=if(lim!=null) 10.0.pow(lim.values[0].toDouble()/20.0) else 1.0
+        val makeup=if(lim!=null) ceilLin/threshLin else 1.0
+        repeat(96000) { i ->
+            var x=sin(2*PI*i/48)*(8000.0/32768.0)*rawGain
+            if(lim!=null) {
+                x*=makeup
+                x=x.coerceIn(-ceilLin,ceilLin)
+            }
+            val sample=(x*32767.0).roundToInt().coerceIn(-32767,32767).toShort()
+            data.putShort(sample);data.putShort(sample)
+        }
+        f.writeBytes(data.array())
+    }
+
+    @Test fun scenario1_actionableProblemsWithEmptyEditsTriggersFollowUp()=runBlocking {
+        var calls=0
+        val prompts=mutableListOf<String>()
+        val provider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            when(++calls) {
+                1 -> Answer(obj("verdict" to "keep","assessment" to "Upper-mid harshness and dry vocal",
+                    "strategy" to "Apply EQ and subtle delay to sit in the dark alt-rock mix",
+                    "remaining" to "Harshness unresolved","edits" to JSONArray(),"regions" to JSONArray()),300,50)
+                2 -> Answer(obj("verdict" to "keep","assessment" to "Applying concrete balance cut",
+                    "strategy" to "Trim vocal gain and add plugin","remaining" to "",
+                    "edits" to JSONArray().put(edit("gain",0.75)),"regions" to JSONArray()),300,50)
+                else -> Answer(obj("verdict" to "accept","assessment" to "Smoother vocal balance",
+                    "strategy" to "Done","remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),300,40)
+            }
+        }
+        val session=SessionRunner(song,catalog,Brief(Mission.Mix,"Dark textured alt-rock vocals",null,true),
+            Budget(Limits(requests=6,passes=1),provider),dir,bounce,{}).run()
+        assertEquals(3,calls)
+        assertTrue(prompts[1].contains("empty edits array"))
+        assertEquals(0.75f,session.versions.last().song.tracks.first().gain)
+        assertTrue(session.versions.last().reading.lufs < session.versions.first().reading.lufs - 1.5)
+        assertTrue(session.notes.any { it.contains("Mix outcome · Improvements applied and verified") })
+    }
+
+    @Test fun scenario2And3_invalidTuneEditWhenLockedRecoversWithoutCrashing()=runBlocking {
+        val tuned=song.withTrack(song.tracks.single().copy(effects=listOf(Effect(TUNE,tuningPlugin.ports.map {it.def}))))
+        var calls=0
+        val prompts=mutableListOf<String>()
+        // Scenario 2: ONLY an invalid Tune edit -> triggers repair turn and succeeds without throwing.
+        val repairProvider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            when(++calls) {
+                1 -> Answer(obj("verdict" to "keep","assessment" to "Tuning sounds robotic",
+                    "strategy" to "Relax Vocal Tune retune speed","remaining" to "",
+                    "edits" to JSONArray().put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 3,"value" to 60,"reason" to "Slow retune")),
+                    "regions" to JSONArray()),300,50)
+                2 -> Answer(obj("verdict" to "keep","assessment" to "Vocal Tune is locked; adjust track gain instead",
+                    "strategy" to "Trim level and advise unlocking Vocal Tune","remaining" to "Unlock Vocal Tune to reduce artifacts",
+                    "edits" to JSONArray().put(edit("gain",0.8)),"regions" to JSONArray()),300,50)
+                else -> Answer(obj("verdict" to "accept","assessment" to "Cleaner level","strategy" to "Done",
+                    "remaining" to "Unlock Vocal Tune for further refinement","edits" to JSONArray(),"regions" to JSONArray()),300,40)
+            }
+        }
+        val repaired=SessionRunner(tuned,catalog,Brief(Mission.Mix,"Fix robotic vocals",null,true),
+            Budget(Limits(requests=6,passes=1),repairProvider),dir,bounce,{}).run()
+        assertEquals(3,calls)
+        assertTrue(prompts[0].contains("Vocal Tune status: LOCKED"))
+        assertTrue(prompts[0].contains("\"tuneLocked\":true"))
+        assertTrue(prompts[1].contains("Vocal Tune is locked"))
+        assertEquals(0.8f,repaired.versions.last().song.tracks.first().gain)
+        assertEquals(tuningPlugin.ports.map {it.def},repaired.versions.last().song.tracks.first().effects.single().values)
+
+        // Scenario 3: Mix of locked Tune edit + valid gain edit -> Tune rejected transactionally, valid edit applied & verified.
+        var mixedCalls=0
+        val mixedProvider=Provider { _, _, _ ->
+            if(++mixedCalls==1) Answer(obj("verdict" to "keep","assessment" to "Needs level and tune","strategy" to "Adjust both",
+                "remaining" to "","edits" to JSONArray()
+                    .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 2,"value" to 40,"reason" to "Less tune"))
+                    .put(edit("gain",0.85)),
+                "regions" to JSONArray()),300,50)
+            else response("accept")
+        }
+        val mixed=SessionRunner(tuned,catalog,Brief(Mission.Mix,"Smooth vocal",null,true),
+            Budget(Limits(requests=6,passes=1),mixedProvider),dir,bounce,{}).run()
+        assertEquals(2,mixedCalls)
+        assertEquals(0.85f,mixed.versions.last().song.tracks.first().gain)
+        assertTrue(mixed.notes.any { it.contains("Validation feedback (Mix pass 1) · rejected 1") })
+        assertTrue(mixed.changes.none { it.contains("Vocal Tune") })
+    }
+
+    @Test fun scenario4_unlockedVocalTuneOptimizesSupportedPortsOnly()=runBlocking {
+        val tuned=song.withTrack(song.tracks.single().copy(effects=listOf(Effect(TUNE,tuningPlugin.ports.map {it.def}))))
+        var calls=0
+        val prompts=mutableListOf<String>()
+        val provider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            if(++calls==1) Answer(obj("verdict" to "keep","assessment" to "Robotic tuning on transitions",
+                "strategy" to "Reduce strength, slow retune, raise humanize and tolerance","remaining" to "",
+                "edits" to JSONArray()
+                    .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 0,"value" to 5,"reason" to "Illegal key change"))
+                    .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 2,"value" to 55,"reason" to "Lower strength"))
+                    .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 3,"value" to 65,"reason" to "Slower retune"))
+                    .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 4,"value" to 45,"reason" to "More humanize"))
+                    .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 5,"value" to 25,"reason" to "Wider tolerance"))
+                    .put(obj("op" to "wet","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 0,"value" to 0.85,"reason" to "Natural blend")),
+                "regions" to JSONArray()),300,70)
+            else response("accept")
+        }
+        // Bounce reflects actual Tune strength change in rendered audio so audio comparison verifies real DSP difference.
+        val tuneBounce=Bounce { s, f, _ ->
+            val strength=s.tracks.single().effects.firstOrNull()?.values?.getOrNull(2) ?: 100f
+            tone(f,0.6f + 0.4f*(strength/100f))
+        }
+        val session=SessionRunner(tuned,catalog,Brief(Mission.Mix,"Natural pitch correction",null,false),
+            Budget(Limits(requests=6,passes=1),provider),dir,tuneBounce,{}).run()
+        assertEquals(2,calls)
+        assertTrue(prompts[0].contains("Vocal Tune status: UNLOCKED"))
+        val fx=session.versions.last().song.tracks.single().effects.single()
+        assertEquals(tuningPlugin.ports[0].def,fx.values[0]) // Key port 0 stayed locked/protected
+        assertEquals(55f,fx.values[2])
+        assertEquals(65f,fx.values[3])
+        assertEquals(45f,fx.values[4])
+        assertEquals(25f,fx.values[5])
+        assertEquals(0.85f,fx.mix)
+        assertTrue(session.notes.any { it.contains("Port 0") || it.contains("Tune port 0") })
+        assertNotEquals(session.versions.first().reading.lufs,session.versions.last().reading.lufs)
+    }
+
+    @Test fun scenario5_http503RetriesWithBackoffAndPreservesMidSessionProgress()=runBlocking {
+        // Part A: Wire-level HTTP 503 UNAVAILABLE retries with Retry-After and succeeds.
+        val requests=java.util.concurrent.atomic.AtomicInteger(0)
+        val delays=mutableListOf<Long>()
+        val server=java.net.ServerSocket(0,8,java.net.InetAddress.getByName("127.0.0.1"))
+        val okBody=obj(
+            "candidates" to JSONArray().put(obj("finishReason" to "STOP",
+                "content" to obj("parts" to JSONArray().put(obj("text" to obj("ok" to true).toString()))))),
+            "usageMetadata" to obj("promptTokenCount" to 10,"totalTokenCount" to 15)
+        ).toString()
+        val busyBody=obj("error" to obj("code" to 503,"status" to "UNAVAILABLE",
+            "message" to "This model is currently experiencing high demand.")).toString()
+        val worker=Thread {
+            repeat(2) { idx ->
+                val sock=try { server.accept() } catch(_:Exception) { return@Thread }
+                sock.use { s ->
+                    val input=s.getInputStream().buffered()
+                    var len=0
+                    while(true) {
+                        val line=StringBuilder(); var prev=0
+                        while(true) {
+                            val b=input.read(); if(b==-1) break
+                            if(prev=='\r'.code && b=='\n'.code) { line.setLength(line.length-1); break }
+                            line.append(b.toChar()); prev=b
+                        }
+                        if(line.isEmpty()) break
+                        if(line.toString().lowercase().startsWith("content-length:")) len=line.toString().substringAfter(":").trim().toInt()
+                    }
+                    val buf=ByteArray(len); var got=0
+                    while(got<len) { val n=input.read(buf,got,len-got); if(n<=0) break; got+=n }
+                    requests.incrementAndGet()
+                    val out=s.getOutputStream()
+                    if(idx==0) {
+                        val b=busyBody.toByteArray()
+                        out.write(("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Type: application/json\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                        out.write(b)
+                    } else {
+                        val b=okBody.toByteArray()
+                        out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                        out.write(b)
+                    }
+                    out.flush()
+                }
+            }
+        }
+        worker.start()
+        try {
+            val client=Gemini("token",Model.Lite,"http://127.0.0.1:"+server.localPort,
+                sleep={ delays.add(it) },jitter={ 0.0 })
+            val ans=client.ask("Return ok true.",emptyList(),connectionSchema)
+            assertTrue(ans.json.getBoolean("ok"))
+            assertEquals(1,ans.retries)
+            assertEquals(2,requests.get())
+            assertEquals(listOf(2000L),delays)
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
+
+        // Part B: Persistent 503 during Master preserves already-accepted Mix progress and still enforces master safety.
+        var step=0
+        val flakyProvider=Provider { _, _, _ ->
+            when(++step) {
+                1 -> response("keep",edit("gain",0.8))
+                2 -> response("accept")
+                else -> throw Gemini.classifyHttpErrorInfo(503,busyBody,Model.Lite.code)
+            }
+        }
+        val session=SessionRunner(song,catalog+limiterPlugin,Brief(Mission.Both,"Finish song",null,true),
+            Budget(Limits(requests=6,passes=1),flakyProvider),dir,limiterAwareBounce(baseGain=4.2f),{}).run()
+        assertEquals(3,session.versions.size)
+        assertEquals(0.8f,session.versions.last().song.tracks.first().gain)
+        assertTrue(session.versions.last().reading.estimatedPeakDB()<=-1.0)
+        assertEquals(0L,session.versions.last().reading.clipped)
+        assertTrue(session.notes.any { it.contains("Temporary API failure (prior accepted progress preserved)") })
+    }
+
+    @Test fun scenario6_instrumentalInNonstandardTrackPositionPreservesRoleIntegrity()=runBlocking {
+        val multi=Song("alt-rock",tracks=listOf(
+            Track(1,"Lead Vocal",clips=listOf(Clip(11,"lead.wav",0,96000,0))),
+            Track(2,"Double Vocal",clips=listOf(Clip(12,"dbl.wav",0,96000,0))),
+            Track(3,"Shoegaze Instrumental",clips=listOf(Clip(13,"inst.wav",0,96000,0))),
+        ))
+        val capturedPrompts=mutableListOf<String>()
+        val capturedLabels=mutableListOf<String>()
+        var calls=0
+        val provider=Provider { prompt, audio, _ ->
+            capturedPrompts.add(prompt)
+            if(calls==0) capturedLabels.addAll(audio.map { it.label })
+            if(++calls==1) response("keep",edit("gain",0.85,id=1)) else response("accept")
+        }
+        val multiBounce=Bounce { s, f, _ -> tone(f,s.tracks.first().gain) }
+        val session=SessionRunner(multi,catalog,Brief(Mission.Mix,"Intimate vocal over shoegaze guitars",backing=3,locked=true),
+            Budget(Limits(requests=6,passes=1),provider),dir,multiBounce,{}).run()
+        assertTrue(capturedPrompts[0].contains("BACKING INSTRUMENTAL: #3 ('Shoegaze Instrumental')"))
+        assertTrue(capturedPrompts[0].contains("VOCAL TRACKS: #1 ('Lead Vocal'), #2 ('Double Vocal')"))
+        assertTrue(capturedPrompts[0].contains("\"id\":3,\"name\":\"Shoegaze Instrumental\",\"role\":\"backing_instrumental\""))
+        assertTrue(capturedLabels.any { it.contains("Dry Backing · track 3") && it.contains("clip 13") })
+        assertTrue(capturedLabels.any { it.contains("Dry Vocal · track 1") && it.contains("clip 11") })
+        // Instrumental track 3 stayed untouched while Lead Vocal track 1 was adjusted.
+        assertEquals(0.85f,session.versions.last().song.track(1)!!.gain)
+        assertEquals(1.0f,session.versions.last().song.track(3)!!.gain)
+        assertTrue(session.versions.last().song.track(3)!!.effects.isEmpty())
+    }
+
+    @Test fun scenario7_masterExceedingTruePeakCeilingEnforcedDeterministically()=runBlocking {
+        // Original mix renders at ~+0 dBFS with heavy near-rail clipping; Gemini returns NO master edits.
+        val lazyMaster=Provider { _, _, _ ->
+            Answer(obj("verdict" to "keep","assessment" to "Looks fine","strategy" to "No adjustment necessary",
+                "remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),300,30)
+        }
+        val hotSession=SessionRunner(song,catalog+limiterPlugin,Brief(Mission.Master,"Safe master",null,true),
+            Budget(Limits(requests=6,passes=1),lazyMaster),dir,limiterAwareBounce(baseGain=5.0f),{}).run()
+        val originalReading=hotSession.versions.first().reading
+        val finalReading=hotSession.versions.last().reading
+        assertTrue("Original must start clipped/hot for this regression",originalReading.clipped>0L || originalReading.estimatedPeakDB()>-1.0)
+        assertTrue("Final master must enforce <= -1.0 dBTP (got ${finalReading.estimatedPeakDB()})",finalReading.estimatedPeakDB()<=-1.0)
+        assertEquals(0L,finalReading.clipped)
+        assertTrue(hotSession.versions.last().song.master.effects.any { it.pluginId==limiterPlugin.id })
+        assertTrue(hotSession.notes.any { it.contains("Mastering safety enforced deterministically") })
+
+        // Unfixable render (broken bounce always outputs 0 dBFS clipped) -> reports Technical mastering failure, never certifies safe.
+        val alwaysClipped=Bounce { _, f, _ -> tone(f,6.0f) }
+        val failedSession=SessionRunner(song,catalog+limiterPlugin,Brief(Mission.Master,"Safe master",null,true),
+            Budget(Limits(requests=2,passes=1),lazyMaster),dir,alwaysClipped,{}).run()
+        assertTrue(failedSession.notes.any { it.contains("Technical mastering failure") })
+        assertFalse(failedSession.notes.any { it.contains("Mastering safety verified") })
+    }
+
+    @Test fun scenario8_preExistingSourceClippingReportedSeparatelyAsIrreversible()=runBlocking {
+        // Dry source audio is itself clipped; wet mix scales by master gain.
+        val clippedSourceBounce=Bounce { s, f, dry ->
+            tone(f,if(dry) 5.5f else 5.5f*s.master.gain)
+        }
+        val prompts=mutableListOf<String>()
+        val provider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            Answer(obj("verdict" to "keep","assessment" to "Dry stem clipped","strategy" to "No adjustment necessary",
+                "remaining" to "Source is clipped","edits" to JSONArray(),"regions" to JSONArray()),300,30)
+        }
+        val session=SessionRunner(song,catalog,Brief(Mission.Both,"Clean master",null,true),
+            Budget(Limits(requests=6,passes=1),provider),dir,clippedSourceBounce,{}).run()
+        assertTrue(session.notes.any { it.contains("Pre-existing source clipping") && it.contains("cannot be reversed") })
+        assertTrue(prompts.any { it.contains("Known pre-existing source clipping (irreversible)") })
+        assertTrue(session.notes.any { it.contains("remains irreversible") })
+        assertTrue(session.versions.last().reading.estimatedPeakDB()<=-1.0)
+    }
+
+    @Test fun scenario9_creativeCandidatePassesTechnicalChecksButRejectedByEvaluation()=runBlocking {
+        var calls=0
+        val provider=Provider { _, _, _ ->
+            when(++calls) {
+                1 -> response("keep",edit("gain",0.65)) // pass 1: technically safe, sounds worse
+                2 -> Answer(obj("verdict" to "reject","assessment" to "Too thin and quiet","strategy" to "Restore baseline",
+                    "remaining" to "Try gentler move","edits" to JSONArray(),"regions" to JSONArray()),300,40)
+                3 -> response("keep",edit("gain",0.88)) // pass 2 alternative: better calibrated
+                else -> response("accept")
+            }
+        }
+        val session=SessionRunner(song,catalog,Brief(Mission.Mix,"Intimate presence",null,true),
+            Budget(Limits(requests=6,passes=2),provider),dir,bounce,{}).run()
+        assertEquals(4,calls)
+        assertEquals(0.88f,session.versions.last().song.tracks.first().gain)
+        assertTrue(session.notes.any { it.contains("Rejected Mix pass 1 after listening review; superior previous version restored.") })
+    }
+
+    @Test fun scenario10_unappliedProposedEffectsAreNotClaimedAsApplied()=runBlocking {
+        var calls=0
+        val evalPrompts=mutableListOf<String>()
+        val provider=Provider { prompt, _, _ ->
+            if(++calls==1) Answer(obj("verdict" to "keep","assessment" to "Needs EQ and nonexistent delay",
+                "strategy" to "Add delay and trim level","remaining" to "",
+                "edits" to JSONArray()
+                    .put(edit("add",0.0,plugin="builtin:nonexistent_fx"))
+                    .put(edit("gain",0.9)),
+                "regions" to JSONArray()),300,50)
+            else {
+                evalPrompts.add(prompt)
+                response("accept")
+            }
+        }
+        val session=SessionRunner(song,catalog,Brief(Mission.Mix,"Add space",null,true),
+            Budget(Limits(requests=6,passes=1),provider),dir,bounce,{}).run()
+        assertEquals(1,session.changes.size)
+        assertTrue(session.changes.single().contains("gain"))
+        assertFalse(session.changes.any { it.contains("nonexistent_fx") })
+        assertTrue(session.notes.any { it.contains("applied 1, rejected 1") })
+        assertTrue(evalPrompts.single().contains("invalid edit(s) were skipped before rendering"))
+    }
+
+    @Test fun scenario11_vocalPerformanceIssueWithoutValidRegionTriggersClarificationWithoutFabrication()=runBlocking {
+        var calls=0
+        val prompts=mutableListOf<String>()
+        val provider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            when(++calls) {
+                1 -> Answer(obj("verdict" to "keep","assessment" to "Noticeable vocal strain and pitch instability",
+                    "strategy" to "Review phrases","remaining" to "Needs retake",
+                    "edits" to JSONArray(),
+                    "regions" to JSONArray().put(obj("track" to 1,"clip" to 7,"start" to 50.0,"end" to 52.0,
+                        "issue" to "strain","evidence" to "tight throat","severity" to "high","confidence" to 0.8,
+                        "category" to categories[3],"solution" to "retake","advice" to "relax support"))),300,60)
+                else -> Answer(obj("verdict" to "keep","assessment" to "Localized strained phrase",
+                    "strategy" to "No edit","remaining" to "Retake phrase",
+                    "edits" to JSONArray(),
+                    "regions" to JSONArray().put(obj("track" to 1,"clip" to 7,"start" to 0.4,"end" to 1.4,
+                        "issue" to "strain","evidence" to "tight high note","severity" to "high","confidence" to 0.85,
+                        "category" to categories[3],"solution" to "retake","advice" to "ease breath pressure instead of pushing"))),300,60)
+            }
+        }
+        val session=SessionRunner(song,catalog,Brief(Mission.Review,"Find vocal retakes",null,true),
+            Budget(Limits(requests=4,passes=1),provider),dir,bounce,{}).run()
+        assertEquals(2,calls)
+        assertTrue(prompts[1].contains("clip 7 [0.00, 2.00) s"))
+        assertTrue(session.notes.any { it.contains("Dropped 1 vocal performance region(s) outside heard clip bounds") })
+        assertEquals(1,session.regions.size)
+        assertEquals(Span((0.4*RATE).roundToLong(),(1.4*RATE).roundToLong()),session.regions.single().span)
+    }
+
+    @Test fun scenario12_budgetExhaustedMidSessionPreservesAcceptedProgress()=runBlocking {
+        // Budget allows 2 requests: Mix pass 1 proposes + gets accepted (2 requests used), then Master hits budget limit.
+        var calls=0
+        val provider=Provider { _, _, _ ->
+            when(++calls) {
+                1 -> response("keep",edit("gain",0.82))
+                else -> response("accept")
+            }
+        }
+        val session=SessionRunner(song,catalog+limiterPlugin,Brief(Mission.Both,"Mix and master",null,true),
+            Budget(Limits(requests=2,passes=1),provider),dir,limiterAwareBounce(baseGain=4.5f),{}).run()
+        assertEquals(2,calls)
+        assertEquals(0.82f,session.versions.last().song.tracks.first().gain) // Accepted Mix preserved!
+        assertTrue(session.versions.last().reading.estimatedPeakDB()<=-1.0) // Deterministic safety still enforced!
+        assertTrue(session.notes.any { it.contains("Request budget exhausted") })
+
+        // Budget of 1 request on Mix: candidate proposed on request 1 CANNOT be promoted without listening review.
+        val oneShot=SessionRunner(song,catalog,Brief(Mission.Mix,"Mix",null,true),
+            Budget(Limits(requests=1,passes=1),Provider { _, _, _ -> response("keep",edit("gain",0.7)) }),dir,bounce,{}).run()
+        assertEquals(song,oneShot.versions.last().song)
+        assertTrue(oneShot.notes.any { it.contains("Request budget exhausted") && it.contains("not promoted") })
+    }
+
+    @Test fun intelligentExcerptSelectionPrioritizesHotspotsWithinBudget() {
+        val total=Span(0,RATE*200L) // 200 s song
+        val budget=RATE*90L // 3 x 30 s windows
+        val shortArr=JSONArray((0 until 200).map { sec -> if(sec in 135..150) -7.0 else -18.0 })
+        val metrics=obj("shortLUFS_3s_step1s" to shortArr,"nearRailSeconds" to JSONArray(listOf(140))).toString()
+        val spans=selectImportantSpans(
+            focus=total,
+            budget=budget,
+            reading=Reading(-14.0,0.9,10,metrics),
+            vocalBoundaries=listOf(12L*RATE),
+            pitchStepCentsBySec=mapOf(78 to 55),
+        )
+        assertEquals(3,spans.size)
+        assertTrue(spans.sumOf { it.size }<=budget)
+        assertTrue("Should cover vocal entrance around 12 s",spans.any { it.covers(12L*RATE,13L*RATE) })
+        assertTrue("Should cover pitch hotspot around 78 s",spans.any { it.covers(78L*RATE,79L*RATE) })
+        assertTrue("Should cover climax/clipping hotspot around 140 s",spans.any { it.covers(140L*RATE,141L*RATE) })
+    }
 }
+

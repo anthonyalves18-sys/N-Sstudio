@@ -76,4 +76,34 @@ int main() {
             assert(std::abs(1200*std::log2(hz/goal))<10);
         }
     }
+    // Regression: soft tolerance deadzone and brief 20 ms breathy unvoiced dropout remain smooth and finite.
+    {
+        const int r=48000;
+        std::vector<float> x(r), y(r);
+        double phase=0;
+        for(int i=0;i<r;++i) {
+            bool dropout=(i>=r/2 && i<r/2+r/50); // 20 ms breath/rasp dropout mid-note
+            float hz=225.f+1.5f*std::sin(2*M_PI*5.f*i/r); // vibrato crossing tolerance boundary
+            phase+=hz*2*M_PI/r;
+            x[i]=dropout ? 0.f : std::sin(phase)*0.4f;
+        }
+        WavWriter w;
+        assert(w.open("/tmp/nos-in.wav",r,WavWriter::Format::Float32));
+        w.writeSamples((uint8_t*)x.data(),x.size()*4);
+        assert(w.finalize());
+        float p[]={0,0,75,45,40,20,1};
+        std::vector<float> data;
+        assert(tune::render("/tmp/nos-in.wav","/tmp/nos-out.wav",p,1.f,data));
+        WavReader rd;
+        std::string err;
+        assert(rd.open("/tmp/nos-out.wav",err) && rd.frames()==r);
+        assert(rd.readFrames(0,r,y.data(),1)==r);
+        float maxStep=0.f;
+        for(int i=1;i<r;++i) {
+            assert(std::isfinite(y[i]) && std::abs(y[i])<=1.f);
+            maxStep=std::max(maxStep,std::abs(y[i]-y[i-1]));
+        }
+        assert(maxStep<0.5f);
+        printf("tune dropout/deadzone regression maxStep=%.4f PASS\n",maxStep);
+    }
 }

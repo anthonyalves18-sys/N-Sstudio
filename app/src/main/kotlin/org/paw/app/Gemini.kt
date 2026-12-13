@@ -21,8 +21,17 @@ internal fun obj(vararg pairs:Pair<String,Any?>) = JSONObject().apply {
     for((k,v) in pairs) put(k,v)
 }
 internal fun JSONArray.rows()=List(length()) { getJSONObject(it) }
-internal class EngineerError(val safe:String):Exception(safe)
-internal fun guard(ok:Boolean,why:String) { if(!ok) throw EngineerError(why) }
+internal enum class ErrorKind {
+    Credentials, Model, Schema, Audio, Payload, Malformed, RateLimit, Quota,
+    TransientService, Network, Validation, Budget, Safety, Other
+}
+internal class EngineerError(
+    val safe:String,
+    val kind:ErrorKind=ErrorKind.Other,
+    val retryable:Boolean=false,
+    val retryAfterMs:Long?=null,
+):Exception(safe)
+internal fun guard(ok:Boolean,why:String,kind:ErrorKind=ErrorKind.Other) { if(!ok) throw EngineerError(why,kind) }
 
 internal class Secret(context:Context) {
     private val file=File(context.noBackupFilesDir,"gemini.bin")
@@ -50,7 +59,7 @@ internal class Secret(context:Context) {
         check(tmp.renameTo(file))
     }
     fun read():String {
-        guard(exists(),"Save your Gemini key first.")
+        guard(exists(),"Save your Gemini key first.",ErrorKind.Credentials)
         val data=file.readBytes()
         val c=Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,data,0,12))
@@ -64,49 +73,80 @@ internal enum class Model(val code:String,val input:Double,val output:Double) {
 }
 internal data class Limits(val model:Model=Model.Lite,val requests:Int=6,val passes:Int=1,val usd:Double=.5)
 internal data class Sound(val label:String,val bytes:ByteArray)
-internal data class Answer(val json:JSONObject,val input:Int,val output:Int)
+internal data class Answer(val json:JSONObject,val input:Int,val output:Int,val retries:Int=0)
 internal fun interface Provider {
     suspend fun ask(prompt:String,sounds:List<Sound>,schema:JSONObject):Answer
 }
 internal class Budget(val limits:Limits,val provider:Provider,val log:(Int,Int,Double)->Unit={_,_,_->}) {
     var count=0
+    var retries=0
     var input=0
     var output=0
     var cost=0.0
     var reserved=0.0
-    fun summary()="%d requests · %d in / %d out · est. USD %.4f".format(count,input,output,cost)
+    fun remainingRequests():Int=(limits.requests-count).coerceAtLeast(0)
+    fun hasRoomForAnotherRequest(estimatedAudioBytes:Long=2_000_000L):Boolean {
+        if(count>=limits.requests) return false
+        val m=limits.model
+        val estimate=((20000+4096+estimatedAudioBytes/1000)*m.input+8192*m.output)/1e6
+        return cost+estimate<=limits.usd
+    }
+    fun summary():String {
+        val retryNote=if(retries>0) " ($retries ${if(retries==1) "retry" else "retries"})" else ""
+        return "%d requests%s · %d in / %d out · est. USD %.4f".format(count,retryNote,input,output,cost)
+    }
     suspend fun call(prompt:String,sounds:List<Sound>,schema:JSONObject):JSONObject {
         val m=limits.model
         val textBytes=prompt.toByteArray().size+schema.toString().toByteArray().size+sounds.sumOf {it.label.toByteArray().size+96}
         val audio=sounds.sumOf {it.bytes.size.toLong()}
-        guard(textBytes<300000 && audio*4/3+textBytes*2+20000<19000000,"Request too large. Choose a shorter region.")
+        guard(textBytes<300000 && audio*4/3+textBytes*2+20000<19000000,"Request too large. Choose a shorter region.",ErrorKind.Payload)
         val estimate=((textBytes+4096+audio/1000)*m.input+8192*m.output)/1e6
-        guard(count<limits.requests && cost+estimate<=limits.usd,"Session limit reached before next request. No changes applied.")
+        guard(count<limits.requests && cost+estimate<=limits.usd,"Session limit reached before next request. No changes applied.",ErrorKind.Budget)
         currentCoroutineContext().ensureActive()
         count++
         reserved=estimate
-        val a=provider.ask(prompt,sounds,schema)
-        guard(a.input>=0 && a.output>=0,"Usage unavailable. Stopped to protect your budget.")
+        val a=try {
+            provider.ask(prompt,sounds,schema)
+        } catch(e:EngineerError) {
+            // Failed HTTP rejections with no response payload were not billed for tokens; keep count accurate.
+            if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Quota,ErrorKind.Credentials,ErrorKind.Model,ErrorKind.Schema,ErrorKind.Audio,ErrorKind.Payload,ErrorKind.Malformed)) {
+                reserved=0.0
+            }
+            throw e
+        }
+        retries+=a.retries
+        guard(a.input>=0 && a.output>=0,"Usage unavailable. Stopped to protect your budget.",ErrorKind.Budget)
         val price=(a.input*m.input+a.output*m.output)/1e6
         input+=a.input
         output+=a.output
         cost+=price
         reserved=0.0
         log(a.input,a.output,price)
-        guard(cost<=limits.usd,"Estimated session limit reached.")
+        guard(cost<=limits.usd,"Estimated session limit reached.",ErrorKind.Budget)
         return a.json
     }
 }
 
 // Encode in multiples of three so padding occurs only at the end of each WAV.
 // Avoid retaining an additional full request, Base64 strings and JSON copies on Android.
-internal class AudioRequest(prompt:String,private val sounds:List<Sound>,schema:JSONObject):RequestBody() {
+internal class AudioRequest(
+    prompt:String,
+    private val sounds:List<Sound>,
+    schema:JSONObject,
+    thinkingLevel:String?=if(schema.optJSONObject("properties")?.has("edits")==true) "MEDIUM" else null,
+):RequestBody() {
     private val head=("{\"contents\":[{\"role\":\"user\",\"parts\":["+obj("text" to prompt)).toByteArray(Charsets.UTF_8)
     private val labels=sounds.map {
         (","+obj("text" to it.label)+",{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"").toByteArray(Charsets.UTF_8)
     }
-    private val tail=("]}],\"generationConfig\":"+obj("responseMimeType" to "application/json",
-        "responseJsonSchema" to schema,"maxOutputTokens" to 8192)+"}").toByteArray(Charsets.UTF_8)
+    private val config=obj(
+        "responseMimeType" to "application/json",
+        "responseJsonSchema" to schema,
+        "maxOutputTokens" to (if(thinkingLevel!=null) 16384 else 8192)
+    ).apply {
+        if(thinkingLevel!=null) put("thinkingConfig",obj("thinkingLevel" to thinkingLevel))
+    }
+    private val tail=("]}],\"generationConfig\":"+config+"}").toByteArray(Charsets.UTF_8)
     override fun contentType()="application/json; charset=utf-8".toMediaType()
     override fun contentLength()=head.size.toLong()+tail.size+labels.sumOf {it.size.toLong()}+
         sounds.sumOf {((it.bytes.size+2L)/3)*4+3}
@@ -141,6 +181,10 @@ internal class Gemini(
     private val model:Model,
     private val endpoint:String="https://generativelanguage.googleapis.com/v1beta",
     private val http:OkHttpClient=client,
+    private val maxRetries:Int=2,
+    private val sleep:suspend (Long)->Unit={ delay(it) },
+    private val jitter:()->Double={ kotlin.random.Random.nextDouble() },
+    private val onRetry:(Int,Long,String)->Unit={ _,_,_ -> },
 ):Provider {
     companion object {
         private val keyPattern=Regex("AIza[0-9A-Za-z_\\-]{8,}")
@@ -160,7 +204,19 @@ internal class Gemini(
             return if(s.length>240) s.take(239)+"…" else s
         }
 
-        internal fun classifyHttpError(code:Int,rawBody:String?,modelCode:String,secret:String=""):String {
+        internal fun parseRetryAfterMs(header:String?):Long? {
+            val h=header?.trim()?.takeIf {it.isNotEmpty()} ?: return null
+            h.toLongOrNull()?.let { sec -> return (sec*1000L).coerceIn(500L,15000L) }
+            return null
+        }
+
+        internal fun classifyHttpErrorInfo(
+            code:Int,
+            rawBody:String?,
+            modelCode:String,
+            secret:String="",
+            retryAfterHeader:String?=null,
+        ):EngineerError {
             var status=""
             var message=""
             var reason=""
@@ -190,33 +246,67 @@ internal class Gemini(
             val low=(status+" "+reason+" "+message+" "+violation).lowercase()
             val suffix=if(detail.isNotEmpty()) ": "+detail else "."
             val statusTag=if(status.isNotEmpty()) " "+status else ""
+            val retryMs=parseRetryAfterMs(retryAfterHeader)
+            val altHint=if(modelCode==Model.Lite.code) " Try again shortly or switch to ${Model.Flash.code} in Settings." else " Wait briefly and try again."
             return when {
+                code in listOf(500,502,503,504) || status in listOf("UNAVAILABLE","INTERNAL","DEADLINE_EXCEEDED") ||
+                    "high demand" in low || "overloaded" in low || "temporarily unavailable" in low || "service unavailable" in low ->
+                    EngineerError(
+                        "Temporary service unavailable for '$modelCode' (HTTP $code$statusTag)$suffix$altHint",
+                        ErrorKind.TransientService,
+                        retryable=true,
+                        retryAfterMs=retryMs,
+                    )
                 code==401 || code==403 || status=="UNAUTHENTICATED" || status=="PERMISSION_DENIED" ||
                     reason.contains("API_KEY",ignoreCase=true) ||
                     "api key" in low || "permission" in low || "credentials" in low || "free tier is not available" in low ->
-                    "Invalid credentials (HTTP $code$statusTag)$suffix Check your Gemini API key and permissions."
+                    EngineerError(
+                        "Invalid credentials (HTTP $code$statusTag)$suffix Check your Gemini API key and permissions.",
+                        ErrorKind.Credentials,
+                    )
+                code==429 || status=="RESOURCE_EXHAUSTED" || "quota" in low || "rate limit" in low -> {
+                    val exhausted="limit: 0" in low || "daily" in low || "per day" in low ||
+                        "exceeded your current quota" in low || "billing" in low
+                    if(exhausted) EngineerError(
+                        "Quota exhausted (HTTP $code$statusTag)$suffix Check AI Studio daily/project limits before retrying.",
+                        ErrorKind.Quota,
+                        retryable=false,
+                    ) else EngineerError(
+                        "Temporary rate limit reached (HTTP $code$statusTag)$suffix Wait briefly before retrying.",
+                        ErrorKind.RateLimit,
+                        retryable=true,
+                        retryAfterMs=retryMs,
+                    )
+                }
                 code==404 || status=="NOT_FOUND" ||
-                    ("model" in low && ("not found" in low || "not supported" in low || "unavailable" in low || "deprecated" in low)) ->
-                    "Unsupported model '$modelCode' (HTTP $code$statusTag)$suffix Try another model."
-                code==429 || status=="RESOURCE_EXHAUSTED" || "quota" in low || "rate limit" in low ->
-                    "Rate limit or quota reached (HTTP $code$statusTag)$suffix Wait before retrying."
+                    ("model" in low && ("not found" in low || "not supported" in low || "deprecated" in low || "no longer available" in low)) ->
+                    EngineerError(
+                        "Unsupported model '$modelCode' (HTTP $code$statusTag)$suffix Try another model.",
+                        ErrorKind.Model,
+                    )
                 code==413 || ("payload" in low && "large" in low) || "too large" in low || "request size" in low ||
                     "token count" in low || "context length" in low || "exceeds the maximum" in low ->
-                    "Payload or context limit (HTTP $code$statusTag)$suffix Select a shorter loop or fewer tracks."
+                    EngineerError(
+                        "Payload or context limit (HTTP $code$statusTag)$suffix Select a shorter loop or fewer tracks.",
+                        ErrorKind.Payload,
+                    )
                 "schema" in low || "too many states" in low || "constraint" in low ||
                     "responsejsonschema" in low || "responseschema" in low || "additionalproperties" in low || "maxitems" in low ->
-                    "Unsupported schema (HTTP $code$statusTag)$suffix"
+                    EngineerError("Unsupported schema (HTTP $code$statusTag)$suffix",ErrorKind.Schema)
                 "audio" in low || "wav" in low || "mime" in low || "inlinedata" in low || "inline_data" in low ||
                     "unable to process input" in low || "media" in low ->
-                    "Invalid audio input (HTTP $code$statusTag)$suffix"
+                    EngineerError("Invalid audio input (HTTP $code$statusTag)$suffix",ErrorKind.Audio)
                 code==400 || status=="INVALID_ARGUMENT" || status=="FAILED_PRECONDITION" ->
-                    "Malformed request (HTTP $code$statusTag)$suffix"
-                code in 500..599 || status=="INTERNAL" || status=="UNAVAILABLE" || status=="DEADLINE_EXCEEDED" ->
-                    "Google service error (HTTP $code$statusTag)$suffix Wait and try again."
+                    EngineerError("Malformed request (HTTP $code$statusTag)$suffix",ErrorKind.Malformed)
+                code in 500..599 ->
+                    EngineerError("Google service error (HTTP $code$statusTag)$suffix Wait and try again.",ErrorKind.TransientService,retryable=true,retryAfterMs=retryMs)
                 else ->
-                    "Google returned HTTP $code$statusTag$suffix"
+                    EngineerError("Google returned HTTP $code$statusTag$suffix",ErrorKind.Other)
             }
         }
+
+        internal fun classifyHttpError(code:Int,rawBody:String?,modelCode:String,secret:String=""):String =
+            classifyHttpErrorInfo(code,rawBody,modelCode,secret).safe
 
         internal fun classifyNetworkError(e:java.io.IOException):String = when(e) {
             is java.net.SocketTimeoutException -> "Network timeout waiting for Google. Check connection. No automatic retry."
@@ -232,7 +322,7 @@ internal class Gemini(
                 val block=data.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().trim()
                 val why=if(block.isNotEmpty()) "Response blocked by Google ($block). No edit applied."
                     else "Google returned no candidate response. No edit applied."
-                throw EngineerError(why)
+                throw EngineerError(why,ErrorKind.Other)
             }
             val c=candidates.getJSONObject(0)
             val finish=c.optString("finishReason").trim()
@@ -250,14 +340,13 @@ internal class Gemini(
                 catch(_:Exception) { throw EngineerError("Model returned invalid JSON. No edit applied.") }
             val usage=data.optJSONObject("usageMetadata")
             guard(usage!=null && usage.has("promptTokenCount") && usage.has("totalTokenCount"),
-                "Usage unavailable. Stopped to protect your budget.")
+                "Usage unavailable. Stopped to protect your budget.",ErrorKind.Budget)
             val input=usage!!.getInt("promptTokenCount")
             return Answer(parsed,input,usage.getInt("totalTokenCount")-input)
         }
     }
-    override suspend fun ask(prompt:String,sounds:List<Sound>,schema:JSONObject):Answer {
-        val payload=AudioRequest(prompt,sounds,schema)
-        guard(payload.contentLength()<19000000,"Audio request too large (over 19 MB). Select a shorter loop.")
+
+    private suspend fun askOnce(payload:AudioRequest):Answer {
         val req=Request.Builder().url(endpoint.trimEnd('/')+"/models/"+model.code+":generateContent")
             .header("x-goog-api-key",token).post(payload).build()
         return suspendCancellableCoroutine { cont ->
@@ -265,7 +354,7 @@ internal class Gemini(
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object:Callback {
                 override fun onFailure(call:Call,e:java.io.IOException) {
-                    cont.resumeWith(Result.failure(EngineerError(classifyNetworkError(e))))
+                    cont.resumeWith(Result.failure(EngineerError(classifyNetworkError(e),ErrorKind.Network,retryable=false)))
                 }
                 override fun onResponse(call:Call,response:Response) {
                     cont.resumeWith(runCatching {
@@ -277,7 +366,7 @@ internal class Gemini(
                                     val buf=src.buffer
                                     buf.clone().readString(minOf(buf.size,8192L),Charsets.UTF_8)
                                 }.getOrDefault("")
-                                throw EngineerError(classifyHttpError(it.code,body,model.code,token))
+                                throw classifyHttpErrorInfo(it.code,body,model.code,token,it.header("Retry-After"))
                             }
                             val text=it.body?.string() ?: throw EngineerError("Empty HTTP response body from Google.")
                             val root=try { JSONObject(text) }
@@ -287,6 +376,25 @@ internal class Gemini(
                     })
                 }
             })
+        }
+    }
+
+    override suspend fun ask(prompt:String,sounds:List<Sound>,schema:JSONObject):Answer {
+        val payload=AudioRequest(prompt,sounds,schema)
+        guard(payload.contentLength()<19000000,"Audio request too large (over 19 MB). Select a shorter loop.",ErrorKind.Payload)
+        var retriesDone=0
+        while(true) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return askOnce(payload).copy(retries=retriesDone)
+            } catch(e:EngineerError) {
+                if(!e.retryable || retriesDone>=maxRetries) throw e
+                retriesDone++
+                val baseMs=if(retriesDone==1) 1000L else 2500L
+                val waitMs=e.retryAfterMs ?: (baseMs+(jitter().coerceIn(0.0,1.0)*(baseMs*0.5)).toLong())
+                onRetry(retriesDone,waitMs,e.safe)
+                sleep(waitMs)
+            }
         }
     }
 }
