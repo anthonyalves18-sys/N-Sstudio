@@ -31,9 +31,10 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
         Box(Modifier.fillMaxSize().background(Ceramic.graphite.copy(alpha=.65f))
             .clickable(onClickLabel="Minimize effect") { ui.plugin=null })
         val slim = maxWidth<580.dp
-        val tiny = maxHeight<320.dp
+        val tiny = maxHeight<292.dp
+        val shallow = maxHeight<410.dp
         Surface(modifier=Modifier.fillMaxWidth(if(slim) .97f else .85f)
-            .fillMaxHeight(if(tiny || slim) .98f else .85f),
+            .fillMaxHeight(if(shallow || slim) .98f else .85f),
             shape=RoundedCornerShape(24.dp),color=Ceramic.porcelain,shadowElevation=12.dp) {
             Column(Modifier.padding(horizontal=if(slim) 8.dp else 16.dp)) {
                 Row(Modifier.height(56.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -53,7 +54,7 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
                 HorizontalDivider(color=Ceramic.silver)
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical=8.dp),
                     verticalArrangement=Arrangement.spacedBy(8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                    PluginControls(c,track,index,plugin,fx)
+                    PluginControls(c,track,index,plugin,fx,shallow)
                     if(tiny) MixRow(c,id,index,fx.bypass,fx.mix)
                 }
                 if(!tiny) {
@@ -66,7 +67,7 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
 }
 
 @Composable
-private fun PluginControls(c: SongController,track: Track,index: Int,plugin: PluginInfo,fx: Effect) {
+private fun PluginControls(c: SongController,track: Track,index: Int,plugin: PluginInfo,fx: Effect,shallow: Boolean) {
     val id=track.id
     when(plugin.id) {
         "builtin:nos_eq7" -> {
@@ -110,7 +111,7 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available=maxWidth
         val cols=(maxWidth/124.dp).toInt().coerceIn(1,6)
-        val diameter=if(maxWidth>=480.dp) 96.dp else 84.dp
+        val diameter=if(shallow) 68.dp else if(maxWidth>=480.dp) 96.dp else 84.dp
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             ports.chunked(cols).forEach { group ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {

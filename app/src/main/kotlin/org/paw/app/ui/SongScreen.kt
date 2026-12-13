@@ -80,9 +80,9 @@ import org.paw.app.model.Track
 // The song workspace. One mode fills the middle (Tracks, Mix or Beats), and at
 // most one panel opens over it: over the whole workspace in portrait, as a
 // column on the right when the window is wide. The transport stays at the
-// bottom through all of it, so nothing a musician opens stops the song or
+// top through all of it, so nothing a musician opens stops the song or
 // hides the playhead. The mode tabs sit under the top bar; while a clip is
-// selected its actions sit over the transport.
+// selected its actions sit at the bottom.
 
 
 /** Fit never zooms in closer than this, so a short song still has room. */
@@ -183,10 +183,10 @@ fun SongScreen(
         val panel = ui.panel
 
         Column(Modifier.fillMaxSize().background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
-            SongTopBar(controller, ui, stepBack, onOpenSettings, onRename, short = short, dense=dense)
+            SongTopBar(controller, ui, stepBack, onOpenSettings, onRename, short = singleRow, dense=dense)
             TransportBar(controller, ui, tl, compact, singleRow)
             // A short window keeps the tabs in the top bar, so the lanes keep their height.
-            if (!short) ModeBar(ui, Modifier.fillMaxWidth())
+            if (!singleRow) ModeBar(ui, Modifier.fillMaxWidth())
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
             Row(Modifier.fillMaxSize().background(Colors.bg)) {
@@ -257,7 +257,7 @@ private fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
 
 /** Tracks · Mix · Beats, the three places a song is worked on. */
 @Composable
-internal fun ModeBar(ui: SongUi, modifier: Modifier = Modifier, height: Dp = 44.dp) {
+internal fun ModeBar(ui: SongUi, modifier: Modifier = Modifier, height: Dp = 48.dp) {
     // A hairline along the bottom keeps the lit mode's bar off the workspace.
     Row(
         modifier
@@ -366,16 +366,16 @@ private fun SongTopBar(
                 IconButton(CloseGlyph, tint=Ceramic.porcelain, onClick = { renaming = null })
                 return@Row
             }
-            Column(Modifier.then(if(short) Modifier.width(128.dp) else Modifier.weight(1f))
+            Column(Modifier.then(if(short) Modifier.width(108.dp) else Modifier.weight(1f))
                 .clickable { renaming=song.name }.padding(horizontal=4.dp)) {
                 Text(song.name, style=TitleStyle.copy(color=Ceramic.porcelain,fontSize=16.sp),
                     maxLines=1,overflow=TextOverflow.Ellipsis)
                 Text(controller.saveStatus,style=LabelStyle.copy(color=if(controller.saveStatus=="Save failed") Ceramic.red else Ceramic.green),maxLines=1)
             }
             if (short) {
-                HSpace(8.dp)
+                HSpace(4.dp)
                 Box(Modifier.weight(1f)) {
-                    ModeBar(ui, Modifier.fillMaxWidth().clip(RoundedCornerShape(Dimens.corner)), height = 44.dp)
+                    ModeBar(ui, Modifier.fillMaxWidth().clip(RoundedCornerShape(Dimens.corner)), height = 48.dp)
                 }
                 HSpace(8.dp)
             }
@@ -428,7 +428,7 @@ private fun IoChip(controller: SongController, onClick: () -> Unit) {
         else -> shortDeviceName((controller.currentInput as? InputDevice.Usb)?.name ?: "USB") to Ceramic.green
     }
     Row(
-        Modifier
+        Modifier.widthIn(max=84.dp)
             .heightIn(min = Dimens.touch)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp),

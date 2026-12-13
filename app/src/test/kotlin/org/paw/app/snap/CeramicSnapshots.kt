@@ -81,4 +81,21 @@ class CeramicSnapshots : SnapshotBase() {
     }
     @Test @Config(qualifiers="w1210dp-h712dp-160dpi")
     fun desktop() { val c=controller();songWith(c);snap("07-desktop");c.stop() }
+    @Test fun colorsAndNavigation() {
+        val context=androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val a=TrackColors(context,"test-a")
+        val ink=androidx.compose.ui.graphics.Color(0xff29465b)
+        a.write(2,true,ink)
+        a.write(2,false,Ceramic.amber)
+        val reopened=TrackColors(context,"test-a")
+        check(reopened.read(2,true)==ink && reopened.read(2)==Ceramic.amber)
+        check(TrackColors(context,"test-b").read(2,true)!=ink)
+        val ui=SongUi()
+        ui.open(SongPanel.Inspector(1,InspectorTab.Fx))
+        ui.plugin=OpenFx(1,0,"builtin:paw_comp")
+        ui.open(SongPanel.Tempo)
+        check(ui.plugin==null && ui.panel==SongPanel.Tempo)
+        ui.close()
+        check(ui.panel==null)
+    }
 }

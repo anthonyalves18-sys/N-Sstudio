@@ -1,5 +1,4 @@
 package org.paw.app.ui
-import androidx.compose.foundation.horizontalScroll
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -64,31 +63,14 @@ import org.paw.app.model.TRACK_BEAT
 import org.paw.app.model.Track
 import org.paw.app.model.barStartFrame
 
-// The Tracks mode: the ruler block, the lanes with their headers, and the
-// add row after the last lane.
-
-/** Portrait headers hold their toggles 2 by 2; a wide window has room for
- *  the input and all four toggles in one row. */
 internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 120.dp else 224.dp
 
-private val OVERVIEW_ROW_H = 40.dp
+private val OVERVIEW_ROW_H = 48.dp
 private val TRACKS_RULER_H = 28.dp
 private val WIDE_RULER_H = 48.dp
-private val ZOOM_W = 86.dp
-private val HEADER_GAP = 2.dp
+private val ZOOM_W = 100.dp
 private val HEADER_PAD_TOP = 2.dp
 private val HEADER_PAD_BOTTOM = 3.dp
-// A portrait header stacks three 40 dp rows: the name with the input, the
-// input toggles, mute and solo, with a flexible gap above the toggles. A wide
-// one has the name over a single row.
-private val LANE_MIN = Dimens.touch * 3 + HEADER_GAP * 3 + HEADER_PAD_TOP + HEADER_PAD_BOTTOM
-private val LANE_MAX = 180.dp
-private val LANE_MIN_SHORT = 72.dp
-private val LANE_MAX_SHORT = 96.dp
-// The input button beside a portrait name leaves the name two lines of about
-// ten characters; the wide header's row has room for a roomier one.
-private val BADGE_W = 36.dp
-private val BADGE_W_WIDE = 48.dp
 
 /** Makes [trackId] the one the panels act on, and the one Beats opens on
  *  when it is a beat track. */
@@ -135,8 +117,8 @@ internal fun TracksView(
 ) {
     val song = controller.song
     val headerW = tracksHeaderWidth(compact)
-    val rows = if(compact) 3 else 2
-    val laneH = (48 * (rows + ui.laneSize.coerceAtMost(1)) + 10 + if(ui.laneSize==2) 64 else 0).dp
+    val rows = if(compact) 4 else 2
+    val laneH = (48 * rows + 8 + listOf(0,16,72)[ui.laneSize]).dp
 
     Column(Modifier.fillMaxSize()) {
         AddRow(controller,ui,Modifier.fillMaxWidth().height(48.dp))
@@ -207,24 +189,6 @@ internal fun TracksView(
     }
 }
 
-/**
- * How tall each lane is. A handful of tracks grows to fill the viewport with
- * the add row under them. Past that the list scrolls, and the height is
- * picked so the last lane on screen is cut about a third of the way down:
- * a lane that ends exactly at the bottom edge looks like the end of the song.
- */
-private fun laneHeight(count: Int, viewport: Dp, addRowH: Dp, laneMin: Dp, laneMax: Dp): Dp {
-    if (count == 0) return laneMin
-    if (laneMin * count + addRowH <= viewport) return ((viewport - addRowH) / count).coerceIn(laneMin, laneMax)
-    val whole = maxOf(1, (viewport / laneMin - 0.35f).toInt())
-    return (viewport / (whole + 0.35f)).coerceIn(laneMin, laneMax)
-}
-
-/**
- * New tracks are made where the tracks end, and the song's recordings are
- * one tap from the same row. It scrolls with the lanes, so it sits right
- * under the last track and takes no room from a long song.
- */
 @Composable
 private fun AddRow(controller: SongController, ui: SongUi, modifier: Modifier) {
     // Opaque, so the grid and the playhead stop at it instead of running
@@ -375,26 +339,29 @@ private fun TrackHeader(
             .border(1.dp, Colors.line)
             .then(if (selected) Modifier.border(2.dp, Colors.accent) else Modifier)
             .clickable { controller.tapTrack(ui, track.id) }
-            .padding(start = 6.dp, end = 4.dp, top = HEADER_PAD_TOP, bottom = HEADER_PAD_BOTTOM),
+            .padding(start = 2.dp, end = 2.dp, top = HEADER_PAD_TOP, bottom = HEADER_PAD_BOTTOM),
     ) {
-        Box(Modifier.width(4.dp).fillMaxHeight().background(controller.colors.read(track.id)))
+        Box(Modifier.width(4.dp).fillMaxHeight().background(controller.colors.read(track.id))
+            .padding(end=2.dp))
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceEvenly) {
             Row(Modifier.height(48.dp),verticalAlignment=Alignment.CenterVertically) {
                 TrackTitle(track,wide,Modifier.weight(1f)) { open(false) }
                 if(wide) {
-                    if(!beat) InputBadge(track,48.dp) { open(true) }
+                    if(ui.laneSize==2 && !beat) InputBadge(track,48.dp) { open(true) }
+                    else GainSlider(controller,track.id,track.gain,Modifier.width(56.dp).height(48.dp))
                     FxLink(controller,ui,track.id)
                 }
             }
             if(!wide) Row(Modifier.height(48.dp)) {
-                if(!beat) InputBadge(track,48.dp) { open(true) }
+                if(ui.laneSize==2 && !beat) InputBadge(track,48.dp) { open(true) }
+                else GainSlider(controller,track.id,track.gain,Modifier.weight(1f).height(48.dp))
                 FxLink(controller,ui,track.id)
             }
-            if(ui.laneSize>0) GainSlider(controller,track.id,track.gain,Modifier.fillMaxWidth().height(48.dp))
-            Row(Modifier.height(48.dp).horizontalScroll(rememberScrollState()),
-                horizontalArrangement=Arrangement.spacedBy(2.dp)) {
-                if(!beat) Row(Modifier.width(98.dp)) { InputToggles(track,controller) }
-                Row(Modifier.width(98.dp)) { MixToggles(track,controller) }
+            if(ui.laneSize==2 && !beat) GainSlider(controller,track.id,track.gain,Modifier.fillMaxWidth().height(48.dp))
+            if(!wide && !beat) Row(Modifier.height(48.dp)) { InputToggles(track,controller) }
+            Row(Modifier.height(48.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+                if(wide && !beat) InputToggles(track,controller)
+                MixToggles(track,controller)
             }
         }
         Spacer(Modifier.width(4.dp))
@@ -433,7 +400,7 @@ private fun TrackTitle(track: Track, wide: Boolean, modifier: Modifier, onOpen: 
                 }
             }
         }
-        Box(Modifier.width(40.dp).fillMaxHeight().clickable(onClickLabel = "Open track controls", onClick = onOpen),
+        Box(Modifier.width(48.dp).fillMaxHeight().clickable(onClickLabel = "Open track controls", onClick = onOpen),
             contentAlignment = Alignment.Center) {
             Text("›", style = NameStyle.copy(fontSize = 22.sp))
         }

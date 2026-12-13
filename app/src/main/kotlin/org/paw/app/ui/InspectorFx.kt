@@ -164,22 +164,17 @@ private fun EffectCard(controller: SongController, ui: SongUi, trackId: Int, ind
                 style = MonoDimStyle,
                 modifier = Modifier.width(18.dp),
             )
+            Column(Modifier.weight(1f).clickable(enabled=plugin!=null) {
+                ui.plugin=OpenFx(trackId,index,effect.pluginId)
+            }) {
             Text(
                 plugin?.let { effectName(it.name) } ?: (effect.pluginId.substringAfterLast(':') + " (missing)"),
                 style = NameStyle.copy(color = if (plugin == null || bypassed) Colors.dim else Colors.text),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (plugin != null) {
-                Toggle(if (bypassed) "Off" else "On", !bypassed, Colors.green, onClick = {
-                    controller.setEffectState(trackId, index, !bypassed, effect.mix)
-                }, modifier = Modifier.width(56.dp))
-            }
-        }
-        if (plugin == null) {
-            Text("Plugin file missing, kept but not running", style = DimStyle, modifier = Modifier.padding(vertical = 6.dp))
-        } else {
+            if(plugin!=null) {
             val p = plugin.ports.firstOrNull()
             val summary = if (p == null || effect.values.isEmpty()) "" else {
                 val (label,unit)=splitPortName(p.name)
@@ -189,10 +184,17 @@ private fun EffectCard(controller: SongController, ui: SongUi, trackId: Int, ind
                     else -> label + " " + formatPortValue(p,effect.values.first(),unit)
                 }
             }
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("$summary  ·  ${fxText(effect.mix,true)}% wet",style=DimStyle,modifier=Modifier.weight(1f))
-                AppButton("Edit ›",{ ui.plugin=OpenFx(trackId,index,plugin.id) },filled=true)
+                Text("$summary · ${fxText(effect.mix,true)}% wet",style=DimStyle,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
+            }
+            if (plugin != null) {
+                Toggle(if (bypassed) "Off" else "On", !bypassed, Colors.green, onClick = {
+                    controller.setEffectState(trackId, index, !bypassed, effect.mix)
+                }, modifier = Modifier.width(56.dp))
+            }
+        }
+        if (plugin == null) {
+            Text("Plugin file missing, kept but not running", style = DimStyle, modifier = Modifier.padding(vertical = 6.dp))
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -209,7 +211,8 @@ private fun EffectCard(controller: SongController, ui: SongUi, trackId: Int, ind
                     onClick = { controller.moveEffect(trackId, index, +1) })
             }
             androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-            AppButton("Remove", accent = Colors.dim, onClick = { controller.removeEffect(trackId, index) })
+            AppButton("Remove", accent = Colors.dim,padding=4.dp,onClick = { controller.removeEffect(trackId, index) })
+            if(plugin!=null) AppButton("Edit ›",{ui.plugin=OpenFx(trackId,index,plugin.id)},padding=8.dp,filled=true)
         }
     }
 }
@@ -266,11 +269,11 @@ internal fun MixRow(controller: SongController, trackId: Int, index: Int, bypass
         controller.setEffectState(trackId, index, bypassed, it)
     }
     ControlRow(
-        label = "Wet",
+        label = "Wet mix",
         value = shown,
         readout = fxText(shown, true) + "%",
         onEdit = { edit = true },
-        accent = Colors.green,
+        accent = Colors.accent,
         // The drag only previews; the song takes the value on release, as
         // one undo step, and only when it moved.
         onChange = { pos ->
