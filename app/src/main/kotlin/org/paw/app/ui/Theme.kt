@@ -30,6 +30,7 @@ object Ceramic {
     val amber = Color(0xFFD8AD60)
     val green = Color(0xFF73B59A)
     val ink = Color(0xFF096978)
+    @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
     val type = FontFamily(Font(R.font.manrope,weight=FontWeight.Normal,variationSettings=androidx.compose.ui.text.font.FontVariation.Settings(androidx.compose.ui.text.font.FontVariation.weight(500))),Font(R.font.manrope,weight=FontWeight.Bold,variationSettings=androidx.compose.ui.text.font.FontVariation.Settings(androidx.compose.ui.text.font.FontVariation.weight(750))))
     val digits = FontFamily(Font(R.font.plex_mono))
 }
