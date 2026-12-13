@@ -100,6 +100,10 @@ void EffectHost::registerDescriptor(const LADSPA_Descriptor* d, const std::strin
             port.max *= 48000.0f;
         }
         port.def = hintDefault(hint, 48000);
+        if (info.id=="builtin:nos_eq7" && p%5==2) {
+            constexpr float centres[]={60,150,400,1000,2500,6000,12000};
+            port.def=centres[p/5];
+        }
         port.logarithmic = LADSPA_IS_HINT_LOGARITHMIC(hd);
         port.integer = LADSPA_IS_HINT_INTEGER(hd);
         port.toggled = LADSPA_IS_HINT_TOGGLED(hd);
@@ -404,4 +408,12 @@ void EffectChain::process(float* stereoInterleaved, int frames) {
         stereoInterleaved[2 * i] = src[0][i];
         stereoInterleaved[2 * i + 1] = src[1][i];
     }
+}
+
+float EffectChain::compressorLevel(size_t sourceIndex) const {
+    for (auto& u : mUnits) {
+        if (u->sourceIndex==sourceIndex && u->info->descriptor==pawBuiltinDescriptor(1)
+            && u->wetTarget.load(std::memory_order_relaxed)>0) return compressorGain(u->handleL);
+    }
+    return 1;
 }

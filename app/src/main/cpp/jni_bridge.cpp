@@ -447,3 +447,19 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_tuneTake(
         return a;
     } catch (...) { return nullptr; }
 }
+
+#include "effects/BuiltinEffects.h"
+extern "C" JNIEXPORT jfloat JNICALL Java_org_paw_app_Engine_compression(
+        JNIEnv*, jobject, jlong gen, jint trackId, jint index) {
+    return AudioEngine::instance().compression(gen,trackId,index);
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_eqResponse(
+        JNIEnv* env, jobject, jfloatArray settings, jint rate) {
+    float curve[181]={};
+    auto v=toFloatVector(env,settings);
+    if (v.size()==35 && rate>0) eqCurve(v.data(),rate,curve,181);
+    auto result=env->NewFloatArray(181);
+    if (result) env->SetFloatArrayRegion(result,0,181,curve);
+    return result;
+}

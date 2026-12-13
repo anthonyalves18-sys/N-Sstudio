@@ -19,6 +19,8 @@
 #include "BuiltinEffects.h"
 
 #include <algorithm>
+#include <atomic>
+#include <complex>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
@@ -104,11 +106,11 @@ struct Biquad {
         return y;
     }
 
-    void setLowShelf(float freq, float gainDb, float rate) {
+    void setLowShelf(float freq, float gainDb, float rate, float q = 1.f/kSqrt2) {
         const float A = std::pow(10.0f, gainDb * 0.025f);
         const float w0 = 2.0f * kPi * freq / rate;
         const float cw = std::cos(w0);
-        const float alpha = std::sin(w0) * 0.5f * kSqrt2;  // shelf slope S = 1
+        const float alpha = std::sin(w0) / (2.f*q);
         const float beta = 2.0f * std::sqrt(A) * alpha;
         const float ap1 = A + 1.0f, am1 = A - 1.0f;
         normalise(A * (ap1 - am1 * cw + beta),
@@ -119,11 +121,11 @@ struct Biquad {
                   ap1 + am1 * cw - beta);
     }
 
-    void setHighShelf(float freq, float gainDb, float rate) {
+    void setHighShelf(float freq, float gainDb, float rate, float q = 1.f/kSqrt2) {
         const float A = std::pow(10.0f, gainDb * 0.025f);
         const float w0 = 2.0f * kPi * freq / rate;
         const float cw = std::cos(w0);
-        const float alpha = std::sin(w0) * 0.5f * kSqrt2;
+        const float alpha = std::sin(w0) / (2.f*q);
         const float beta = 2.0f * std::sqrt(A) * alpha;
         const float ap1 = A + 1.0f, am1 = A - 1.0f;
         normalise(A * (ap1 + am1 * cw + beta),
@@ -143,7 +145,6 @@ struct Biquad {
                   1.0f + alpha / A, -2.0f * cw, 1.0f - alpha / A);
     }
 
-private:
     void normalise(float b0, float b1, float b2, float a0, float a1, float a2) {
         mB0 = b0 / a0;
         mB1 = b1 / a0;
@@ -295,6 +296,8 @@ struct Eq3 : EffectBase<8> {
 /*** Compressor ************************************************************/
 
 struct Comp : EffectBase<9> {
+    static_assert(std::atomic<float>::is_always_lock_free);
+    std::atomic<float> reduction{1.f};
     enum Port {
         kThreshDb, kRatio, kAttackMs, kReleaseMs, kMakeupDb, kInL, kInR, kOutL, kOutR
     };
@@ -358,7 +361,9 @@ struct Comp : EffectBase<9> {
                 // At ratio 1:1 slope is 0 and pow(x, -0) is exactly 1, so the
                 // straight-wire case stays bit-exact.
                 float g = makeup;
-                if (mEnv > threshLin) g *= std::pow(mEnv / threshLin, -slope);
+                const float gain = mEnv > threshLin ? std::pow(mEnv / threshLin, -slope) : 1.f;
+                g *= gain;
+                if (i+1==count) reduction.store(gain,std::memory_order_relaxed);
                 io.outL[i] = l * g;
                 io.outR[i] = r * g;
                 makeup += makeupInc;
@@ -956,6 +961,99 @@ struct Filter : EffectBase<7> {
     }
 };
 
+// Studio EQ shares its exact biquad coefficients with the response plot.
+void configureBand(Biquad& b, int mode, float hz, float gain, float q, float rate) {
+    hz = clampf(hz, 20, std::min(20000.f, .475f*rate));
+    gain = clampf(gain,-18,18);
+    q = clampf(q,.3f,10);
+    if (mode==1) b.setLowShelf(hz,gain,rate,q);
+    else if (mode==2) b.setHighShelf(hz,gain,rate,q);
+    else if (mode==3 || mode==4) {
+        float w=kTwoPi*hz/rate, a=std::sin(w)/(2*q), c=std::cos(w);
+        float sign=mode==3 ? -1.f : 1.f;
+        float v=(1-sign*c)*.5f;
+        b.normalise(v,sign*2*v,v,1+a,-2*c,1-a);
+    } else b.setPeaking(hz,gain,q,rate);
+}
+
+struct StudioEQ : EffectBase<39> {
+    Biquad band[7];
+    int mode[7];
+    bool init(float rate) { initBase(rate); activate(); return true; }
+    void activate() { for (int i=0;i<7;i++) { band[i].reset(); mode[i]=-1; } }
+    void run(unsigned long count) {
+        const auto io=ports();
+        if (!io.connected()) return;
+        for (int i=0;i<7;i++) {
+            int p=i*5;
+            int kind=ctl(p)>.5f ? int(ctl(p+1)) : -1;
+            if (kind!=mode[i]) band[i].reset();
+            mode[i]=kind;
+            if (kind>=0) configureBand(band[i],kind,ctl(p+2),ctl(p+3),ctl(p+4),mRate);
+        }
+        for (unsigned long j=0;j<count;j++) {
+            float l=io.inL[j], r=io.inR[j];
+            for (int i=0;i<7;i++) if (mode[i]>=0) {
+                l=band[i].process(0,l);
+                r=band[i].process(1,r);
+            }
+            io.outL[j]=l;
+            io.outR[j]=r;
+        }
+    }
+};
+
+// Stereo-linked high-band detector drives a dynamic high shelf.
+struct DeEss : EffectBase<7> {
+    Biquad detector, shelf;
+    float envelope=0;
+    bool init(float rate) { initBase(rate); return true; }
+    void activate() { detector.reset(); shelf.reset(); envelope=0; }
+    void run(unsigned long count) {
+        auto io=ports();
+        if (!io.connected()) return;
+        float hz=clampf(ctl(0),2500,11500), threshold=ctl(1), range=ctl(2);
+        configureBand(detector,3,hz,0,.707f,mRate);
+        float attack=ballistic(1), release=ballistic(65);
+        for (unsigned long j=0;j<count;j++) {
+            float l=io.inL[j],r=io.inR[j];
+            float x=std::max(std::abs(detector.process(0,l)),std::abs(detector.process(1,r)));
+            envelope=flush(x+(x>envelope ? attack : release)*(envelope-x));
+            if (j%16==0) {
+                float reduction=clampf((20*std::log10(std::max(envelope,1e-7f))-threshold)*.75f,0,range);
+                shelf.setHighShelf(hz,-reduction,mRate);
+            }
+            io.outL[j]=shelf.process(0,l);
+            io.outR[j]=shelf.process(1,r);
+        }
+    }
+};
+
+// First-order antiderivative antialiasing for tanh. Stable log(cosh(x)).
+struct Saturation : EffectBase<6> {
+    float prev[2]={}, integral[2]={};
+    bool init(float rate) { initBase(rate); return true; }
+    void activate() { prev[0]=prev[1]=integral[0]=integral[1]=0; }
+    float shape(int ch,float x) {
+        float a=std::abs(x);
+        float area=a+std::log1p(std::exp(-2*a))-.69314718f;
+        float d=x-prev[ch];
+        float y=std::abs(d)<.002f ? std::tanh(.5f*(x+prev[ch])) : (area-integral[ch])/d;
+        prev[ch]=x;
+        integral[ch]=area;
+        return clampf(y,-1,1);
+    }
+    void run(unsigned long count) {
+        auto io=ports();
+        if (!io.connected()) return;
+        float drive=dbToGain(ctl(0)), output=dbToGain(ctl(1));
+        for (unsigned long i=0;i<count;i++) {
+            io.outL[i]=output*shape(0,drive*io.inL[i]);
+            io.outR[i]=output*shape(1,drive*io.inR[i]);
+        }
+    }
+};
+
 /*** Descriptors ***********************************************************/
 
 constexpr LADSPA_PortDescriptor kCtlIn = LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL;
@@ -1066,6 +1164,22 @@ const LADSPA_PortRangeHint kFilterHints[Filter::kPortCount] = {
         {kBoundedLog | LADSPA_HINT_DEFAULT_MINIMUM, 0.707f, 16.0f},
         {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
 
+#define BAND_P kCtlIn,kCtlIn,kCtlIn,kCtlIn,kCtlIn
+#define BAND_N "Enabled","Type","Frequency (Hz)","Gain (dB)","Q"
+#define BAND_H {kBounded|LADSPA_HINT_INTEGER|LADSPA_HINT_DEFAULT_1,0,1}, {kBounded|LADSPA_HINT_INTEGER|LADSPA_HINT_DEFAULT_0,0,4}, {kBoundedLog|LADSPA_HINT_DEFAULT_440,20,20000}, {kBounded|LADSPA_HINT_DEFAULT_0,-18,18}, {kBoundedLog|LADSPA_HINT_DEFAULT_1,.3f,10}
+const LADSPA_PortDescriptor eqP[]={BAND_P,BAND_P,BAND_P,BAND_P,BAND_P,BAND_P,BAND_P,kAudioIn,kAudioIn,kAudioOut,kAudioOut};
+const char* const eqN[]={BAND_N,BAND_N,BAND_N,BAND_N,BAND_N,BAND_N,BAND_N,"In L","In R","Out L","Out R"};
+const LADSPA_PortRangeHint eqH[]={BAND_H,BAND_H,BAND_H,BAND_H,BAND_H,BAND_H,BAND_H,{},{},{},{}};
+#undef BAND_P
+#undef BAND_N
+#undef BAND_H
+const LADSPA_PortDescriptor essP[]={kCtlIn,kCtlIn,kCtlIn,kAudioIn,kAudioIn,kAudioOut,kAudioOut};
+const char* const essN[]={"Frequency (Hz)","Threshold (dB)","Range (dB)","In L","In R","Out L","Out R"};
+const LADSPA_PortRangeHint essH[]={{kBounded|LADSPA_HINT_DEFAULT_MIDDLE,2500,11500},{kBounded|LADSPA_HINT_DEFAULT_MIDDLE,-54,-6},{kBounded|LADSPA_HINT_DEFAULT_MIDDLE,0,16},{},{},{},{}};
+const LADSPA_PortDescriptor satP[]={kCtlIn,kCtlIn,kAudioIn,kAudioIn,kAudioOut,kAudioOut};
+const char* const satN[]={"Drive (dB)","Output (dB)","In L","In R","Out L","Out R"};
+const LADSPA_PortRangeHint satH[]={{kBounded|LADSPA_HINT_DEFAULT_LOW,0,24},{kBounded|LADSPA_HINT_DEFAULT_HIGH,-24,0},{},{},{},{}};
+
 template <class T>
 LADSPA_Handle instantiateEffect(const LADSPA_Descriptor*, unsigned long rate) {
     T* self = new (std::nothrow) T();
@@ -1151,7 +1265,13 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
             0xD0B08, "paw_filter", "PAW Filter",
             kFilterPorts, kFilterPortNames, kFilterHints);
 
+    static const auto eq=describe<StudioEQ>(0xD0B09,"nos_eq7","7-band Parametric EQ",eqP,eqN,eqH);
+    static const auto ess=describe<DeEss>(0xD0B0A,"nos_ess","De-esser",essP,essN,essH);
+    static const auto sat=describe<Saturation>(0xD0B0B,"nos_sat","Saturation",satP,satN,satH);
     switch (index) {
+        case 8: return &eq;
+        case 9: return &ess;
+        case 10: return &sat;
         case 0: return &kEq3;
         case 1: return &kComp;
         case 2: return &kDelay;
@@ -1161,5 +1281,28 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
         case 6: return &kLimiter;
         case 7: return &kFilter;
         default: return nullptr;
+    }
+}
+
+float compressorGain(LADSPA_Handle h) {
+    return static_cast<Comp*>(h)->reduction.load(std::memory_order_relaxed);
+}
+
+void eqCurve(const float* values, float rate, float* db, int count) {
+    Biquad filters[7];
+    for (int b=0;b<7;b++) {
+        auto v=values+b*5;
+        if (v[0]>.5f) configureBand(filters[b],int(v[1]),v[2],v[3],v[4],rate);
+    }
+    for (int i=0;i<count;i++) {
+        double hz=20*std::pow(1000.,double(i)/(count-1));
+        auto z=std::polar(1.,-double(kTwoPi)*hz/rate);
+        double gain=1;
+        for (auto& b:filters) {
+            auto num=double(b.mB0)+z*(double(b.mB1)+z*double(b.mB2));
+            auto den=1.+z*(double(b.mA1)+z*double(b.mA2));
+            gain*=std::abs(num/den);
+        }
+        db[i]=20*std::log10(std::max(1e-9,gain));
     }
 }

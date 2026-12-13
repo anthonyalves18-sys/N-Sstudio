@@ -100,6 +100,7 @@ public:
     void setControl(size_t unitIdx, size_t controlIdx, float value);
     // Live bypass / wet-dry, no rebuild. mix is clamped to [0, 1].
     void setUnitState(size_t unitIdx, bool bypass, float mix);
+    float compressorLevel(size_t sourceIndex) const;
     size_t unitCount() const { return mUnits.size(); }
 
 private:

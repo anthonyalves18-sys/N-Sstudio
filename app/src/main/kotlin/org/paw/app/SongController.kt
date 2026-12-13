@@ -116,6 +116,7 @@ class SongController(
     }
 
     private val gen: Long = songGenerations.incrementAndGet()
+    internal fun compressorGain(id: Int, index: Int) = Engine.compression(gen, id, index)
     private var scope: CoroutineScope? = null
     private val prefs = AppPrefs.of(context)
 

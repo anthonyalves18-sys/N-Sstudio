@@ -173,6 +173,10 @@ private fun EffectCard(controller: SongController, trackId: Int, index: Int) {
                 Text("Offline · first in chain · solo vocals", style = DimStyle)
                 Text(controller.tuneIndicator(track), style = MonoStyle)
             }
+            if (plugin.id == "builtin:paw_comp") ReductionMeter(controller, trackId, index)
+            if (plugin.id == "builtin:nos_eq7") {
+                Equalizer(controller, trackId, index, plugin, effect)
+            } else
             plugin.ports.forEachIndexed { portIndex, port ->
                 if (plugin.id == TUNE && portIndex in listOf(0, 1, 6)) {
                     if (portIndex == 0 && effect.values[1] == 0f) return@forEachIndexed
@@ -286,7 +290,7 @@ private fun MixRow(controller: SongController, trackId: Int, index: Int, bypasse
 }
 
 @Composable
-private fun PortRow(
+internal fun PortRow(
     controller: SongController,
     trackId: Int,
     index: Int,

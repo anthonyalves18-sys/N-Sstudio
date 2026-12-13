@@ -175,6 +175,7 @@ public:
     // Takes ownership either way: a chain arriving for a stale generation is
     // deleted rather than installed.
     void setTrackChain(int64_t gen, int trackId, EffectChain* chain);
+    float compression(int64_t gen, int trackId, int index);
     void setChainControl(int64_t gen, int trackId, int unitIdx, int controlIdx, float value);
     void setChainUnitState(int64_t gen, int trackId, int unitIdx, bool bypass, float mix);
 

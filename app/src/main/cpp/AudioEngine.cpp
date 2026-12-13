@@ -1548,3 +1548,11 @@ int AudioEngine::meterSnapshot(int* ids, float* peaks, int cap) {
     }
     return n;
 }
+
+float AudioEngine::compression(int64_t gen, int trackId, int index) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "compression")) return 1;
+    auto chain = trackForParamsLocked(trackId)->chain.load(std::memory_order_acquire);
+    return chain ? chain->compressorLevel(index) : 1;
+}

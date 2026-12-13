@@ -289,6 +289,29 @@ void testRobustness() {
     }
 }
 
+void testStudio() {
+    const auto eq=pawBuiltinDescriptor(8);
+    for (int rate : {44100,48000}) {
+        for (int type=0;type<5;type++) {
+            float settings[35]={1.f,float(type),2000,6.f,.707f};
+            float db[181];
+            eqCurve(settings,rate,db,181);
+            for (int i:{60,120,162}) {
+                float hz=20*std::pow(1000.,i/180.);
+                float measured=toneGainDb(eq,rate,{{1,float(type)},{2,2000},{3,6},{4,.707f}},hz);
+                check(std::abs(db[i]-measured)<.15f,"EQ type %d at %.0f Hz graph %.2f vs measured %.2f",type,hz,db[i],measured);
+            }
+            if (type==0) check(std::abs(db[120]-6)<.02,"bell at centre +6 dB");
+            if (type==3) check(db[60]<-35,"HP rejects low frequencies");
+            if (type==4) check(db[162]<-25,"LP rejects highs");
+        }
+        check(std::abs(toneGainDb(eq,rate,{{30,0},{33,15}},440))<.01,"band 7 bypass");
+        check(toneGainDb(pawBuiltinDescriptor(9),rate,{},10000)<-5,"de-esser controls sibilant tone");
+        check(std::abs(toneGainDb(pawBuiltinDescriptor(9),rate,{},200))<.1,"de-esser spares 200 Hz");
+        check(toneGainDb(pawBuiltinDescriptor(10),rate,{{0,24},{1,0}},440)<15,"hot saturation bounded");
+    }
+}
+
 void testEq() {
     const LADSPA_Descriptor* d = pawBuiltinDescriptor(0);
     enum { kLowDb, kMidDb, kMidHz, kHighDb };
@@ -836,7 +859,8 @@ void testInPlace() {
             {{0, 1.3f}, {1, 80.0f}, {2, 60.0f}},
             {{0, -30.0f}, {1, 2.0f}, {2, 50.0f}, {3, 120.0f}},
             {{0, -12.0f}, {1, -3.0f}, {2, 60.0f}},
-            {{0, 1.0f}, {1, 900.0f}, {2, 4.0f}}};
+            {{0, 1.0f}, {1, 900.0f}, {2, 4.0f}},
+            {{3, 6.f}}, {{0,6000.f}}, {{0,9.f}}};
 
     for (unsigned long i = 0; i < kPawBuiltinCount; ++i) {
         const LADSPA_Descriptor* d = pawBuiltinDescriptor(i);
@@ -865,6 +889,7 @@ int main() {
     testDescriptors();
     testRobustness();
     testEq();
+    testStudio();
     testCompressor();
     testDelay();
     testReverb();
