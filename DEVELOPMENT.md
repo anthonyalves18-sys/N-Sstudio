@@ -1,5 +1,13 @@
 # NôS Studio development roadmap
 
+## 0.9.3 · AI Engineer (12)
+
+[Phone setup and physical acceptance](docs/v093/README.md) · [Architecture, official Gemini references, cost model and limitations](docs/v093/engineering.md)
+
+Based on the signed 0.9.2 source at d7bb49d, tagged v0.9.2. Work is isolated to engineer-0.9.3. This is a personal testing release. Live audio evaluation with a user-authorized Gemini key, listening validation and device acceptance are pending. Keep 0.9.0 as the last confirmed stable checkpoint.
+
+The new AI action opens a project workspace. Use the local export renderer to audition changes before committing, retain separate mix and master settings, and restrict model proposals to validated non-destructive edits. The audio callback, automatic correction algorithm, preset schema and recording files are unchanged.
+
 ## 0.9.2 · Desktop Studio Edition (11)
 
 [Release report, screenshots, test results and Fold6 checklist](docs/v092/README.md) · [Technical decisions and source revisions](docs/v092/research.md)
