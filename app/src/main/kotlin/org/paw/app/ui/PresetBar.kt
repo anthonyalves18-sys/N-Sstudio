@@ -121,7 +121,15 @@ internal fun PresetBar(controller: SongController, trackId: Int, chain: List<Eff
             } else Text(when (task) {
                 Action.Overwrite -> "Replace “${target?.name}” with this track’s FX?"
                 Action.Delete -> "Delete “${target?.name}” from the library?"
-                else -> "Replace this track’s FX with ${target?.name ?: "the copied chain"}?"
+                else -> {
+                    val incoming=target?.effects ?: controller.copiedChain
+                    val note=when {
+                        incoming.any { it.pluginId==org.paw.app.TUNE } -> " Includes Vocal Tune settings."
+                        chain.any { it.pluginId==org.paw.app.TUNE } -> " Keeps this track’s Tune settings."
+                        else -> ""
+                    }
+                    "Replace this track’s FX with ${target?.name ?: "the copied chain"}?"+note
+                }
             })
         },
         dismissButton = { TextButton({ action = null }, enabled = !busy) { Text("Cancel") } },

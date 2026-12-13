@@ -1189,8 +1189,13 @@ class SongController(
             message = "Vocal Tune needs an audio track and must come first"
             return false
         }
-        if (chain == track.effects) return true
-        val updated = track.copy(followKey=false,effects = chain.map { it.copy(values = it.values.toList()) })
+        // A conventional chain changes only conventional processors.
+        // A legacy full preset can explicitly supply its own first slot.
+        val keepTune = track.effects.firstOrNull()?.pluginId==TUNE && chain.none { it.pluginId==TUNE }
+        val slots = if(keepTune) track.effects.take(1)+chain else chain
+        if (slots == track.effects) return true
+        val updated = track.copy(followKey=keepTune && track.followKey,
+            effects = slots.map { it.copy(values = it.values.toList()) })
         pushUndo()
         commit(song.withTrack(updated))
         syncChain(updated)

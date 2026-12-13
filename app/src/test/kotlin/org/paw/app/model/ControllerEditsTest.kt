@@ -122,6 +122,11 @@ class ControllerEditsTest {
         assertTrue(c.song.track(2)!!.effects.isEmpty())
         c.redo()
         assertEquals(pasted, c.song.track(2)!!.effects.single())
+        c.enableTune(1)
+        val previous=c.song.track(1)!!.effects.single()
+        assertTrue(c.replaceChain(1,c.copiedChain))
+        assertEquals(listOf(previous,pasted),c.song.track(1)!!.effects)
+        assertTrue(c.song.track(1)!!.followKey)
     }
 
     @Test

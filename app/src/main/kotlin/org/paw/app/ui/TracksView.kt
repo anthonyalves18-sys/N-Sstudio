@@ -77,6 +77,7 @@ private val ZOOM_W = 100.dp
 /** Makes [trackId] the one the panels act on, and the one Beats opens on
  *  when it is a beat track. */
 internal fun selectTrack(controller: SongController, ui: SongUi, trackId: Int) {
+    if(controller.selectedClip?.first!=trackId) controller.selectedClip=null
     controller.selectedTrack = trackId
     if (controller.song.track(trackId)?.kind == TRACK_BEAT && ui.beatsTrack != trackId) {
         ui.beatsTrack = trackId
