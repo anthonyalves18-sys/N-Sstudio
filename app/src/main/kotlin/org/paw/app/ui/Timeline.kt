@@ -739,14 +739,14 @@ fun ClipLane(
     val wave = controller.colors.read(track.id,true)
     val tint = controller.colors.read(track.id)
     val wavePaint = remember(wave) {
-        android.graphics.Paint().apply {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = wave.toArgb()
             strokeWidth = 1f
         }
     }
     val waveLines = remember { FloatArray(MAX_WAVE_COLS * 4) }
     val labelPaint = remember(density) {
-        android.graphics.Paint().apply {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Ceramic.graphite.toArgb()
             textSize = with(density) { 11.sp.toPx() }
             isAntiAlias = true
@@ -894,12 +894,12 @@ fun ClipLane(
             val top = 3f
             val bot = size.height - 3f
 
-            drawRect(
+            drawRoundRect(
                 when {
                     isSel -> tint.copy(alpha=.58f)
-                    else -> tint.copy(alpha=.30f)
+                    else -> tint.copy(alpha=.42f)
                 },
-                topLeft = Offset(x0, top),
+                cornerRadius=CornerRadius(4.dp.toPx()), topLeft = Offset(x0, top),
                 size = Size(x1 - x0, bot - top),
             )
             if (clip.isPattern) {
@@ -932,9 +932,9 @@ fun ClipLane(
                 drawLine(rampColor, Offset(fxR, top), Offset(x1, bot), strokeWidth = 2.5f)
             }
 
-            drawRect(
+            drawRoundRect(
                 if (isSel) Colors.accent else Colors.line,
-                topLeft = Offset(x0, top),
+                cornerRadius=CornerRadius(4.dp.toPx()), topLeft = Offset(x0, top),
                 size = Size(x1 - x0, bot - top),
                 style = Stroke(if (isSel) 2.5f else 1.5f),
             )

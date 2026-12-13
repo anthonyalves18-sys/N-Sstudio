@@ -29,7 +29,7 @@ internal fun noteLabel(m:Float):String {
 }
 
 @Composable
-internal fun VocalEditor(c:SongController,t:Track,fx:Effect) {
+internal fun ColumnScope.VocalEditor(c:SongController,t:Track,fx:Effect) {
     val clips=t.clips.filterNot { it.isPattern }.sortedBy { it.start }
     if(clips.isEmpty()) {
         Text("Record or import a vocal on this track first.",style=BodyStyle)
@@ -48,7 +48,7 @@ internal fun VocalEditor(c:SongController,t:Track,fx:Effect) {
 }
 
 @Composable
-private fun ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
+private fun ColumnScope.ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
     val data=c.pitchData(t.id,clip.take)
     var source by remember { mutableStateOf<FloatArray?>(null) }
     LaunchedEffect(data) { if(data!=null) source=data }
@@ -98,38 +98,53 @@ private fun ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
         select(r)
     }
     val r=selection
-    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        Toggle("Source",original,Colors.dim,{original=!original})
-        Toggle("Output",output,Colors.accent,{output=!output})
-        AppButton("Clear",{select(null);mode=0},padding=6.dp)
+    Row(Modifier.horizontalScroll(rememberScrollState()).height(34.dp),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically) {
+        Toggle("Source",original,Colors.dim,{original=!original},size=28.dp)
+        Toggle("Output",output,Colors.accent,{output=!output},size=28.dp)
+        Text(when {
+            fx.bypass || fx.mix==0f -> "Dry playback"
+            data==null -> "Waiting for current output"
+            else -> "Cyan measured   ·   Dashed target"
+        },style=DimStyle)
+        if(clipsShareTake(t,clip)) Text("Shared take edits",style=NameStyle)
     }
     PitchPlot(trace,output && data!=null,original,clip,sr,keyNote,scale,regions,r,mode,
         {c.playheadFrame},{ choose(it) },{ a,b,m ->
             val current=selection
             if(current!=null && b>a) selection=current.copy(start=a,end=b,midi=quantize(m))
-        })
-    Text(if(fx.bypass || fx.mix==0f) "Dry playback" else if(data==null) "Waiting for current output" else
-        "Slate source   ·   Cyan measured output   ·   Dashed target",style=DimStyle)
+        },Modifier.weight(1f).fillMaxWidth())
     if(r==null) {
         Text("Tap a voiced phrase to select it. Pinch to zoom and drag to pan.",style=BodyStyle)
         return
     }
-    Text((if(r==saved) "Locked   " else "Draft   ")+noteLabel(r.midi)+
-        "   %.2f – %.2f s".format((r.start-start).toFloat()/sr,(r.end-start).toFloat()/sr),style=MonoStyle)
-    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).height(36.dp),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+        Text((if(r==saved) "Locked   " else "Draft   ")+noteLabel(r.midi),style=MonoStyle)
         for(d in listOf(-1,1)) AppButton(if(d<0) "↓" else "↑",{
             val m=if(snap==2) (r.midi+d*.1f).coerceIn(24f,96f)
                 else snapped(r.midi,keyNote,if(snap==0) scale else 0,d)
             lock(r.copy(midi=m))
-        },Modifier.width(48.dp),padding=0.dp,fontSize=20.sp)
+        },Modifier.width(32.dp),padding=0.dp,fontSize=16.sp)
         AppButton("Lock",{lock(r)},filled=true,padding=8.dp)
         AppButton("Reset",{
             c.editPitch(t.id,t.pitchRegions.filterNot { it==saved })
             select(null)
             mode=0
         },padding=8.dp)
+        AppButton("Clear",{select(null);mode=0},padding=6.dp)
+        val padding=sr.toLong()*(1 shl context)/2
+        AppButton("Loop phrase",{
+            val a=(clip.start+r.start-start-padding).coerceAtLeast(0)
+            c.setLoopRegion(a,maxOf(a+sr,clip.start+r.end-start+padding))
+            c.seek(a)
+            if(c.status.transport==org.paw.app.TRANSPORT_STOPPED) c.playPause()
+        },enabled=r==saved && (data!=null || fx.bypass) && !c.status.recording && !c.status.recPending,padding=8.dp)
+        Toggle("Solo",t.solo,Colors.green,{c.updateTrack(t.id){it.copy(solo=!it.solo)}})
+        Text("%.2f – %.2f s".format((r.start-start).toFloat()/sr,(r.end-start).toFloat()/sr),style=MonoStyle)
     }
-    Choice("Gesture",listOf("Pan / zoom","Start","End","Pitch"),mode) { mode=it }
+    Row(Modifier.horizontalScroll(rememberScrollState()).height(38.dp),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    Box(Modifier.width(150.dp)) { Choice("Gesture",listOf("Pan / zoom","Start","End","Pitch"),mode) { mode=it } }
     if(mode==1 || mode==2) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         for(d in listOf(-1,1)) AppButton(if(d<0) "−10 ms" else "+10 ms",{
             val diff=d*sr/100L
@@ -137,11 +152,10 @@ private fun ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
             if(mode==2 && r.start<end) selection=r.copy(end=(r.end+diff).coerceIn(r.start+1,end))
         })
     }
-    Choice("Snap",listOf("Scale","Chromatic","Free"),snap) { snap=it }
-    Text("Shifts are limited to one octave. Arrows lock a new note. Drag in Start, End or Pitch mode, then tap Lock. Edits affect all uses of this take on this track.",style=DimStyle)
-    Choice("Strength",listOf("0%","25%","50%","75%","100%"),r.strength/25) { lock(r.copy(strength=it*25)) }
+    Box(Modifier.width(146.dp)) { Choice("Snap",listOf("Scale","Chromatic","Free"),snap) { snap=it } }
+    Box(Modifier.width(126.dp)) { Choice("Strength",listOf("0%","25%","50%","75%","100%"),r.strength/25) { lock(r.copy(strength=it*25)) } }
     val timings=listOf(10,30,70,120,200,350)
-    Choice("Smooth transition",timings.map { "$it ms" },timings.indexOf(r.smoothMs)) { lock(r.copy(smoothMs=timings[it])) }
+    Box(Modifier.width(196.dp)) { Choice("Smooth transition",timings.map { "$it ms" },timings.indexOf(r.smoothMs)) { lock(r.copy(smoothMs=timings[it])) } }
     val next=regions.find { it.start==r.end }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         AppButton("Split",{
@@ -152,15 +166,8 @@ private fun ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
         },enabled=r==saved && r.end-r.start>sr/20)
         AppButton("Merge next",{ if(next!=null) lock(r.copy(end=next.end)) },enabled=r==saved && next!=null)
     }
-    Choice("Loop context",listOf("0.5 s","1 s","2 s","4 s"),context) { context=it }
-    val padding=sr.toLong()*(1 shl context)/2
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        AppButton("Loop phrase",{
-            val a=(clip.start+r.start-start-padding).coerceAtLeast(0)
-            c.setLoopRegion(a,maxOf(a+sr,clip.start+r.end-start+padding))
-            c.seek(a)
-        },padding=8.dp)
-        Toggle("Solo",t.solo,Colors.green,{c.updateTrack(t.id){it.copy(solo=!it.solo)}})
+    Box(Modifier.width(146.dp)) { Choice("Loop context",listOf("0.5 s","1 s","2 s","4 s"),context) { context=it } }
     }
-    Text("Press Play to audition. Use Loop to stop repeating. The On switch compares against dry audio.",style=DimStyle)
 }
+
+private fun clipsShareTake(t:Track,clip:Clip)=t.clips.any { it.id!=clip.id && it.take==clip.take }

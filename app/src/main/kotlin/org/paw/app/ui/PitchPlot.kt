@@ -26,13 +26,22 @@ import kotlin.math.*
 @Composable
 internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Clip,sr:Int,
                        keyNote:Int,scale:Int,regions:List<PitchRegion>,selection:PitchRegion?,mode:Int,
-                       playhead:()->Long,choose:(Long)->Unit,change:(Long,Long,Float)->Unit) {
+                       playhead:()->Long,choose:(Long)->Unit,change:(Long,Long,Float)->Unit,
+                       modifier:Modifier=Modifier.fillMaxWidth().height(248.dp)) {
     val hop=trace[0].toInt()
     val n=(trace.size-1)/3
     val start=clip.srcStart
     val end=start+clip.length
-    var span by remember { mutableFloatStateOf(minOf(clip.length.toFloat(),sr*5f)) }
-    var origin by remember { mutableFloatStateOf(start.toFloat()) }
+    val fit=remember(start,end,hop,n) {
+        val samples=maxOf(0,(start/hop).toInt()) until minOf(n,(end/hop).toInt()+1)
+        val first=samples.firstOrNull {trace[2*it+1]>0f}
+        val last=samples.lastOrNull {trace[2*it+1]>0f}
+        val a=first?.let {maxOf(start,it.toLong()*hop-sr/5)} ?: start
+        val b=last?.let {minOf(end,it.toLong()*hop+sr/5)} ?: end
+        a.toFloat() to (b-a).coerceAtLeast(1).toFloat()
+    }
+    var span by remember(fit) { mutableFloatStateOf(fit.second) }
+    var origin by remember(fit) { mutableFloatStateOf(fit.first) }
     val incoming by rememberUpdatedState(selection)
     val update by rememberUpdatedState(change)
     val tap by rememberUpdatedState(choose)
@@ -47,10 +56,10 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
         if(voiced.isEmpty()) 60 else pitch(voiced[voiced.size/2]).roundToInt()
     }
     var centerNote by remember(mid) { mutableIntStateOf(mid) }
-    val rows=16
+    var rows by remember { mutableIntStateOf(16) }
     val low=centerNote-rows/2
-    Box {
-    Canvas(Modifier.testTag("pitch-plot").fillMaxWidth().height(248.dp).clip(RoundedCornerShape(14.dp))
+    Box(modifier) {
+    Canvas(Modifier.testTag("pitch-plot").fillMaxSize().clip(RoundedCornerShape(14.dp))
         .background(Ceramic.graphite)
         .pointerInput(mode,start,end) {
             detectTapGestures { pos ->
@@ -81,6 +90,7 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
                 }
             }
         }) {
+        if(size.height<=18.dp.toPx() || size.width<=40.dp.toPx()) return@Canvas
         val left=40.dp.toPx()
         val w=size.width-left
         val h=size.height-18.dp.toPx()
@@ -96,6 +106,7 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
         }
         for(i in 0..3) {
             val px=left+w*i/4
+            drawLine(Ceramic.silver.copy(alpha=.12f),Offset(px,0f),Offset(px,h))
             tick.color=Ceramic.silver.toArgb()
             drawContext.canvas.nativeCanvas.drawText("%.2fs".format((origin-start+span*i/4)/sr),px,size.height-4.dp.toPx(),tick)
         }
@@ -149,9 +160,22 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
             Offset(cursor,size.height-18.dp.toPx()),1.dp.toPx())
     }
     }
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-        AppButton("− 8",{centerNote=(centerNote-8).coerceAtLeast(24)})
-        Text("Pitch range",style=DimStyle)
-        AppButton("+ 8",{centerNote=(centerNote+8).coerceAtMost(96)})
+    Row(Modifier.horizontalScroll(rememberScrollState()).height(30.dp),verticalAlignment=Alignment.CenterVertically) {
+        Text("Time",style=DimStyle)
+        for(d in listOf(-1,1)) Tool(if(d<0) org.paw.app.R.drawable.lc_zoom_out else org.paw.app.R.drawable.lc_zoom_in,
+            if(d<0) "Zoom out" else "Zoom in",ink=Ceramic.ink) {
+            val next=(span*if(d<0) 2f else .5f).coerceIn(minOf(sr*.25f,clip.length.toFloat()),clip.length.toFloat())
+            val focus=selection?.let { (it.start+it.end)/2f } ?: (origin+span/2)
+            origin=(focus-next/2).coerceIn(start.toFloat(),maxOf(start.toFloat(),end-next))
+            span=next
+        }
+        Tool(org.paw.app.R.drawable.lc_maximize_2,"Fit phrase",ink=Ceramic.ink) {
+            origin=fit.first;span=fit.second;centerNote=mid;rows=16
+        }
+        Text("   Pitch",style=DimStyle)
+        Tool(org.paw.app.R.drawable.lc_chevron_down,"Lower range",ink=Ceramic.ink) {centerNote=maxOf(24,centerNote-4)}
+        Tool(org.paw.app.R.drawable.lc_chevron_up,"Higher range",ink=Ceramic.ink) {centerNote=minOf(96,centerNote+4)}
+        Tool(org.paw.app.R.drawable.lc_minus,"More notes",ink=Ceramic.ink) {rows=minOf(48,rows+4)}
+        Tool(org.paw.app.R.drawable.lc_plus,"Fewer notes",ink=Ceramic.ink) {rows=maxOf(8,rows-4)}
     }
 }

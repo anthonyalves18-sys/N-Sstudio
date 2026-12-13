@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
                 ) { granted -> hasMic = granted }
 
                 fun openSong(dir: File) {
+                    if(copying) return
                     val song = runCatching { store.load(dir) }.getOrNull()
                     if (song == null) {
                         // Both the manifest and its backup failed to parse.
@@ -168,6 +169,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun newProject() {
+                    if(copying) return
                     if(controller?.canLeave()==false) return
                     runCatching {
                         val created=store.createIdea(usbInputs.firstOrNull()?.let { InputDevice.Usb(it.name) },false)
@@ -324,11 +326,13 @@ class MainActivity : ComponentActivity() {
                                     resize={scale=it;desktop.edit().putInt("scale",it).apply()},
                                     saveAs={ name ->
                                         if(!copying && c.canLeave()) {
+                                            c.message="Copying project…"
                                             copying=true
                                             desktopScope.launch {
                                                 try {
                                                     val source=c.song
                                                     val dest=withContext(Dispatchers.IO) { store.saveAs(c.projectDir,source,name) }
+                                                    copying=false
                                                     if(c===controller && c.song==source) openSong(dest)
                                                     entries=store.list()
                                                 } catch(e:Exception) {
@@ -341,7 +345,7 @@ class MainActivity : ComponentActivity() {
                                 onRename = { newName ->
                                     // The song is its folder: close it, rename, open it again.
                                     val dir = c.projectDir
-                                    if (!c.canLeave()) false else if (newName == c.song.name || store.exists(newName)) {
+                                    if (copying || !c.canLeave()) false else if (newName == c.song.name || store.exists(newName)) {
                                         newName == c.song.name
                                     } else {
                                         c.stop()

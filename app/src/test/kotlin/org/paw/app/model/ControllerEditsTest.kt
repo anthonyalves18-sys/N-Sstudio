@@ -383,4 +383,21 @@ class ControllerEditsTest {
         assertNull(c.selectedTrack)
         assertNull(c.selectedClip)
     }
+
+    @Test fun saveAsCopiesRecordingsAndRefusesOverwrite() {
+        val store=ProjectStore(context,java.io.File(context.cacheDir,"copy-test"))
+        store.root.deleteRecursively()
+        val src=store.dirFor("Original")
+        val audio=store.audioDir(src).resolve("k.wav")
+        audio.writeBytes(byteArrayOf(1,2,3))
+        store.save(src,song().copy(name="Original"))
+        val copy=store.saveAs(src,store.load(src)!!,"Copy")
+        audio.writeBytes(byteArrayOf(4))
+        assertEquals("Copy",store.load(copy)?.name)
+        assertEquals("Original",store.load(src)?.name)
+        assertTrue(store.audioDir(copy).resolve("k.wav").readBytes().contentEquals(byteArrayOf(1,2,3)))
+        assertTrue(runCatching {store.saveAs(src,song(),"Copy")}.isFailure)
+        assertTrue(runCatching {store.saveAs(src,song(),"Original")}.isFailure)
+        store.root.deleteRecursively()
+    }
 }

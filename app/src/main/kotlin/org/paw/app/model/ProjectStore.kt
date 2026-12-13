@@ -179,7 +179,6 @@ class ProjectStore(
         null
     }
 
-    @Synchronized
     fun saveAs(source:File,song:Song,name:String):File {
         val target=dirFor(name.trim())
         require(name.isNotBlank() && !target.exists() && target.canonicalFile.parentFile==root.canonicalFile)

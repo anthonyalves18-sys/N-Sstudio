@@ -20,6 +20,7 @@ data class OpenFx(val trackId: Int, val slot: Int, val id: String)
 @Composable
 internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
     val (id,index,pid) = ref
+    var graph by remember(ref) { mutableStateOf(false) }
     val track = c.song.track(id)
     if(pid==TUNE && track!=null && track.effects.none { it.pluginId==TUNE }) {
         Box(Modifier.fillMaxSize().background(Ceramic.graphite.copy(alpha=.7f)).clickable { ui.close() },
@@ -48,31 +49,44 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
         val slim = maxWidth<580.dp
         val tiny = maxHeight<292.dp
         val shallow = maxHeight<410.dp
-        Surface(modifier=Modifier.fillMaxWidth(if(slim) .97f else .85f)
-            .fillMaxHeight(if(shallow || slim) .98f else if(pid==TUNE) .93f else .85f),
-            shape=RoundedCornerShape(24.dp),color=Ceramic.porcelain,shadowElevation=12.dp) {
+        val desired=when(pid) {
+            "builtin:nos_eq7" -> 550.dp
+            TUNE -> if(slim) 754.dp else 584.dp
+            "builtin:paw_comp" -> if(slim) 562.dp else 438.dp
+            else -> if(slim) 498.dp else 384.dp
+        }
+        Surface(modifier=Modifier.widthIn(max=if(graph) maxWidth else 980.dp)
+            .fillMaxWidth(if(slim || graph) .99f else .9f)
+            .height(if(graph) maxHeight else minOf(maxHeight*.98f,desired)),
+            shape=RoundedCornerShape(if(graph) 6.dp else 16.dp),color=Ceramic.porcelain,shadowElevation=12.dp) {
             Column(Modifier.padding(horizontal=if(slim) 8.dp else 16.dp)) {
-                Row(Modifier.height(56.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.height(42.dp),verticalAlignment=Alignment.CenterVertically) {
                     Toggle(if(fx.bypass) "Off" else "On",!fx.bypass,Colors.green,{
                         c.setEffectState(id,index,!fx.bypass,fx.mix)
-                    },Modifier.width(52.dp))
+                    },Modifier.width(46.dp),size=30.dp)
                     HSpace(8.dp)
                     Column(Modifier.weight(1f)) {
                         Text(effectName(plugin.name),style=NameStyle,maxLines=1,overflow=TextOverflow.Ellipsis)
                         Text(track.name,style=DimStyle,maxLines=1)
                     }
-                    TextButton(onClick={ui.plugin=null},modifier=Modifier.width(48.dp),contentPadding=PaddingValues(0.dp)) {
-                        Text("−",style=TitleStyle)
+                    if(pid==TUNE) {
+                        Text(if(graph) "Automatic" else "Vocal editor",
+                            Modifier.clickable { graph=!graph }.padding(8.dp),style=NameStyle)
                     }
-                    IconButton(CloseGlyph,onClick={ui.close()})
+                    Tool(org.paw.app.R.drawable.lc_minus,"Minimize",ink=Ceramic.ink) {ui.plugin=null}
+                    Tool(org.paw.app.R.drawable.lc_x,"Close",ink=Ceramic.ink) {ui.close()}
                 }
                 HorizontalDivider(color=Ceramic.silver)
+                if(graph) {
+                    Column(Modifier.fillMaxWidth().weight(1f)) { VocalEditor(c,track,fx) }
+                } else {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical=8.dp),
                     verticalArrangement=Arrangement.spacedBy(8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                     PluginControls(c,track,index,plugin,fx,shallow)
                     if(tiny) MixRow(c,id,index,fx.bypass,fx.mix)
                 }
-                if(!tiny) {
+                }
+                if(!tiny && !graph) {
                     HorizontalDivider(color=Ceramic.silver)
                     MixRow(c,id,index,fx.bypass,fx.mix)
                 }
@@ -91,16 +105,7 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
         }
         "builtin:paw_comp" -> ReductionMeter(c,id,index)
         TUNE -> {
-            var graph by remember(track.id) { mutableStateOf(false) }
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                AppButton("Automatic",{graph=false},filled=!graph,padding=8.dp)
-                AppButton("Vocal editor",{graph=true},filled=graph,padding=8.dp)
-            }
             TuneReading(c,track)
-            if(graph) {
-                VocalEditor(c,track,fx)
-                return
-            }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val wide=maxWidth>=492.dp
                 val choices: @Composable () -> Unit = {

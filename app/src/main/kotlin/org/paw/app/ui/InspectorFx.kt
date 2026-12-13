@@ -225,7 +225,7 @@ internal fun MixRow(controller: SongController, trackId: Int, index: Int, bypass
     ControlRow(
         label = "Wet mix",
         value = shown,
-        readout = fxText(shown, true) + "%",
+        readout = "%.1f".format(shown*100f) + "%",
         onEdit = { edit = true },
         accent = Colors.accent,
         // The drag only previews; the song takes the value on release, as
@@ -345,7 +345,7 @@ private fun formatPortValue(port: PluginPort, value: Float, unit: String): Strin
     val number = when {
         port.toggled -> return if (value > 0.5f) "On" else "Off"
         port.integer -> "%.0f".format(value)
-        else -> fxText(value)
+        else -> "%.2f".format(java.util.Locale.ROOT,value).trimEnd('0').trimEnd('.')
     }
     return when {
         unit.isEmpty() -> number

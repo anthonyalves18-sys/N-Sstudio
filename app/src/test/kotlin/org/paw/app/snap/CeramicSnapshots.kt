@@ -4,6 +4,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isPopup
+import com.github.takahirom.roborazzi.captureRoboImage
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -158,6 +160,17 @@ class CeramicSnapshots : SnapshotBase() {
         settle()
         compose.onNodeWithTag("pitch-plot").performTouchInput { click(androidx.compose.ui.geometry.Offset(center.x*.8f,center.y)) }
         snap("10-editor")
+        c.stop()
+    }
+
+    @Test @Config(qualifiers="w740dp-h920dp-240dpi")
+    fun emptyDesk() {
+        val c=emptyController(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        songWith(c)
+        snap("00-empty")
+        compose.onNodeWithText("File").performClick()
+        settle()
+        compose.onNode(isPopup()).captureRoboImage("snapshots/00-file.png")
         c.stop()
     }
 }
