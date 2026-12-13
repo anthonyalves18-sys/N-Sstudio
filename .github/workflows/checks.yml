@@ -65,6 +65,8 @@ jobs:
           /tmp/pitch-test
           test -s /tmp/nos-curve.txt
       - run: bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.CeramicSnapshots*' --tests 'org.paw.app.snap.ListSnapshots.projects_portrait'
+      - if: failure()
+        run: grep -h -A20 "<failure" app/build/test-results/testDebugUnitTest/*.xml | head -80
       - run: |
           python3 -m venv /tmp/pics
           /tmp/pics/bin/pip install pillow

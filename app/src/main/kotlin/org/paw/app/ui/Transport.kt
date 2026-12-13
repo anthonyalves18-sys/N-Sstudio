@@ -1,4 +1,11 @@
 package org.paw.app.ui
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.Box
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -58,12 +65,13 @@ internal fun TransportBar(
     }
 
     val toStart: @Composable (Modifier) -> Unit = { m ->
-        AppButton("|◀", onClick = {
+        IconButton(ReturnGlyph,onClick = {
             // Rolling, follow brings the view along; stopped, it moves here.
             tl.follow = true
             controller.seek(0)
             if (controller.status.transport == TRANSPORT_STOPPED) tl.originFrame = 0
-        }, modifier = m, height = Dimens.touchBig, fontSize = 16.sp, padding = 0.dp)
+        }, modifier = m.clip(RoundedCornerShape(12.dp)).background(Ceramic.midnight)
+            .semantics { contentDescription="Return to start" },tint=Ceramic.porcelain)
     }
     val play: @Composable (Modifier) -> Unit = { m ->
         TransportButton(
@@ -89,10 +97,10 @@ internal fun TransportBar(
         // The tempo is read before every take, so it sits beside the click
         // it drives; a tap opens the tempo panel to change it.
         TempoButton(song.tempoBpm, song.beatsPerBar, song.beatUnit) { ui.open(SongPanel.Tempo) }
-        Toggle("Click", controller.clickEnabled, Colors.green, onClick = {
+        RailSwitch("Click", controller.clickEnabled, onClick = {
             controller.setClick(!controller.clickEnabled)
         })
-        Toggle("Loop", song.loopEnabled, Colors.green, onClick = { toggleLoop(controller) })
+        RailSwitch("Loop", song.loopEnabled, onClick = { toggleLoop(controller) })
     }
 
     Column(Modifier.fillMaxWidth().background(Ceramic.graphite)) {
@@ -150,16 +158,16 @@ private fun TransportButton(
         modifier
             .height(Dimens.touchBig)
             .clip(shape)
-            .background(if (filled) color.copy(alpha = 0.18f) else Color.Transparent)
-            .border(1.dp, if (filled) color else color.copy(alpha = 0.55f), shape)
+            .background(Brush.verticalGradient(if(filled) listOf(color.copy(alpha=.34f),color.copy(alpha=.16f))
+                else listOf(Ceramic.midnight,Ceramic.midnight.copy(alpha=.65f))))
             .clickable(onClick = onClick)
             .padding(horizontal = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Canvas(Modifier.size(18.dp)) { glyph(color) }
+        Canvas(Modifier.size(18.dp)) { glyph(if(filled && color==Ceramic.cyan) Color.White else color) }
         Spacer(Modifier.width(8.dp))
-        Text(label, style = ButtonStyle.copy(color = color, fontSize = 15.sp), maxLines = 1, softWrap = false)
+        Text(label, style = ButtonStyle.copy(color = if(filled && color==Ceramic.cyan) Color.White else color, fontSize = 14.sp), maxLines = 1, softWrap = false)
     }
 }
 
@@ -216,10 +224,11 @@ private fun TransportClock(controller: SongController, ui: SongUi) {
         Modifier
             .heightIn(min = Dimens.touch)
             .widthIn(min = 96.dp)
+            .background(Color.Black.copy(alpha=.22f),RoundedCornerShape(10.dp))
             .clip(RoundedCornerShape(Dimens.corner))
             .clickable { ui.clockAsTime = !ui.clockAsTime }
             .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.Bottom,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         // During count-in the clock shows the beats left, where the musician
         // is already looking.
@@ -238,5 +247,26 @@ private fun TransportClock(controller: SongController, ui: SongUi) {
                 modifier = Modifier.padding(bottom = 3.dp),
             )
         }
+    }
+}
+
+private val ReturnGlyph: Glyph = { color ->
+    val u=size.width/20
+    drawLine(color,Offset(3*u,3*u),Offset(3*u,17*u),2*u,StrokeCap.Round)
+    drawPath(Path().apply {
+        moveTo(5*u,10*u)
+        lineTo(17*u,3*u)
+        lineTo(17*u,17*u)
+        close()
+    },color)
+}
+
+@Composable
+private fun RailSwitch(label:String,on:Boolean,onClick:()->Unit) {
+    val light=androidx.compose.animation.animateColorAsState(if(on) Ceramic.cyan else Ceramic.slate,label=label)
+    Column(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(Ceramic.midnight)
+        .clickable(onClick=onClick),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+        Text(label,style=ButtonStyle.copy(color=if(on) Color.White else Ceramic.silver,fontSize=12.sp))
+        Box(Modifier.padding(top=5.dp).size(18.dp,3.dp).background(light.value,RoundedCornerShape(2.dp)))
     }
 }

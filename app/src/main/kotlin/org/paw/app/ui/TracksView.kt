@@ -99,7 +99,7 @@ internal fun SongController.tapLane(ui: SongUi, id: Int, clipId: Int?) {
     if (clipId == null) {
         clearTimelineSelection()
     } else if (selectedClip == (id to clipId)) {
-        clearTimelineSelection()
+        if(song.track(id)?.kind==TRACK_BEAT) selectedClip=null else clearTimelineSelection()
     } else {
         selectTrack(this, ui, id)
         selectedClip = id to clipId

@@ -351,4 +351,31 @@ class ControllerEditsTest {
         val moved = beat.copy(clips = beat.clips + beat.clips[0].copy(id = 2, start = 96000))
         assertEquals(2, song().withTrack(moved).withoutStackedPatterns().track(4)!!.clips.size)
     }
+    @Test fun dedicatedTuneIsExplicitLinkedAndUndoable() {
+        val original=c.song
+        c.enableTune(4)
+        assertEquals(original,c.song)
+        c.enableTune(1)
+        c.enableTune(1)
+        c.enableTune(2)
+        c.setHarmony(1,true,7,2)
+        assertEquals(listOf(7f,2f),c.song.track(2)!!.effects.single().values.take(2))
+        c.setHarmony(2,false)
+        c.setHarmony(1,true,5,1)
+        assertEquals(listOf(7f,2f),c.song.track(2)!!.effects.single().values.take(2))
+        val region=PitchRegion("audio/vocal.wav",0,48000,57f)
+        c.editPitch(2,listOf(region))
+        c.undo()
+        assertTrue(c.song.track(2)!!.pitchRegions.isEmpty())
+        c.redo()
+        assertEquals(region,c.song.track(2)!!.pitchRegions.single())
+    }
+
+    @Test fun audioClipDeselectionClearsFocus() {
+        val ui=SongUi()
+        c.tapLane(ui,2,9)
+        c.tapLane(ui,2,9)
+        assertNull(c.selectedTrack)
+        assertNull(c.selectedClip)
+    }
 }

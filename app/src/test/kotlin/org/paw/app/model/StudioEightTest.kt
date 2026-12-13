@@ -26,4 +26,25 @@ class StudioEightTest {
         assertTrue(chain.last().bypass)
         assertEquals(.375f,chain.last().mix,0f)
     }
+    @Test fun pitchRegionsSurviveSaveWithoutMovingClips() {
+        val a=PitchRegion("audio/take.wav",0,48000,57f)
+        val b=a.copy(start=12000,end=36000,midi=59.25f,smoothMs=120)
+        val locks=listOf(a).overlay(b)
+        assertEquals(listOf(a.copy(end=b.start),b,a.copy(start=b.end)),locks)
+        val original=Song("Before",tracks=listOf(Track(1,"Lead",clips=listOf(Clip(2,a.take,0,48000,0)))))
+        val legacy=original.toJson().apply { remove("projectKey");remove("projectScale") }
+        val old=songFromJson(legacy)
+        assertFalse(old.tracks.single().followKey)
+        val edited=old.copy(projectKey=7,projectScale=2,tracks=listOf(old.tracks.single().copy(pitchRegions=locks,followKey=true)))
+        val restored=songFromJson(JSONObject(edited.toJson().toString()))
+        assertEquals(locks,restored.tracks.single().pitchRegions)
+        assertEquals(original.tracks.single().clips,restored.tracks.single().clips)
+        assertEquals(7,restored.projectKey)
+        assertTrue(restored.tracks.single().followKey)
+    }
+    @Test fun gMinorSkipsGSharp() {
+        assertEquals(57f,snapped(55f,7,2,1))
+        assertEquals(55f,snapped(57f,7,2,-1))
+        assertEquals(56f,snapped(55f,7,0,1))
+    }
 }
