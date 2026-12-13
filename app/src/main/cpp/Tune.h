@@ -61,7 +61,17 @@ struct Frame { float hz=0, shift=0, wet=0; int note=0; };
 // Worker only. Analyse once, then drive the shifter at its processing time.
 // Keep dry and wet samples on the original take clock including both ends.
 inline bool render(const std::string& input, const std::string& output, const float *p,
-                   float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled = {}) {
+                   float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled = {},
+                   size_t editCount=0, bool measureOutput=false) {
+    // The worker receives sorted, non-overlapping source-frame ranges.
+    const float *edits=p+7;
+    for(size_t i=0;i<editCount;++i) {
+        const float *r=edits+i*5;
+        for(int k=0;k<5;++k) if(!std::isfinite(r[k])) return false;
+        if(r[0]<0 || r[1]<=r[0] || (i && r[0]<r[-4]) || r[2]<24 || r[2]>96 ||
+           r[3]<0 || r[3]>100 || r[4]<10 || r[4]>350) return false;
+    }
+    size_t region=0;
     WavReader reader;
     WavWriter writer;
     std::string error;
@@ -94,8 +104,35 @@ inline bool render(const std::string& input, const std::string& output, const fl
             float desired=std::abs(delta)*100<=p[5] ? 0 : delta*p[2]*0.01f;
             float speed=p[3]+human*110;
             shift += (desired-shift)*(speed<=0 ? 1.f : -std::expm1(-10.f/speed));
-            f.shift=shift;
-            f.wet=mix*std::min(1.f,std::abs(shift)*100.f);
+            // Keep the automatic trajectory running independently so that
+            // leaving a lock returns exactly to the original correction.
+            const float tick=float(i*hop);
+            while(region<editCount && edits[region*5+1]<=tick) ++region;
+            float manual=0, weight=0;
+            if(region<editCount && tick>=edits[region*5]) {
+                const float *r=edits+region*5;
+                const float width=std::min((r[1]-r[0])*.5f,r[4]*rate*.001f);
+                auto ease=[](float a) { return a*a*(3-2*a); };
+                auto correction=[&](const float *q) {
+                    return std::clamp(q[2]-midi,-12.f,12.f)*q[3]*.01f;
+                };
+                manual=correction(r);
+                weight=1;
+                // Adjacent locks meet at the same midpoint. Outside a lock
+                // there is no extra transposition and no second shifter.
+                if(tick-r[0]<width) {
+                    float t=ease((tick-r[0])/width);
+                    if(region && r[-4]==r[0]) manual+=(correction(r-5)-manual)*.5f*(1-t);
+                    else weight=t;
+                } else if(r[1]-tick<width) {
+                    float t=ease((r[1]-tick)/width);
+                    if(region+1<editCount && r[5]==r[1]) manual+=(correction(r+5)-manual)*.5f*(1-t);
+                    else weight=t;
+                }
+                f.note=std::lround(r[2]);
+            }
+            f.shift=shift+(manual-shift)*weight;
+            f.wet=mix*std::min(1.f,std::abs(f.shift)*100.f);
         } else {
             last=held=0;
             shift=0;
@@ -136,6 +173,20 @@ inline bool render(const std::string& input, const std::string& output, const fl
         }
         writer.writeSamples(reinterpret_cast<const uint8_t*>(result.data()),count*channels*sizeof(float));
     }
-    return writer.finalize();
+    if(!writer.finalize()) return false;
+    if(measureOutput) {
+        // Preserve the pair layout used by the original indicator, then
+        // append an independent YIN pass over the actual mixed output.
+        WavReader measured;
+        if(!measured.open(output,error) || measured.frames()!=frames) return false;
+        std::fill(window.begin(),window.end(),0.f);
+        for(size_t i=0;i<curve.size();++i) {
+            if(cancelled && i%32==0 && cancelled()) return false;
+            auto start=std::clamp<int64_t>(int64_t(i)*hop-2*hop,0,std::max<int64_t>(0,frames-4*hop));
+            if(measured.readFrames(start,4*hop,window.data(),1)!=std::min<int64_t>(frames,4*hop)) return false;
+            indicators.push_back(detect(window.data(),4*hop,rate));
+        }
+    }
+    return true;
 }
 }

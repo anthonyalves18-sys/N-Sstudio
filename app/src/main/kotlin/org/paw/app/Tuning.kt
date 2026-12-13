@@ -19,11 +19,11 @@ internal val tuningPlugin = PluginInfo(TUNE, "Vocal Tune · experimental", true,
     option("Tolerance (ct)", 8, 50), option("Formants", 1, 1, true),
 ))
 
-private data class Request(val takes: Set<String>, val fx: Effect)
+private data class Request(val takes: Set<String>, val fx: Effect,val regions:List<PitchRegion>)
 private data class Result(val file: File, val readings: FloatArray)
 private fun Track.request(): Request? {
-    val fx = effects.firstOrNull()?.takeIf { it.pluginId == TUNE && !it.bypass && it.mix > 0 && it.values.getOrNull(2) != 0f } ?: return null
-    return Request(clips.filterNot { it.isPattern }.map { it.take }.toSet(), fx)
+    val fx = effects.firstOrNull()?.takeIf { it.pluginId == TUNE && !it.bypass && it.mix > 0 && (it.values.getOrNull(2) != 0f || pitchRegions.isNotEmpty()) } ?: return null
+    return Request(clips.filterNot { it.isPattern }.map { it.take }.toSet(), fx,pitchRegions)
 }
 
 // Session cache. Files are immutable and never referenced in project.json.
@@ -79,8 +79,18 @@ internal class Tuning(private val dir: File, private val project: File) {
                             ensureActive()
                             val file = File.createTempFile("tune-", ".wav", dir)
                             try {
+                                val edits=request.regions.filter { it.take==take }.sortedBy { it.start }
+                                val params=request.fx.values.toFloatArray().copyOf(7+5*edits.size)
+                                edits.forEachIndexed { i,r ->
+                                    val k=7+i*5
+                                    params[k]=r.start.toFloat()
+                                    params[k+1]=r.end.toFloat()
+                                    params[k+2]=r.midi
+                                    params[k+3]=r.strength.toFloat()
+                                    params[k+4]=r.smoothMs.toFloat()
+                                }
                                 val readings = Engine.tuneTake(File(project, take).absolutePath,
-                                    file.absolutePath, request.fx.values.toFloatArray(), request.fx.mix) { !isActive }
+                                    file.absolutePath, params, request.fx.mix) { !isActive }
                                     ?: run { ensureActive(); error("Render failed") }
                                 results[take] = Result(file, readings)
                             } finally {
@@ -113,6 +123,8 @@ internal class Tuning(private val dir: File, private val project: File) {
         failed.clear()
     }
 
+    fun readings(id:Int,take:String)=rendered[id]?.get(take)?.readings
+
     fun path(track: Track, take: String): String? = rendered[track.id]?.get(take)?.file?.absolutePath
 
     fun ready(track: Track): Boolean {
@@ -129,7 +141,7 @@ internal class Tuning(private val dir: File, private val project: File) {
         val data = clip?.let { map[it.take]?.readings }
         if (clip == null || data == null) return "Ready · move playhead over a vocal"
         val i = 1 + 2 * ((frame - clip.start + clip.srcStart) / data[0].toLong()).toInt()
-        val hz = data.getOrNull(i) ?: 0f
+        val hz = if(i<1+2*((data.size-1)/3)) data[i] else 0f
         if (hz == 0f) return "Unvoiced · dry"
         val note = data[i+1].toInt()
         return "%.1f Hz → %s%d".format(hz, notes[note % 12], note/12 - 1)

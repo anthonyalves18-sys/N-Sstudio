@@ -160,6 +160,7 @@ data class Track(
     val monitor: Boolean = false,  // software pass-through while armed
     val clips: List<Clip> = emptyList(),
     val effects: List<Effect> = emptyList(),
+    val pitchRegions: List<PitchRegion> = emptyList(),
     val followKey: Boolean = false,
 )
 
@@ -353,6 +354,7 @@ private fun Track.toJson() = JSONObject().apply {
     put("inputMode", inputMode)
     put("monitor", monitor)
     put("clips", JSONArray(clips.map { it.toJson() }))
+    if(pitchRegions.isNotEmpty()) put("pitchRegions",JSONArray(pitchRegions.map { it.json() }))
     if(followKey) put("followKey",true)
     put("effects", JSONArray(effects.map { it.toJson() }))
 }
@@ -461,6 +463,13 @@ private fun trackFromJson(o: JSONObject): Track {
         inputMode = o.getInt("inputMode"),
         monitor = o.optBoolean("monitor", false),  // may be absent
         clips = (0 until clips.length()).map { clipFromJson(clips.getJSONObject(it)) },
+        pitchRegions = o.optJSONArray("pitchRegions")?.let { a ->
+            List(a.length()) { i ->
+                val r=a.getJSONObject(i)
+                PitchRegion(r.getString("take"),r.getLong("start"),r.getLong("end"),
+                    r.getDouble("midi").toFloat(),r.getInt("strength"),r.getInt("smoothMs"))
+            }
+        }.orEmpty(),
         followKey = o.optBoolean("followKey",false),
         effects = (0 until effects.length()).map { effectFromJson(effects.getJSONObject(it)) },
     )

@@ -91,7 +91,16 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
         }
         "builtin:paw_comp" -> ReductionMeter(c,id,index)
         TUNE -> {
+            var graph by remember(track.id) { mutableStateOf(false) }
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                AppButton("Automatic",{graph=false},filled=!graph,padding=8.dp)
+                AppButton("Vocal editor",{graph=true},filled=graph,padding=8.dp)
+            }
             TuneReading(c,track)
+            if(graph) {
+                VocalEditor(c,track,fx)
+                return
+            }
             Choice("Key source",listOf("This track","Project"),if(track.followKey) 1 else 0) {
                 c.setHarmony(id,it==1)
             }

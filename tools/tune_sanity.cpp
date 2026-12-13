@@ -27,6 +27,24 @@ int main() {
         if (type==11) { p[4]=100; p[3]=90; p[2]=60; }
         std::vector<float> data;
         assert(tune::render("/tmp/nos-in.wav","/tmp/nos-out.wav",p,type==12 ? 0 : 1,data));
+        if(type==3 || type==5 || type==6 || type==0) {
+            float locked[]={0,0,100,0,0,0,0, .35f*r,1.f*r,59,100,80,1.f*r,1.6f*r,57,100,80};
+            std::vector<float> measured;
+            assert(tune::render("/tmp/nos-in.wav","/tmp/nos-locked.wav",locked,1,measured,{},2,true));
+            assert(measured.size()==601);
+            if(type==3) {
+                assert(std::abs(measured[401+65]-246.94f)<2);
+                assert(std::abs(measured[401+135]-220.f)<2);
+                assert(measured[131]>225 && measured[132]==59);
+            }
+            if(type==0) for(size_t j=401;j<601;++j) assert(measured[j]==0);
+            if(type==6 && r==48000) {
+                FILE *f=std::fopen("/tmp/nos-curve.txt","w");
+                assert(f);
+                for(float v:measured) std::fprintf(f,"%.6f\n",v);
+                std::fclose(f);
+            }
+        }
         WavReader rd;
         std::string err;
         assert(rd.open("/tmp/nos-out.wav",err) && rd.frames()==2*r);

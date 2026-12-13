@@ -442,8 +442,8 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_tuneTake(
     try {
         auto p = toFloatVector(env, settings);
         std::vector<float> data;
-        if (p.size()!=7 || !tune::render(toStdString(env,input), toStdString(env,output),
-                                        p.data(), mix, data, [=]{return env->CallBooleanMethod(stop,method);})) return nullptr;
+        if (p.size()<7 || (p.size()-7)%5 || !tune::render(toStdString(env,input), toStdString(env,output),
+                                        p.data(), mix, data, [=]{return env->CallBooleanMethod(stop,method);},(p.size()-7)/5,true)) return nullptr;
         auto a = env->NewFloatArray(data.size());
         if (a) env->SetFloatArrayRegion(a,0,data.size(),data.data());
         return a;

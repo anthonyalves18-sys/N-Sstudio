@@ -578,6 +578,15 @@ class SongController(
 
     // ---- engine sync ----
 
+    internal fun pitchData(id:Int,take:String)=tuning.readings(id,take)
+    internal fun editPitch(id:Int,regions:List<org.paw.app.model.PitchRegion>) {
+        val t=song.track(id) ?: return
+        if(t.pitchRegions==regions || t.effects.firstOrNull()?.pluginId!=TUNE) return
+        val next=t.copy(pitchRegions=regions)
+        pushUndo()
+        commit(song.withTrack(next))
+        syncClips(next)
+    }
     private val tuning = Tuning(context.cacheDir, projectDir)
     internal fun tuneIndicator(track: Track) = tuning.indicator(track, playheadFrame)
 
@@ -636,7 +645,7 @@ class SongController(
      *  re-push is audible. */
     private fun syncDiff(prev: Track?, next: Track) {
         if (prev == null || !paramsMatch(prev, next)) syncParams(next)
-        if (next.id != MASTER_TRACK_ID && prev?.clips != next.clips) syncClips(next)
+        if (next.id != MASTER_TRACK_ID && (prev?.clips != next.clips || prev?.pitchRegions != next.pitchRegions)) syncClips(next)
         if (prev?.effects != next.effects) syncChain(next)
     }
 

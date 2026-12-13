@@ -113,4 +113,22 @@ class CeramicSnapshots : SnapshotBase() {
         snap("08-expanded")
         c.stop()
     }
+    @Test @Config(qualifiers="w690dp-h520dp-240dpi")
+    fun pitch() {
+        val f=java.io.File("/tmp/nos-curve.txt")
+        org.junit.Assume.assumeTrue(f.exists())
+        val trace=f.readLines().map { it.toFloat() }.toFloatArray()
+        val clip=org.paw.app.model.Clip(1,"demo",0,96000,0)
+        val a=org.paw.app.model.PitchRegion("demo",16800,48000,59f)
+        val b=org.paw.app.model.PitchRegion("demo",48000,76800,57f)
+        content {
+            Column(Modifier.fillMaxSize().background(Colors.panel).padding(24.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text("Vocal editor",style=TitleStyle)
+                PitchPlot(trace,true,true,clip,48000,0,1,listOf(a,b),a,0,{32000L},{},{_,_,_->})
+                Text("Generated test tone   /   Source and measured output",style=MonoStyle)
+            }
+        }
+        snap("09-pitch")
+    }
 }

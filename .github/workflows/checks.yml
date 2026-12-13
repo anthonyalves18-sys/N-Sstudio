@@ -60,6 +60,10 @@ jobs:
           cache: gradle
       - uses: android-actions/setup-android@v4
       - run: sdkmanager "platforms;android-36" "cmake;3.31.5" "ndk;28.2.13676358"
+      - run: |
+          g++ -std=c++17 -O2 -Iapp/src/main/cpp tools/tune_sanity.cpp app/src/main/cpp/WavFile.cpp -o /tmp/pitch-test
+          /tmp/pitch-test
+          test -s /tmp/nos-curve.txt
       - run: bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.CeramicSnapshots*' --tests 'org.paw.app.snap.ListSnapshots.projects_portrait'
       - run: |
           python3 -m venv /tmp/pics
