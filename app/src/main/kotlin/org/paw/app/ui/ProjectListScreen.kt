@@ -1,5 +1,13 @@
 package org.paw.app.ui
 
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.animateContentSize
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,43 +66,72 @@ fun ProjectListScreen(
     initialRow: Pair<String, SongRowMode>? = null,
 ) {
     val empty = !loading && entries.isEmpty()
-    BoxWithConstraints(Modifier.fillMaxSize().background(Colors.bg).safeDrawingPadding()) {
+    var search by rememberSaveable { mutableStateOf("") }
+    var alphabetical by rememberSaveable { mutableStateOf(false) }
+    val matches = remember(entries,search,alphabetical) {
+        val result=entries.filter { it.name.contains(search.trim(),true) }
+        if(alphabetical) result.sortedBy { it.name.lowercase() } else result.sortedByDescending { it.lastModified }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Ceramic.graphite).safeDrawingPadding(),
+        contentAlignment=Alignment.TopCenter) {
         val compact = maxWidth < COMPACT_WIDTH
-        Column(
-            Modifier
-                .fillMaxSize()
-                .widthIn(max = 720.dp)
-                .padding(horizontal = if (compact) 16.dp else 24.dp)
-                .padding(top = if (compact) 16.dp else 12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "NôS Studio",
-                    style = TitleStyle.copy(color = Colors.accent, fontSize = 26.sp),
-                    modifier = Modifier.weight(1f),
-                )
-                AppButton("Settings", accent = Colors.dim, height = 44.dp, onClick = onOpenSettings)
-                // A wide window is short: the action stays in the header
-                // instead of taking a row of the list.
-                if (!empty && !compact) {
-                    HSpace(8.dp)
-                    AppButton("+  New song", accent = Colors.accent, filled = true, height = 44.dp,
-                        enabled = !loading, onClick = onCreate)
+        val pad=if(compact) 16.dp else 32.dp
+        Column(Modifier.widthIn(max=920.dp).fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Ceramic.graphite,Ceramic.midnight)))
+                .padding(horizontal=pad, vertical=16.dp),verticalAlignment=Alignment.CenterVertically) {
+                StudioMark(Modifier.size(40.dp))
+                HSpace(12.dp)
+                Text("NôS Studio",style=TitleStyle.copy(color=Color.White,fontSize=24.sp,letterSpacing=(-.6).sp),
+                    modifier=Modifier.weight(1f),maxLines=1)
+                if(!empty && !compact) {
+                    AppButton("+  New project",onCreate,filled=true,enabled=!loading)
+                    HSpace(16.dp)
                 }
+                IconButton(SettingsGlyph,onOpenSettings,tint=Ceramic.porcelain)
             }
-            VSpace(16.dp)
-
+            Column(Modifier.fillMaxSize().clip(RoundedCornerShape(topStart=24.dp,topEnd=24.dp))
+                .background(Brush.verticalGradient(listOf(Ceramic.porcelain,Ceramic.ceramic)))
+                .padding(horizontal=pad)) {
+            if(!empty && !loading) {
+                Row(Modifier.padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Projects",style=TitleStyle.copy(fontSize=24.sp),modifier=Modifier.weight(1f))
+                    Text(if(alphabetical) "A – Z  ↓" else "Recent  ↓",
+                        style=NameStyle.copy(color=Ceramic.ink),
+                        modifier=Modifier.clickable { alphabetical=!alphabetical }.padding(vertical=14.dp))
+                }
+                BasicTextField(search,{search=it},singleLine=true,textStyle=BodyStyle,
+                    modifier=Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp))
+                        .background(Ceramic.silver.copy(alpha=.42f)).padding(horizontal=12.dp),
+                    decorationBox={ input ->
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Canvas(Modifier.size(18.dp)) {
+                                drawCircle(Colors.dim,size.width*.32f,center*.82f,style=androidx.compose.ui.graphics.drawscope.Stroke(1.6.dp.toPx()))
+                                drawLine(Colors.dim,center*1.3f,center*1.85f,1.6.dp.toPx(),StrokeCap.Round)
+                            }
+                            HSpace(10.dp)
+                            Box(Modifier.weight(1f)) {
+                                if(search.isEmpty()) Text("Search projects",style=DimStyle)
+                                input()
+                            }
+                            if(search.isNotEmpty()) IconButton(CloseGlyph,{search=""})
+                        }
+                    })
+                VSpace(16.dp)
+            }
             val listState = rememberLazyListState()
             when {
                 loading -> Text("Moving songs to Documents/NôS Studio…", style = DimStyle)
                 empty -> FirstRun(onCreate, Modifier.weight(1f).fillMaxWidth())
+                matches.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
+                    Text("No matching projects",style=NameStyle)
+                }
                 else -> LazyColumn(
                     Modifier.weight(1f).scrollCues(listState, vertical = true),
                     state = listState,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    items(entries, key = { it.dir.absolutePath }) { entry ->
+                    items(matches, key = { it.dir.absolutePath }) { entry ->
                         val start = initialRow?.takeIf { it.first == entry.name }?.second ?: SongRowMode.Idle
                         SongRow(entry, summaries[entry.dir], compact, start, onOpen, onRename, onDelete)
                     }
@@ -104,12 +141,13 @@ fun ProjectListScreen(
             // thumb.
             if (!empty && compact) {
                 AppButton(
-                    "+  New song", accent = Colors.accent, filled = true, height = Dimens.touchBig,
+                    "+  New project", accent = Colors.accent, filled = true, height = Dimens.touchBig,
                     fontSize = 15.sp, enabled = !loading, onClick = onCreate,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 )
             }
         }
+    }
     }
 }
 
@@ -121,22 +159,17 @@ private fun FirstRun(onCreate: () -> Unit, modifier: Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        SongThumbnail(
-            ProjectStore.Summary(
-                clips = List(4) { emptyList() }, patternTracks = emptySet(),
-                lengthFrames = 0, sampleRate = 48_000, tempoBpm = 120f,
-            ),
-            Modifier.size(width = 168.dp, height = 96.dp),
-        )
+        StudioMark(Modifier.size(76.dp))
         VSpace(20.dp)
-        Text("No songs yet", style = TitleStyle.copy(fontSize = 18.sp))
+        Text("Your first session",style=TitleStyle)
+        Text("Record a take or import a backing track.",style=DimStyle)
         VSpace(20.dp)
         AppButton(
-            "+  New song", accent = Colors.accent, filled = true, height = Dimens.touchBig,
+            "+  New project", accent = Colors.accent, filled = true, height = Dimens.touchBig,
             fontSize = 15.sp, padding = 28.dp, onClick = onCreate,
         )
         // Keeps the group a little above centre, where the eye lands.
-        VSpace(64.dp)
+        VSpace(8.dp)
     }
 }
 
@@ -160,9 +193,9 @@ private fun SongRow(
     Column(
         Modifier
             .fillMaxWidth()
-            .panel()
+            .panel().animateContentSize()
             .let { if (mode == SongRowMode.Idle) it.clickable { onOpen(entry) } else it }
-            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 14.dp, end = 6.dp, top = 16.dp, bottom = 16.dp),
     ) {
         when (mode) {
             SongRowMode.Deleting -> {
@@ -184,7 +217,7 @@ private fun SongRow(
                         onClick = { mode = SongRowMode.Idle })
                 }
                 if (compact) {
-                    Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { buttons() }
+                    Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { buttons() }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons() }
                 }
@@ -215,7 +248,7 @@ private fun SongRow(
                     Modifier.fillMaxWidth().heightIn(min = 44.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SongThumbnail(summary, Modifier.size(width = 76.dp, height = 44.dp))
+                    SongThumbnail(summary, Modifier.size(width = if(compact) 60.dp else 112.dp, height = 60.dp))
                     HSpace(12.dp)
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -224,14 +257,9 @@ private fun SongRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        VSpace(2.dp)
-                        Text(
-                            listOfNotNull(summary?.let { songFacts(it) }, editedAt(entry.lastModified))
-                                .joinToString(" · "),
-                            style = MonoDimStyle.copy(fontSize = 11.sp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        VSpace(4.dp)
+                        summary?.let { Text(songFacts(it),style=MonoDimStyle,maxLines=1) }
+                        Text(editedAt(entry.lastModified),style=DimStyle,maxLines=1)
                     }
                     IconButton(
                         MoreGlyph,
@@ -282,7 +310,7 @@ private fun editedAt(millis: Long): String {
  */
 @Composable
 private fun SongThumbnail(summary: ProjectStore.Summary?, modifier: Modifier) {
-    Canvas(modifier.background(Colors.bg).border(1.dp, Colors.line)) {
+    Canvas(modifier.clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(listOf(Ceramic.midnight,Ceramic.graphite)))) {
         val pad = 5.dp.toPx()
         val s = summary
         if (s == null || s.clips.isEmpty() || s.lengthFrames <= 0L) {
@@ -292,7 +320,7 @@ private fun SongThumbnail(summary: ProjectStore.Summary?, modifier: Modifier) {
             val rowH = (size.height - 2 * pad) / lanes
             for (i in 1 until lanes) {
                 val y = pad + i * rowH
-                drawLine(Colors.line, Offset(pad, y), Offset(size.width - pad, y))
+                drawLine(Ceramic.slate, Offset(pad, y), Offset(size.width - pad, y))
             }
             return@Canvas
         }
@@ -300,7 +328,7 @@ private fun SongThumbnail(summary: ProjectStore.Summary?, modifier: Modifier) {
         val rowH = ((size.height - 2 * pad) / s.clips.size).coerceAtMost(7.dp.toPx())
         val top = (size.height - rowH * s.clips.size) / 2f
         s.clips.forEachIndexed { i, clips ->
-            val color = if (i in s.patternTracks) Colors.accent.copy(alpha = 0.8f) else Colors.wave.copy(alpha = 0.7f)
+            val color = if (i in s.patternTracks) Ceramic.amber else if(i%2==0) Ceramic.cyan else Ceramic.green
             for ((a, b) in clips) {
                 val x0 = pad + a.toFloat() / s.lengthFrames * w
                 val x1 = pad + b.toFloat() / s.lengthFrames * w
@@ -311,5 +339,28 @@ private fun SongThumbnail(summary: ProjectStore.Summary?, modifier: Modifier) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StudioMark(modifier: Modifier) {
+    Canvas(modifier.clip(RoundedCornerShape(30)).background(Ceramic.ink)) {
+        val u=size.width/12
+        for(i in 0..4) {
+            val x=(2.4f+i*1.8f)*u
+            val h=listOf(1f,2.3f,3.6f,1.9f,.8f)[i]*u
+            drawLine(if(i==2) Color.White else Ceramic.cyan,Offset(x,center.y-h),Offset(x,center.y+h),u,StrokeCap.Round)
+        }
+    }
+}
+
+private val SettingsGlyph: Glyph = { c ->
+    val u=size.width/20
+    for(i in 0..2) {
+        val y=(4+6*i)*u
+        val x=listOf(7,14,9)[i]*u
+        drawLine(c,Offset(u,y),Offset(19*u,y),1.5f*u,StrokeCap.Round)
+        drawCircle(Ceramic.midnight,2.5f*u,Offset(x,y))
+        drawCircle(c,2.1f*u,Offset(x,y),style=androidx.compose.ui.graphics.drawscope.Stroke(1.5f*u))
     }
 }

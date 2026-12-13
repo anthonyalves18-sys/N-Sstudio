@@ -30,7 +30,7 @@ object Ceramic {
     val amber = Color(0xFFD8AD60)
     val green = Color(0xFF73B59A)
     val ink = Color(0xFF096978)
-    val type = FontFamily(Font(R.font.manrope))
+    val type = FontFamily(Font(R.font.manrope,weight=FontWeight.Normal,variationSettings=androidx.compose.ui.text.font.FontVariation.Settings(androidx.compose.ui.text.font.FontVariation.weight(500))),Font(R.font.manrope,weight=FontWeight.Bold,variationSettings=androidx.compose.ui.text.font.FontVariation.Settings(androidx.compose.ui.text.font.FontVariation.weight(750))))
     val digits = FontFamily(Font(R.font.plex_mono))
 }
 
@@ -104,7 +104,7 @@ val ButtonStyle = TextStyle(
     fontFamily = Ceramic.type,
     fontSize = 13.sp,
     fontWeight = FontWeight.SemiBold,
-    letterSpacing = 0.8.sp,
+    letterSpacing = 0.2.sp,
 )
 
 val MonoStyle = TextStyle(

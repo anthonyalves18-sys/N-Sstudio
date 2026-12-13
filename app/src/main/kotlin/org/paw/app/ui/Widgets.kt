@@ -1,5 +1,9 @@
 package org.paw.app.ui
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -82,16 +86,19 @@ fun AppButton(
     fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
     padding: Dp = 14.dp,
 ) {
-    val border = if (filled && enabled) Ceramic.cyan else Colors.line
+    val touch = remember { MutableInteractionSource() }
+    val pressed = touch.collectIsPressedAsState().value
+    val scale = androidx.compose.animation.core.animateFloatAsState(if(pressed) .96f else 1f,label="Press")
+    val face = if(filled && enabled) listOf(Color(0xFF78D9E1),Ceramic.cyan) else listOf(Color.White,Ceramic.ceramic)
     val tint = if (!enabled) Colors.dim.copy(alpha=.55f) else if (filled) Colors.text else accent
     Box(
         modifier
             .heightIn(min = maxOf(height, Dimens.touch))
-            .shadow(1.dp, ButtonShape)
+            .graphicsLayer { scaleX=scale.value;scaleY=scale.value }
+            .shadow(if(pressed) 0.dp else 2.dp, ButtonShape)
             .clip(ButtonShape)
-            .background(if (filled && enabled) Ceramic.cyan else Colors.raised)
-            .border(1.dp, border, ButtonShape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .background(Brush.verticalGradient(if(pressed) face.reversed() else face))
+            .clickable(interactionSource=touch,indication=null,enabled=enabled,onClick=onClick)
             .padding(horizontal = padding),
         contentAlignment = Alignment.Center,
     ) {
@@ -131,8 +138,8 @@ fun Toggle(
         modifier
             .defaultMinSize(minWidth = size, minHeight = size)
             .clip(ButtonShape)
-            .background(if (on) light else Colors.raised)
-            .border(1.dp, if (on) light else Colors.line, ButtonShape)
+            .background(Brush.verticalGradient(if(on) listOf(light,light.copy(alpha=.74f))
+                else listOf(Ceramic.silver.copy(alpha=.62f),Ceramic.ceramic)))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
@@ -313,9 +320,8 @@ fun BackButton(label: String, onClick: () -> Unit) {
 
 /** Panel surface: the flat card every settings list sits on. */
 fun Modifier.panel(): Modifier = this
-    .shadow(2.dp, RoundedCornerShape(Dimens.section))
-    .background(Colors.panel)
-    .border(1.dp, Color.White, RoundedCornerShape(Dimens.section))
+    .shadow(4.dp,RoundedCornerShape(Dimens.section))
+    .background(Brush.linearGradient(listOf(Color.White,Colors.panel)))
 
 /** Inline confirmation that replaces the control that asked for it. */
 @Composable
