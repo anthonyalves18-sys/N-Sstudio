@@ -40,6 +40,7 @@ sealed interface SongPanel {
 
 @Stable
 class SongUi(initialMode: SongMode = SongMode.Tracks) {
+    var plugin by mutableStateOf<OpenFx?>(null)
     var laneSize by mutableStateOf(1)
     var mode: SongMode by mutableStateOf(initialMode)
     var panel: SongPanel? by mutableStateOf(null)
@@ -57,10 +58,12 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     var clockAsTime: Boolean by mutableStateOf(false)
 
     fun open(p: SongPanel) {
+        plugin = null
         panel = p
     }
 
     fun close() {
+        plugin = null
         panel = null
     }
 
@@ -68,6 +71,7 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     fun openBeats(trackId: Int?, patternId: Int? = null) {
         if (trackId != null) beatsTrack = trackId
         if (patternId != null) beatsPattern = patternId
+        plugin = null
         panel = null
         mode = SongMode.Beats
     }

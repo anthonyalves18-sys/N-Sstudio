@@ -166,6 +166,7 @@ fun SongScreen(
     val canStepBack = ui.panel != null || clipSelected || ui.mode != SongMode.Tracks
     val stepBack: () -> Unit = {
         when {
+            ui.plugin != null -> ui.plugin=null
             ui.panel != null -> ui.close()
             clipSelected -> controller.selectedClip = null
             ui.mode != SongMode.Tracks -> ui.mode = SongMode.Tracks
@@ -186,7 +187,8 @@ fun SongScreen(
             // A short window keeps the tabs in the top bar, so the lanes keep their height.
             if (!short) ModeBar(ui, Modifier.fillMaxWidth())
 
-            Row(Modifier.weight(1f).fillMaxWidth().background(Colors.bg)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Row(Modifier.fillMaxSize().background(Colors.bg)) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     // A narrow window gives the panel the whole workspace; the
                     // mode under it keeps its state for when the panel closes.
@@ -217,8 +219,10 @@ fun SongScreen(
                 }
             }
 
+            ui.plugin?.let { FloatingPlugin(controller,ui,it) }
+            }
             // Clip actions belong to the timeline; a panel over it hides them.
-            if (clipSelected && (panel == null || !compact)) {
+            if (ui.plugin==null && clipSelected && (panel == null || !compact)) {
                 ClipBar(controller, ui, tl, compact, Modifier.fillMaxWidth())
             }
 
@@ -269,7 +273,7 @@ internal fun ModeBar(ui: SongUi, modifier: Modifier = Modifier, height: Dp = 44.
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clickable { ui.panel = null; ui.mode = m },
+                    .clickable { ui.close(); ui.mode = m },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

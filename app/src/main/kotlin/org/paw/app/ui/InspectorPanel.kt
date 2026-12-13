@@ -68,7 +68,7 @@ internal fun InspectorPanel(
         Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
         when (p.tab) {
             InspectorTab.Track -> InspectorTrackTab(controller, ui, p, track, Modifier.weight(1f))
-            InspectorTab.Fx -> InspectorFxTab(controller, track.id, Modifier.weight(1f))
+            InspectorTab.Fx -> InspectorFxTab(controller, ui, track.id, Modifier.weight(1f))
         }
     }
 }

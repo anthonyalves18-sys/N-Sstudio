@@ -448,7 +448,7 @@ class SongController(
         scope.launch(Dispatchers.IO) {
             saveFlow.filterNotNull().collectLatest {
                 try {
-                    saveStatus = "Saving…" 
+                    saveStatus = "Saving…"
                     store.save(projectDir, it)
                     saveStatus = "Saved"
                 } catch (e: Exception) {

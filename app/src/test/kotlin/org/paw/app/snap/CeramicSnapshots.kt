@@ -33,4 +33,13 @@ class CeramicSnapshots : SnapshotBase() {
     fun tracks() { val c=controller(); songWith(c); snap("02-studio"); c.stop() }
     @Test @Config(qualifiers="w344dp-h810dp-240dpi")
     fun cover() { val c=controller(); songWith(c); snap("02-cover"); c.stop() }
+    @Test @Config(qualifiers="w412dp-h810dp-240dpi")
+    fun rack() {
+        val c=controller()
+        val ui=SongUi()
+        ui.open(SongPanel.Inspector(1,InspectorTab.Fx))
+        songWith(c,ui)
+        snap("03-rack")
+        c.stop()
+    }
 }

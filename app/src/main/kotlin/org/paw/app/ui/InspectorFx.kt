@@ -42,7 +42,7 @@ import org.paw.app.model.PluginPort
 // Adding opens the catalog in place of the cards.
 
 @Composable
-internal fun InspectorFxTab(controller: SongController, trackId: Int, modifier: Modifier) {
+internal fun InspectorFxTab(controller: SongController, ui: SongUi, trackId: Int, modifier: Modifier) {
     val track = controller.song.track(trackId) ?: return
     var picking by remember(trackId) { mutableStateOf(false) }
     PanelBody(modifier) {
@@ -61,7 +61,7 @@ internal fun InspectorFxTab(controller: SongController, trackId: Int, modifier: 
             // Keyed so a card's slider state stays with its effect when the
             // chain reorders or loses one.
             androidx.compose.runtime.key(index, effect.pluginId) {
-                EffectCard(controller, trackId, index)
+                EffectCard(controller, ui, trackId, index)
             }
             VSpace(8.dp)
         }
@@ -138,10 +138,10 @@ private fun PickRow(plugin: PluginInfo, onPick: (PluginInfo) -> Unit) {
     }
 }
 
-private fun effectName(name: String) = name.removePrefix("PAW ").removePrefix("paw ")
+internal fun effectName(name: String) = name.removePrefix("PAW ").removePrefix("paw ")
 
 @Composable
-private fun EffectCard(controller: SongController, trackId: Int, index: Int) {
+private fun EffectCard(controller: SongController, ui: SongUi, trackId: Int, index: Int) {
     val track = controller.song.track(trackId) ?: return
     val effect = track.effects.getOrNull(index) ?: return
     val plugin = controller.plugin(effect.pluginId)
@@ -171,30 +171,19 @@ private fun EffectCard(controller: SongController, trackId: Int, index: Int) {
         if (plugin == null) {
             Text("Plugin file missing, kept but not running", style = DimStyle, modifier = Modifier.padding(vertical = 6.dp))
         } else {
-            if (plugin.id == TUNE) {
-                Text("Offline · first in chain · solo vocals", style = DimStyle)
-                TuneReading(controller, track)
-            }
-            if (plugin.id == "builtin:paw_comp") ReductionMeter(controller, trackId, index)
-            if (plugin.id == "builtin:nos_eq7") {
-                Equalizer(controller, trackId, index, plugin, effect)
-            } else plugin.ports.forEachIndexed { portIndex, port ->
-                if (plugin.id == TUNE && (portIndex < 2 || portIndex == 6)) {
-                    if (portIndex == 0 && effect.values[1] == 0f) return@forEachIndexed
-                    val choices = when (portIndex) {
-                        0 -> notes
-                        1 -> scales
-                        else -> listOf("Off", "Preserve")
-                    }
-                    Choice(port.name, choices, effect.values[portIndex].toInt()) {
-                        controller.beginGesture()
-                        controller.setEffectValue(trackId, index, portIndex, it.toFloat())
-                    }
-                    return@forEachIndexed
+            val p = plugin.ports.firstOrNull()
+            val summary = if (p == null || effect.values.isEmpty()) "" else {
+                val (label,unit)=splitPortName(p.name)
+                when(plugin.id) {
+                    TUNE -> scales.getOrNull(effect.values.getOrNull(1)?.toInt() ?: 0).orEmpty()
+                    "builtin:nos_eq7" -> "7 bands"
+                    else -> label + " " + formatPortValue(p,effect.values.first(),unit)
                 }
-                PortRow(controller, trackId, index, portIndex, port, effect.values.getOrNull(portIndex) ?: port.def)
             }
-            MixRow(controller, trackId, index, bypassed, effect.mix)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("$summary  ·  ${fxText(effect.mix,true)}% wet",style=DimStyle,modifier=Modifier.weight(1f))
+                AppButton("Edit ›",{ ui.plugin=OpenFx(trackId,index,plugin.id) },filled=true)
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -204,10 +193,10 @@ private fun EffectCard(controller: SongController, trackId: Int, index: Int) {
             if (many && effect.pluginId != TUNE) {
                 // Chain order: the slot moves, the chain rebuilds (brief state reset).
                 AppButton("▲", enabled = index > 0 && track.effects[index-1].pluginId != TUNE, accent = Colors.dim, fontSize = 11.sp,
-                    modifier = Modifier.width(44.dp), padding = 0.dp,
+                    modifier = Modifier.width(48.dp), padding = 0.dp,
                     onClick = { controller.moveEffect(trackId, index, -1) })
                 AppButton("▼", enabled = index < track.effects.lastIndex, accent = Colors.dim, fontSize = 11.sp,
-                    modifier = Modifier.width(44.dp), padding = 0.dp,
+                    modifier = Modifier.width(48.dp), padding = 0.dp,
                     onClick = { controller.moveEffect(trackId, index, +1) })
             }
             androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
@@ -229,7 +218,7 @@ private fun ControlRow(
     onReset: () -> Unit,
     accent: androidx.compose.ui.graphics.Color = Colors.accent,
 ) {
-    Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
             style = DimStyle,
@@ -257,7 +246,7 @@ private fun ControlRow(
 }
 
 @Composable
-private fun MixRow(controller: SongController, trackId: Int, index: Int, bypassed: Boolean, mix: Float) {
+internal fun MixRow(controller: SongController, trackId: Int, index: Int, bypassed: Boolean, mix: Float) {
     // Wet/dry under the plugin's own controls; 100% = fully wet.
     var live by remember { mutableStateOf<Float?>(null) }
     val shown = live ?: mix
@@ -438,6 +427,6 @@ internal fun Choice(label: String, choices: List<String>, current: Int, change: 
 }
 
 @Composable
-private fun TuneReading(controller: SongController, track: org.paw.app.model.Track) {
+internal fun TuneReading(controller: SongController, track: org.paw.app.model.Track) {
     Text(controller.tuneIndicator(track), style = MonoStyle)
 }
