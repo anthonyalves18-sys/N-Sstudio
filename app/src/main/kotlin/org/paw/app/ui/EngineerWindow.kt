@@ -97,10 +97,11 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
         visualTransformation=PasswordVisualTransformation(),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         AppButton("Save key",{d.key(key);key=""},enabled=key.isNotBlank(),filled=true)
-        AppButton("Test connection",{d.run(true)},enabled=d.hasKey && d.limits()!=null)
+        AppButton("Test connection",{d.test(false)},enabled=d.hasKey && d.limits()!=null)
+        AppButton("Test audio connection",{d.test(true)},enabled=d.hasKey && d.limits()!=null)
         AppButton("Forget",{d.key("")},enabled=d.hasKey)
     }
-    Text("Test sends one text-only request to Google using the saved key. It may incur a charge.",style=DimStyle)
+    Text("Test connection sends text only. Test audio connection sends a 0.5 s synthetic tone (never your recordings) with the full engineering schema. Both use your saved key.",style=DimStyle)
     HorizontalDivider()
     Choice("Model",Model.entries.map {it.code},d.model) {d.model=it;d.rememberLimits()}
     Choice("Requests per session",(1..12).map {it.toString()},d.requests-1) {d.requests=it+1;d.rememberLimits()}
@@ -152,7 +153,7 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
         text={Text("For this session Google Gemini receives mono excerpts of the mix and any trial renders"+
             (if(master) "" else if(compare) ", plus both chosen dry takes" else ", plus dry stems from all audio tracks, including muted vocals")+
             ". Also shared are track names, clip times, settings, measurements, instructions and recent report context. Google’s data terms apply. Free-tier data may be used to improve products. Only send material you may share.\n\nUp to "+required+" calls. Estimated USD limit "+d.cap+" is not a billing guarantee. Accepted edits apply to the mixer with undo.")},
-        confirmButton={TextButton({consent=false;d.run(false)}) {Text("Send & run")}},
+        confirmButton={TextButton({consent=false;d.run()}) {Text("Send & run")}},
         dismissButton={TextButton({consent=false}) {Text("Cancel")}})
 }
 

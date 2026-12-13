@@ -15,7 +15,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     private val store=EngineerStore(context,c.projectDir)
     var hasKey by mutableStateOf(secret.exists())
     var page by mutableIntStateOf(if(hasKey) 0 else 2)
-    var model by mutableIntStateOf(prefs.getInt("model",0))
+    var model by mutableIntStateOf(prefs.getInt("model",0).coerceIn(0,Model.entries.lastIndex))
     var cap by mutableStateOf(prefs.getString("cap","0.50")!!)
     var requests by mutableIntStateOf(prefs.getInt("requests",6))
     var passes by mutableIntStateOf(prefs.getInt("passes",1))
@@ -42,7 +42,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     fun limits():Limits? {
         val d=cap.replace(',','.').toDoubleOrNull() ?: return null
         if(d !in .001..100.0) return null
-        return Limits(Model.entries[model],requests,passes,d)
+        return Limits(Model.entries[model.coerceIn(0,Model.entries.lastIndex)],requests,passes,d)
     }
     fun rememberLimits() {
         if(limits()!=null) prefs.edit().putInt("model",model).putString("cap",cap)
@@ -64,7 +64,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
             try {block()}
             catch(e:CancellationException) {progress="Cancelled. Already sent requests may be billed."}
             catch(e:EngineerError) {progress=e.safe}
-            catch(e:Exception) {progress="Stopped. Check key, storage, project and model response. No automatic retry."}
+            catch(e:Exception) {progress="Stopped ("+e.javaClass.simpleName+"). Check key, storage, project and model response. No automatic retry."}
             finally {busy=false}
         }
     }
@@ -78,7 +78,46 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
             progress=""
         }
     }
-    fun run(test:Boolean) {
+    fun test(audio:Boolean) {
+        val controls=limits() ?: return
+        rememberLimits()
+        launchWork {
+            usage=""
+            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model)
+            val budget=Budget(controls,provider) {input,output,cost->
+                prefs.edit().putLong("tokens",prefs.getLong("tokens",0)+input+output)
+                    .putFloat("usd",prefs.getFloat("usd",0f)+cost.toFloat()).apply()
+            }
+            try {
+                if(!audio) {
+                    progress="Checking Gemini structured text…"
+                    val ok=withContext(Dispatchers.IO) {
+                        budget.call("Return ok true.",emptyList(),connectionSchema).getBoolean("ok")
+                    }
+                    guard(ok,"Unexpected connection response.")
+                    progress="Connected · structured text verified. Run Test audio connection to verify WAV input and engineering schema."
+                } else {
+                    progress="Checking Gemini WAV audio & engineering schema…"
+                    val answer=withContext(Dispatchers.IO) {
+                        val sound=Sound("Synthetic 440 Hz test tone (0.5 s mono 16 kHz WAV)",testToneWav())
+                        val prompt="Audio diagnostic check. Confirm you received this synthetic 440 Hz test tone. Return verdict keep, empty edits array, empty regions array, and concise assessment/strategy/remaining text."
+                        budget.call(prompt,listOf(sound),decisionSchema)
+                    }
+                    val verdict=runCatching { answer.words("verdict") }.getOrDefault("")
+                    guard(verdict in listOf("keep","accept","reject") &&
+                        answer.optJSONArray("edits")!=null && answer.optJSONArray("regions")!=null,
+                        "Audio test succeeded on HTTP, but returned an unexpected engineering schema shape.")
+                    val note=answer.optionalWords("assessment","").take(120)
+                    progress="Audio connected · WAV input and engineering schema verified."+
+                        if(note.isNotEmpty()) " ("+note+")" else ""
+                }
+            } finally {
+                prefs.edit().putInt("calls",prefs.getInt("calls",0)+budget.count).apply()
+                usage=budget.summary()+if(budget.reserved>0) " · last request usage unknown" else ""
+            }
+        }
+    }
+    fun run() {
         val controls=limits() ?: return
         rememberLimits()
         val brief=Brief(task,instruction,tracks.getOrNull(backing-1)?.id,pitchLock,
@@ -93,22 +132,13 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                     .putFloat("usd",prefs.getFloat("usd",0f)+cost.toFloat()).apply()
             }
             try {
-                if(test) {
-                    progress="Checking Gemini…"
-                    val ok=withContext(Dispatchers.IO) {
-                        budget.call("Return ok true.",emptyList(),connectionSchema).getBoolean("ok")
-                    }
-                    guard(ok,"Unexpected connection response.")
-                    progress="Connected · structured text verified. Audio still needs a session."
-                } else {
-                    val result=c.engineer(brief,budget,store) {progress=it}
-                    report=result
-                    head=0
-                    selected=0
-                    sessions=store.sessions()
-                    page=1
-                    progress=if(result.versions.first().song==result.versions.last().song) "Complete · original retained" else "Complete · changes in mixer"
-                }
+                val result=c.engineer(brief,budget,store) {progress=it}
+                report=result
+                head=0
+                selected=0
+                sessions=store.sessions()
+                page=1
+                progress=if(result.versions.first().song==result.versions.last().song) "Complete · original retained" else "Complete · changes in mixer"
             } finally {
                 prefs.edit().putInt("calls",prefs.getInt("calls",0)+budget.count).apply()
                 usage=budget.summary()+if(budget.reserved>0) " · last request usage unknown" else ""

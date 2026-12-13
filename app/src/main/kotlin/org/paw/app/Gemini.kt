@@ -101,14 +101,14 @@ internal class Budget(val limits:Limits,val provider:Provider,val log:(Int,Int,D
 // Encode in multiples of three so padding occurs only at the end of each WAV.
 // Avoid retaining an additional full request, Base64 strings and JSON copies on Android.
 internal class AudioRequest(prompt:String,private val sounds:List<Sound>,schema:JSONObject):RequestBody() {
-    private val head=("{\"contents\":[{\"role\":\"user\",\"parts\":["+obj("text" to prompt)).toByteArray()
+    private val head=("{\"contents\":[{\"role\":\"user\",\"parts\":["+obj("text" to prompt)).toByteArray(Charsets.UTF_8)
     private val labels=sounds.map {
-        (","+obj("text" to it.label)+",{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"").toByteArray()
+        (","+obj("text" to it.label)+",{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"").toByteArray(Charsets.UTF_8)
     }
     private val tail=("]}],\"generationConfig\":"+obj("responseMimeType" to "application/json",
-        "responseJsonSchema" to schema,"maxOutputTokens" to 8192)+"}").toByteArray()
+        "responseJsonSchema" to schema,"maxOutputTokens" to 8192)+"}").toByteArray(Charsets.UTF_8)
     override fun contentType()="application/json; charset=utf-8".toMediaType()
-    override fun contentLength()=head.size.toLong()+tail.size+labels.sumOf {it.size}+
+    override fun contentLength()=head.size.toLong()+tail.size+labels.sumOf {it.size.toLong()}+
         sounds.sumOf {((it.bytes.size+2L)/3)*4+3}
     override fun writeTo(sink:okio.BufferedSink) {
         sink.write(head)
@@ -123,43 +123,166 @@ internal class AudioRequest(prompt:String,private val sounds:List<Sound>,schema:
     }
 }
 
-internal class Gemini(private val token:String,private val model:Model):Provider {
+// Half-second synthetic 440 Hz mono 16 kHz PCM16 WAV for audio diagnostics. Never touches user recordings.
+internal fun testToneWav():ByteArray {
+    val frames=8000
+    val bytes=frames*2
+    val out=java.nio.ByteBuffer.allocate(44+bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    out.put(wavHeader(bytes,16000,1))
+    for(i in 0 until frames) {
+        val sample=(kotlin.math.sin(2.0*kotlin.math.PI*440.0*i/16000.0)*8000.0).toInt().toShort()
+        out.putShort(sample)
+    }
+    return out.array()
+}
+
+internal class Gemini(
+    private val token:String,
+    private val model:Model,
+    private val endpoint:String="https://generativelanguage.googleapis.com/v1beta",
+    private val http:OkHttpClient=client,
+):Provider {
     companion object {
+        private val keyPattern=Regex("AIza[0-9A-Za-z_\\-]{8,}")
+        private val queryKeyPattern=Regex("(?i)([?&]key=)[^&\\s]+")
+        private val blobPattern=Regex("[A-Za-z0-9+/=]{80,}")
         private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(15,TimeUnit.SECONDS)
             .readTimeout(120,TimeUnit.SECONDS).callTimeout(150,TimeUnit.SECONDS).build()
+
+        internal fun sanitize(text:String,secret:String=""):String {
+            var s=text
+            if(secret.isNotBlank()) s=s.replace(secret,"[redacted]")
+            s=keyPattern.replace(s,"[redacted]")
+            s=queryKeyPattern.replace(s,"$1[redacted]")
+            s=blobPattern.replace(s,"[omitted]")
+            s=s.replace(Regex("\\s+")," ").trim()
+            return if(s.length>240) s.take(239)+"…" else s
+        }
+
+        internal fun classifyHttpError(code:Int,rawBody:String?,modelCode:String,secret:String=""):String {
+            var status=""
+            var message=""
+            var reason=""
+            var violation=""
+            if(!rawBody.isNullOrBlank()) runCatching {
+                val root=JSONObject(rawBody)
+                val err=root.optJSONObject("error") ?: root
+                status=err.optString("status").trim()
+                message=err.optString("message").trim()
+                val details=err.optJSONArray("details")
+                if(details!=null) for(i in 0 until details.length()) {
+                    val d=details.optJSONObject(i) ?: continue
+                    if(reason.isEmpty()) reason=d.optString("reason").trim()
+                    if(violation.isEmpty()) {
+                        val fv=d.optJSONArray("fieldViolations")
+                        if(fv!=null && fv.length()>0) {
+                            val first=fv.optJSONObject(0)
+                            val field=first?.optString("field").orEmpty().trim()
+                            val desc=first?.optString("description").orEmpty().trim()
+                            violation=listOf(field,desc).filter {it.isNotEmpty()}.joinToString(": ")
+                        }
+                    }
+                }
+            }
+            val combined=listOf(message,violation,reason).filter {it.isNotEmpty()}.joinToString(" · ")
+            val detail=sanitize(combined,secret)
+            val low=(status+" "+reason+" "+message+" "+violation).lowercase()
+            val suffix=if(detail.isNotEmpty()) ": "+detail else "."
+            val statusTag=if(status.isNotEmpty()) " "+status else ""
+            return when {
+                code==401 || code==403 || status=="UNAUTHENTICATED" || status=="PERMISSION_DENIED" ||
+                    reason.contains("API_KEY",ignoreCase=true) ||
+                    "api key" in low || "permission" in low || "credentials" in low || "free tier is not available" in low ->
+                    "Invalid credentials (HTTP $code$statusTag)$suffix Check your Gemini API key and permissions."
+                code==404 || status=="NOT_FOUND" ||
+                    ("model" in low && ("not found" in low || "not supported" in low || "unavailable" in low || "deprecated" in low)) ->
+                    "Unsupported model '$modelCode' (HTTP $code$statusTag)$suffix Try another model."
+                code==429 || status=="RESOURCE_EXHAUSTED" || "quota" in low || "rate limit" in low ->
+                    "Rate limit or quota reached (HTTP $code$statusTag)$suffix Wait before retrying."
+                code==413 || ("payload" in low && "large" in low) || "too large" in low || "request size" in low ||
+                    "token count" in low || "context length" in low || "exceeds the maximum" in low ->
+                    "Payload or context limit (HTTP $code$statusTag)$suffix Select a shorter loop or fewer tracks."
+                "schema" in low || "too many states" in low || "constraint" in low ||
+                    "responsejsonschema" in low || "responseschema" in low || "additionalproperties" in low || "maxitems" in low ->
+                    "Unsupported schema (HTTP $code$statusTag)$suffix"
+                "audio" in low || "wav" in low || "mime" in low || "inlinedata" in low || "inline_data" in low ||
+                    "unable to process input" in low || "media" in low ->
+                    "Invalid audio input (HTTP $code$statusTag)$suffix"
+                code==400 || status=="INVALID_ARGUMENT" || status=="FAILED_PRECONDITION" ->
+                    "Malformed request (HTTP $code$statusTag)$suffix"
+                code in 500..599 || status=="INTERNAL" || status=="UNAVAILABLE" || status=="DEADLINE_EXCEEDED" ->
+                    "Google service error (HTTP $code$statusTag)$suffix Wait and try again."
+                else ->
+                    "Google returned HTTP $code$statusTag$suffix"
+            }
+        }
+
+        internal fun classifyNetworkError(e:java.io.IOException):String = when(e) {
+            is java.net.SocketTimeoutException -> "Network timeout waiting for Google. Check connection. No automatic retry."
+            is java.net.UnknownHostException -> "Network unreachable (DNS lookup failed). Check internet connection. No automatic retry."
+            is javax.net.ssl.SSLException -> "Secure connection (TLS/SSL) failed. Check device date and network. No automatic retry."
+            is java.net.ConnectException -> "Could not connect to Google API. Check network. No automatic retry."
+            else -> "Network connection interrupted. Check network. No automatic retry."
+        }
+
         fun decode(data:JSONObject):Answer {
-            val c=data.getJSONArray("candidates").getJSONObject(0)
-            guard(c.optString("finishReason")=="STOP","Incomplete or blocked response. No edit applied.")
-            val body=c.getJSONObject("content").getJSONArray("parts").rows()
-                .filterNot { it.optBoolean("thought") }.joinToString("") { it.optString("text") }
-            val usage=data.getJSONObject("usageMetadata")
-            val input=usage.getInt("promptTokenCount")
-            return Answer(JSONObject(body),input,usage.getInt("totalTokenCount")-input)
+            val candidates=data.optJSONArray("candidates")
+            if(candidates==null || candidates.length()==0) {
+                val block=data.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().trim()
+                val why=if(block.isNotEmpty()) "Response blocked by Google ($block). No edit applied."
+                    else "Google returned no candidate response. No edit applied."
+                throw EngineerError(why)
+            }
+            val c=candidates.getJSONObject(0)
+            val finish=c.optString("finishReason").trim()
+            guard(finish=="STOP",if(finish.isNotEmpty()) "Incomplete or blocked response (finishReason=$finish). No edit applied."
+                else "Incomplete or blocked response. No edit applied.")
+            val parts=c.optJSONObject("content")?.optJSONArray("parts")
+            guard(parts!=null && parts.length()>0,"Model returned an empty response. No edit applied.")
+            val raw=parts!!.rows()
+                .filterNot { it.optBoolean("thought") }.joinToString("") { it.optString("text") }.trim()
+            guard(raw.isNotEmpty(),"Model returned no structured JSON text. No edit applied.")
+            val cleaned=if(raw.startsWith("```")) {
+                raw.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+            } else raw
+            val parsed=try { JSONObject(cleaned) }
+                catch(_:Exception) { throw EngineerError("Model returned invalid JSON. No edit applied.") }
+            val usage=data.optJSONObject("usageMetadata")
+            guard(usage!=null && usage.has("promptTokenCount") && usage.has("totalTokenCount"),
+                "Usage unavailable. Stopped to protect your budget.")
+            val input=usage!!.getInt("promptTokenCount")
+            return Answer(parsed,input,usage.getInt("totalTokenCount")-input)
         }
     }
     override suspend fun ask(prompt:String,sounds:List<Sound>,schema:JSONObject):Answer {
         val payload=AudioRequest(prompt,sounds,schema)
-        guard(payload.contentLength()<19000000,"Audio request too large.")
-        val req=Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models/"+model.code+":generateContent")
+        guard(payload.contentLength()<19000000,"Audio request too large (over 19 MB). Select a shorter loop.")
+        val req=Request.Builder().url(endpoint.trimEnd('/')+"/models/"+model.code+":generateContent")
             .header("x-goog-api-key",token).post(payload).build()
         return suspendCancellableCoroutine { cont ->
-            val call=client.newCall(req)
+            val call=http.newCall(req)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object:Callback {
                 override fun onFailure(call:Call,e:java.io.IOException) {
-                    cont.resumeWith(Result.failure(EngineerError("Connection interrupted or timed out. Check network. No automatic retry.")))
+                    cont.resumeWith(Result.failure(EngineerError(classifyNetworkError(e))))
                 }
                 override fun onResponse(call:Call,response:Response) {
                     cont.resumeWith(runCatching {
                         response.use {
-                            guard(it.isSuccessful,when(it.code) {
-                                401,403 -> "Google refused access. Check your key and model permissions."
-                                429 -> "Google quota or rate limit. Wait before retrying."
-                                404 -> "Model unavailable for this endpoint. Try another model."
-                                else -> "Google returned HTTP "+it.code+". Check key, model and service availability."
-                            })
-                            decode(JSONObject(it.body!!.string()))
+                            if(!it.isSuccessful) {
+                                val body=runCatching {
+                                    val src=it.body?.source() ?: return@runCatching ""
+                                    src.request(8192)
+                                    val buf=src.buffer
+                                    buf.clone().readString(minOf(buf.size,8192L),Charsets.UTF_8)
+                                }.getOrDefault("")
+                                throw EngineerError(classifyHttpError(it.code,body,model.code,token))
+                            }
+                            val text=it.body?.string() ?: throw EngineerError("Empty HTTP response body from Google.")
+                            val root=try { JSONObject(text) }
+                                catch(_:Exception) { throw EngineerError("Unexpected non-JSON response from Google.") }
+                            decode(root)
                         }
                     })
                 }
