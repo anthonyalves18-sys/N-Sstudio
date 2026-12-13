@@ -24,7 +24,20 @@ jobs:
       - uses: android-actions/setup-android@v4
 
       - name: Install SDK components
-        run: sdkmanager "platforms;android-36" "cmake;3.31.5" "ndk;28.2.13676358"
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "cmake;3.31.5" "ndk;28.2.13676358"
 
       - name: Build APK
         run: bash ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest --tests "org.paw.app.ui.*" --tests "org.paw.app.model.*"
+
+      - name: Verify release signing with a disposable key
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -f "$work/key.der" "$work/cert.der" "$work/test.apk" "$work/test.apk.idsig"' EXIT
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -outform DER -out "$work/key.der"
+          digest=$(/usr/bin/python3 tools/studio_certificate.py "$work")
+          test "$digest" = "$(/usr/bin/python3 tools/studio_certificate.py "$work")"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --key "$work/key.der" --cert "$work/cert.der" --out "$work/test.apk" app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify --verbose --print-certs "$work/test.apk" | grep -F "Signer #1 certificate SHA-256 digest: $digest"
