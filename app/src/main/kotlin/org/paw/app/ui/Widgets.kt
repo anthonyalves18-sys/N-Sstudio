@@ -489,10 +489,32 @@ fun MiniSlider(
         val light = if (accent == Colors.accent) Ceramic.cyan else accent
         val from = if (vertical) Offset(center.x,size.height-pad) else Offset(pad,center.y)
         val to = if (vertical) Offset(center.x,pad) else Offset(size.width-pad,center.y)
-        val at = from + (to-from)*v
-        drawLine(Ceramic.slate,from,to,rail,StrokeCap.Round)
-        drawLine(light,from,at,rail,StrokeCap.Round)
-        if (centerTick) drawLine(Colors.dim,center-Offset(0f,pad*.7f),center+Offset(0f,pad*.7f),2f)
+        // Pan follows a shallow arc with illumination from the center detent.
+        // The gesture still uses horizontal distance only.
+        val at = if (centerTick && !vertical) {
+            val bow = minOf(6.dp.toPx(), size.height / 8)
+            fun point(t: Float) = from + (to-from)*t + Offset(0f, bow*(8*t*(t-1)+1))
+            fun arc(a: Float,b: Float,color: Color) {
+                val path=androidx.compose.ui.graphics.Path()
+                val start=point(a)
+                path.moveTo(start.x,start.y)
+                for (i in 1..24) {
+                    val pt=point(a+(b-a)*i/24f)
+                    path.lineTo(pt.x,pt.y)
+                }
+                drawPath(path,color,style=Stroke(width=rail,cap=StrokeCap.Round))
+            }
+            arc(0f,1f,Ceramic.slate)
+            arc(.5f,v,light)
+            val mid=point(.5f)
+            drawLine(Colors.dim,mid-Offset(0f,pad*.7f),mid+Offset(0f,pad*.7f),2f)
+            point(v)
+        } else {
+            val position=from+(to-from)*v
+            drawLine(Ceramic.slate,from,to,rail,StrokeCap.Round)
+            drawLine(light,from,position,rail,StrokeCap.Round)
+            position
+        }
         if (vertical) {
             for (i in 0..20) {
                 val y = pad+(size.height-2*pad)*i/20f

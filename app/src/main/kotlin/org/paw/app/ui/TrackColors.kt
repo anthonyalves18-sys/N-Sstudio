@@ -13,6 +13,22 @@ import androidx.compose.ui.unit.dp
 class TrackColors(context: Context, private val song: String) {
     private val prefs = context.getSharedPreferences("ceramic-colors", Context.MODE_PRIVATE)
     private val changes = mutableStateMapOf<String,Int>()
+    // The project directory changes on rename. Move only this project's
+    // preference entries after the file operation succeeds.
+    fun relocate(destination: String?) {
+        if (destination == song) return
+        val edit = prefs.edit()
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith("$song/") || value !is Int) continue
+            val suffix = key.removePrefix(song)
+            if (suffix.count { it == '/' } != 2) continue
+            if (destination != null) edit.putInt(destination + suffix, value)
+            edit.remove(key)
+        }
+        edit.apply()
+        changes.clear()
+    }
+
     fun read(id: Int, wave: Boolean = false): Color {
         val key = "$song/$id/$wave"
         val default = if (wave) Ceramic.graphite else

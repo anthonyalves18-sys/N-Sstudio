@@ -248,10 +248,15 @@ class MainActivity : ComponentActivity() {
                             openSong(store.dirFor(song.name))
                         },
                         onRename = { entry, newName ->
-                            store.rename(entry.dir, newName).also { entries = store.list() }
+                            store.rename(entry.dir, newName).also { renamed ->
+                                if (renamed) org.paw.app.ui.TrackColors(this@MainActivity,entry.dir.absolutePath)
+                                    .relocate(store.dirFor(newName.trim()).absolutePath)
+                                entries = store.list()
+                            }
                         },
                         onDelete = { entry, keepTakes ->
                             store.delete(entry.dir, keepTakes)
+                            org.paw.app.ui.TrackColors(this@MainActivity,entry.dir.absolutePath).relocate(null)
                             entries = store.list()
                         },
                         onOpenSettings = { nav = Nav.Options(fromSong = false) },
@@ -291,6 +296,7 @@ class MainActivity : ComponentActivity() {
                                         Engine.closeStreams()
                                         controller = null
                                         val ok = store.rename(dir, newName)
+                                        if (ok) c.colors.relocate(store.dirFor(newName.trim()).absolutePath)
                                         openSong(if (ok) store.dirFor(newName) else dir)
                                         ok
                                     }
