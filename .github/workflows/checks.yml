@@ -1,0 +1,30 @@
+name: Studio checks
+
+on:
+  push:
+    branches: [studio-signing]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v4
+
+      - name: Install SDK components
+        run: sdkmanager "platforms;android-36" "cmake;3.31.5" "ndk;28.2.13676358"
+
+      - name: Build APK
+        run: bash ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest --tests "org.paw.app.ui.*" --tests "org.paw.app.model.*"

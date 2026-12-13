@@ -22,7 +22,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.round
@@ -190,6 +194,7 @@ private fun ControlRow(
     label: String,
     value: Float,
     readout: String,
+    onEdit: (() -> Unit)?,
     onChange: (Float) -> Unit,
     onCommit: () -> Unit,
     onReset: () -> Unit,
@@ -212,12 +217,13 @@ private fun ControlRow(
             modifier = Modifier.weight(1f),
         )
         HSpace(8.dp)
-        ValueReadout(
-            readout,
-            Modifier.width(72.dp),
-            style = MonoStyle.copy(textAlign = TextAlign.End),
-            onReset = onReset,
-        )
+        if (onEdit == null) {
+            ValueReadout(readout, Modifier.width(92.dp), onReset = onReset)
+        } else {
+            Text(readout, Modifier.width(92.dp).clickable(onClickLabel = "Edit $label", onClick = onEdit)
+                .padding(vertical = 8.dp), style = MonoStyle.copy(textAlign = TextAlign.End),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -226,10 +232,17 @@ private fun MixRow(controller: SongController, trackId: Int, index: Int, bypasse
     // Wet/dry under the plugin's own controls; 100% = fully wet.
     var live by remember { mutableStateOf<Float?>(null) }
     val shown = live ?: mix
+    var edit by remember(trackId, index, controller.song.track(trackId)?.effects) { mutableStateOf(false) }
+    if (edit) FxDialog("Wet (%)", mix, 0f, 1f, false, true, { edit = false }, onReset = {
+        if (mix != 1f) controller.setEffectState(trackId, index, bypassed, 1f)
+    }) {
+        controller.setEffectState(trackId, index, bypassed, it)
+    }
     ControlRow(
         label = "Wet",
         value = shown,
-        readout = "%.0f%%".format(shown * 100),
+        readout = fxText(shown, true) + "%",
+        onEdit = { edit = true },
         accent = Colors.green,
         // The drag only previews; the song takes the value on release, as
         // one undo step, and only when it moved.
@@ -259,8 +272,17 @@ private fun PortRow(
 ) {
     var live by remember { mutableStateOf<Float?>(null) }
     val (label, unit) = splitPortName(port.name)
+    var edit by remember(trackId, index, portIndex, controller.song.track(trackId)?.effects) { mutableStateOf(false) }
+    fun applyNumber(number: Float) {
+        if (value == number) return
+        controller.beginGesture()
+        controller.setEffectValue(trackId, index, portIndex, number)
+    }
+    if (edit) FxDialog(port.name, value, port.min, port.max, port.integer, false,
+        { edit = false }, { applyNumber(port.def) }, ::applyNumber)
     ControlRow(
         label = label,
+        onEdit = if (port.toggled) null else ({ edit = true }),
         value = live ?: portToPos(port, value),
         readout = formatPortValue(port, live?.let { posToPort(port, it) } ?: value, unit),
         onChange = { p ->
@@ -317,12 +339,52 @@ private fun formatPortValue(port: PluginPort, value: Float, unit: String): Strin
     val number = when {
         port.toggled -> return if (value > 0.5f) "On" else "Off"
         port.integer -> "%.0f".format(value)
-        abs(value) >= 100f -> "%.0f".format(value)
-        else -> "%.1f".format(value)
+        else -> fxText(value)
     }
     return when {
         unit.isEmpty() -> number
         unit == "%" || unit.startsWith(":") -> number + unit
         else -> "$number $unit"
     }
+}
+
+@Composable
+private fun FxDialog(
+    title: String, initial: Float, min: Float, max: Float, integer: Boolean, percent: Boolean,
+    close: () -> Unit, onReset: () -> Unit, applyValue: (Float) -> Unit,
+) {
+    var input by remember { mutableStateOf(fxText(initial, percent)) }
+    val result = parseFx(input, min, max, integer, percent)
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { if (it.length <= 64) input = it },
+                    singleLine = true,
+                    isError = result == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal),
+                    supportingText = {
+                        val prefix = if (integer) "Whole numbers " else ""
+                        Text(prefix + fxText(min, percent) + " to " + fxText(max, percent))
+                    },
+                )
+                Row {
+                    if (min < 0f) TextButton(onClick = {
+                        input = if (input.startsWith("-")) input.drop(1) else "-" + input.removePrefix("+")
+                    }) { Text("±") }
+                    TextButton(onClick = { close(); onReset() }) { Text("Reset") }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(enabled = result != null, onClick = {
+                close()
+                if (result != null && result != initial) applyValue(result)
+            }) { Text("Apply") }
+        },
+    )
 }
