@@ -173,4 +173,19 @@ class CeramicSnapshots : SnapshotBase() {
         compose.onNode(isPopup()).captureRoboImage("snapshots/00-file.png")
         c.stop()
     }
+
+    @Test @Config(qualifiers="w740dp-h920dp-240dpi")
+    fun engineerWorkspace() {
+        val c=controller()
+        content {
+            val scope=androidx.compose.runtime.rememberCoroutineScope()
+            val ctx=androidx.compose.ui.platform.LocalContext.current
+            val desk=androidx.compose.runtime.remember { EngineerDesk(ctx,c,scope) }
+            EngineerSurface(desk,{}) {_,_->}
+        }
+        snap("11-engineer-settings")
+        compose.onNodeWithText("Session").performClick()
+        snap("12-engineer-session")
+        c.stop()
+    }
 }

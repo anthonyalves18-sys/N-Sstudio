@@ -69,8 +69,10 @@ internal fun desktopKeys(c:SongController,library:()->Unit):Modifier {
 }
 
 @Composable
-internal fun DesktopMenu(c:SongController,ui:SongUi,files:StudioFiles,library:()->Unit,
+internal fun DesktopMenu(c:SongController,ui:SongUi,files:StudioFiles,tl:TimelineState,library:()->Unit,
                          settings:()->Unit,rename:(String)->Boolean,canExport:Boolean,export:()->Unit) {
+    var engineer by remember {mutableStateOf(false)}
+    if(engineer) EngineerWindow(c,ui,tl) {engineer=false}
     var menu by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -122,6 +124,7 @@ internal fun DesktopMenu(c:SongController,ui:SongUi,files:StudioFiles,library:()
                         else -> {
                             SongMode.entries.forEach { m->item(m.name) {ui.close();ui.mode=m} }
                             item("Track height   "+listOf("S","M","L")[ui.laneSize]) { ui.laneSize=(ui.laneSize+1)%3 }
+                            item("AI Engineer") {engineer=true}
                             item("Audio I/O") {ui.open(SongPanel.Io)}
                             item("Settings",run=settings)
                             HorizontalDivider()
@@ -130,6 +133,7 @@ internal fun DesktopMenu(c:SongController,ui:SongUi,files:StudioFiles,library:()
                     }
                 }
             }
+            Text("AI",Modifier.clip(RoundedCornerShape(5.dp)).background(Ceramic.midnight).clickable(onClickLabel="AI Engineer"){engineer=true}.padding(horizontal=9.dp,vertical=5.dp),style=MonoStyle.copy(color=Ceramic.cyan))
             Text(c.song.name,Modifier.weight(1f).padding(horizontal=6.dp),maxLines=1,overflow=TextOverflow.Ellipsis,
                 style=NameStyle.copy(color=Ceramic.silver,fontSize=12.sp))
             if(wide || c.saveStatus=="Save failed") Text(c.saveStatus,Modifier.padding(end=8.dp),style=LabelStyle.copy(

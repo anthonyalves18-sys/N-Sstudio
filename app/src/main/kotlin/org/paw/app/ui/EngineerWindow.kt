@@ -1,0 +1,195 @@
+package org.paw.app.ui
+
+import android.view.WindowManager
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import org.paw.app.*
+import java.util.Date
+
+@Composable
+internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()->Unit) {
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,
+        dismissOnClickOutside=false,dismissOnBackPress=false)) {
+        val context=LocalContext.current.applicationContext
+        val scope=rememberCoroutineScope()
+        val d=remember(c) {EngineerDesk(context,c,scope)}
+        val window=(LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(d,window) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            onDispose {d.stop();d.cancel()}
+        }
+        LaunchedEffect(d) {if(d.sessions.isNotEmpty()) d.load(0)}
+        EngineerSurface(d,close) { r,loop->
+            val clip=c.song.track(r.track)?.clips?.find {it.id==r.clip}
+            val saved=d.report?.versions?.first()?.song?.track(r.track)?.clips?.find {it.id==r.clip}
+            if(clip==null || clip!=saved || !c.engineerIdle()) d.progress="Clip changed or transport busy."
+            else {
+                d.stop()
+                ui.close()
+                ui.mode=SongMode.Tracks
+                selectTrack(c,ui,r.track)
+                c.selectedClip=r.track to r.clip
+                val a=if(loop) maxOf(0L,r.span.from-RATE/2) else r.span.from
+                c.seek(a)
+                tl.showFrame(a)
+                if(loop) {
+                    c.setLoopRegion(a,maxOf(a+RATE,r.span.until+RATE/2))
+                    c.playPause()
+                }
+                close()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)->Unit) {
+    Column(Modifier.widthIn(max=920.dp).fillMaxWidth(.98f).fillMaxHeight(.96f)
+        .background(Ceramic.porcelain).imePadding()) {
+        Row(Modifier.fillMaxWidth().background(Ceramic.graphite).padding(8.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Text("AI ENGINEER",style=MonoStyle.copy(color=Ceramic.cyan),modifier=Modifier.weight(1f))
+            if(d.busy) AppButton("Cancel",{d.cancel()})
+            else Tool(R.drawable.lc_x,"Close",action=close)
+        }
+        if(d.progress.isNotEmpty() || d.usage.isNotEmpty()) Column(Modifier.fillMaxWidth().background(Ceramic.ceramic).padding(8.dp)) {
+            Text(d.progress,style=NameStyle)
+            if(d.usage.isNotEmpty()) Text(d.usage,style=MonoDimStyle)
+        }
+        if(d.busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth(),color=Ceramic.cyan)
+            Text("The project stays unchanged until the final review. Cancellation may wait for a local render.",Modifier.padding(16.dp),style=BodyStyle)
+        } else {
+            Segmented(listOf("Session","Report","Settings"),d.page,{d.stop();d.page=it},Modifier.fillMaxWidth())
+            key(d.page,d.selected) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
+                    verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    when(d.page) {
+                        0->SessionControls(d)
+                        1->EngineeringReport(d,jump)
+                        else->EngineerSettings(d)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun EngineerSettings(d:EngineerDesk) {
+    var key by remember {mutableStateOf("")}
+    Text("Gemini  /  Personal access",style=TitleStyle)
+    Text(if(d.hasKey) "Encrypted key saved on this device." else "Use your own Google Gemini API key. Never paste it into session instructions.",style=BodyStyle)
+    OutlinedTextField(key,{key=it},Modifier.fillMaxWidth(),label={Text(if(d.hasKey) "Replacement key" else "API key")},
+        visualTransformation=PasswordVisualTransformation(),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        AppButton("Save key",{d.key(key);key=""},enabled=key.isNotBlank(),filled=true)
+        AppButton("Test connection",{d.run(true)},enabled=d.hasKey && d.limits()!=null)
+        AppButton("Forget",{d.key("")},enabled=d.hasKey)
+    }
+    Text("Test sends one text-only request to Google using the saved key. It may incur a charge.",style=DimStyle)
+    HorizontalDivider()
+    Choice("Model",Model.entries.map {it.code},d.model) {d.model=it;d.rememberLimits()}
+    Choice("Requests per session",(1..12).map {it.toString()},d.requests-1) {d.requests=it+1;d.rememberLimits()}
+    Choice("Proposals per stage",listOf("1","2","3"),d.passes-1) {d.passes=it+1;d.rememberLimits()}
+    OutlinedTextField(d.cap,{d.cap=it;d.rememberLimits()},Modifier.fillMaxWidth(),singleLine=true,
+        label={Text("Estimated USD ceiling per session")},isError=d.limits()==null,
+        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+    val m=Model.entries[d.model]
+    Text("Budget rates per million tokens · USD "+m.input+" input / "+m.output+" output. Conservative estimates exclude free allowances. Google billing can differ. Use provider quotas too.",style=DimStyle)
+    Text(d.totals(),style=MonoStyle)
+}
+
+@Composable private fun SessionControls(d:EngineerDesk) {
+    var consent by remember {mutableStateOf(false)}
+    val c=d.c
+    val compare=d.task==Mission.Compare
+    val master=d.task==Mission.Master
+    val required=when(d.task) {
+        Mission.Both->2*(1+d.passes)
+        Mission.Mix,Mission.Master,Mission.Refine->1+d.passes
+        else->1
+    }
+    Text(c.song.name,style=TitleStyle)
+    Text(Model.entries[d.model].code+"   /   up to "+required+" requests",style=MonoDimStyle)
+    Choice("Operation",Mission.entries.map {it.label},d.task.ordinal) {d.task=Mission.entries[it]}
+    if(compare) {
+        val labels=d.clips.map { (t,id)->(c.song.track(t)?.name ?: "")+" #"+id }
+        Choice("Take A",labels,d.first) {d.first=it}
+        Choice("Take B",labels,d.second) {d.second=it}
+        Text("Choose two clips on the timeline. Both are rendered dry in isolation.",style=DimStyle)
+    } else if(!master) {
+        Choice("Backing",listOf("Vocals only")+d.tracks.map {it.name+" #"+it.id},d.backing) {d.backing=it}
+        Text("Other audio tracks are treated as vocals. Dry tracks include muted clips.",style=DimStyle)
+    }
+    OutlinedTextField(d.instruction,{d.instruction=it.take(1800)},Modifier.fillMaxWidth(),minLines=2,
+        label={Text("Direction")},placeholder={Text("Bring the lead forward without losing its texture.")})
+    Toggle("Lock Vocal Tune",d.pitchLock,Colors.accent,{d.pitchLock=!d.pitchLock})
+    if(c.song.loopEnd>c.song.loopStart) Toggle("Listen to loop only",d.focus,Colors.accent,{d.focus=!d.focus})
+    Text("Excerpts guide project-wide fader and effect changes. Local measurements cover the full song. No section automation.",style=DimStyle)
+    if(!c.engineerIdle()) Text("Stop playback and finish recording or exporting first.",style=NameStyle)
+    if(d.requests<required || d.limits()==null) Text("Increase the request limit or correct your budget in Settings.",style=NameStyle)
+    if(!d.hasKey) Text("Save a Gemini key in Settings first.",style=NameStyle)
+    AppButton("Review & start",{consent=true},Modifier.fillMaxWidth(),filled=true,
+        enabled=d.hasKey && d.limits()!=null && d.requests>=required && c.engineerIdle() && d.tracks.isNotEmpty() &&
+            (!compare || (d.clips.size>1 && d.first!=d.second)))
+    if(consent) AlertDialog(onDismissRequest={consent=false},title={Text("Send audio to Google?")},
+        text={Text("For this session Google Gemini receives mono excerpts of the mix and any trial renders"+
+            (if(master) "" else if(compare) ", plus both chosen dry takes" else ", plus dry stems from all audio tracks, including muted vocals")+
+            ". Also shared are track names, clip times, settings, measurements, instructions and recent report context. Google’s data terms apply. Free-tier data may be used to improve products. Only send material you may share.\n\nUp to "+required+" calls. Estimated USD limit "+d.cap+" is not a billing guarantee. Accepted edits apply to the mixer with undo.")},
+        confirmButton={TextButton({consent=false;d.run(false)}) {Text("Send & run")}},
+        dismissButton={TextButton({consent=false}) {Text("Cancel")}})
+}
+
+private fun stamp(frames:Long):String {
+    val seconds=frames.toDouble()/RATE
+    return "%02d:%04.1f".format(seconds.toInt()/60,seconds%60)
+}
+
+@Composable private fun EngineeringReport(d:EngineerDesk,jump:(Advice,Boolean)->Unit) {
+    var details by remember {mutableStateOf(false)}
+    val report=d.report
+    if(report==null) {Text("Run a session to see its report.",style=BodyStyle);return}
+    Choice("History",d.sessions.map {Date(it.lastModified()).toString()},d.selected) {d.load(it)}
+    Text("Listening assessment  /  Gemini",style=NameStyle)
+    Text(report.notes.firstOrNull().orEmpty(),style=BodyStyle)
+    Text("Vocal review  /  approximate timing",style=NameStyle)
+    if(report.regions.isEmpty()) Text("No verified clip locations returned. Unheard sections are unassessed.",style=DimStyle)
+    report.regions.forEach {r->
+        val t=report.versions.first().song.track(r.track)
+        HorizontalDivider()
+        Text(stamp(r.span.from)+" – "+stamp(r.span.until)+" · "+t?.name+" #"+r.track+" / clip "+r.clip,style=MonoStyle)
+        Text(r.text,style=BodyStyle)
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            AppButton("Go to clip",{jump(r,false)})
+            AppButton("Loop phrase",{jump(r,true)})
+        }
+    }
+    Text("Versions  /  local full-song measurements",style=NameStyle)
+    Text("Matched previews attenuate each cached print to the quietest integrated loudness. Switch versions to continue at the same position.",style=DimStyle)
+    for(v in report.versions) {
+        Text(v.name+"   %.1f LUFS   %.2f dBFS sample peak".format(v.reading.lufs,20*kotlin.math.log10(v.reading.peak.coerceAtLeast(1e-6))),style=MonoStyle)
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            AppButton(if(d.listening==v.name) "Stop" else "Listen",{d.audition(v)},enabled=v.file.isFile,filled=d.listening==v.name)
+            AppButton("Restore settings",{d.restore(v)})
+        }
+        if(details) Text(v.reading.metrics,style=MonoDimStyle)
+    }
+    Text(report.notes.lastOrNull().orEmpty(),style=MonoDimStyle)
+    Text("Accepted changes · "+report.changes.size,style=NameStyle)
+    report.changes.forEach {Text(it,style=BodyStyle)}
+    AppButton(if(details) "Hide details" else "Measurements & decision history",{details=!details})
+    if(details) report.notes.drop(1).forEach {Text(it,style=BodyStyle)}
+}

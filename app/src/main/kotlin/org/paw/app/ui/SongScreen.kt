@@ -182,7 +182,7 @@ fun SongScreen(
         val panel = ui.panel
 
         Column(Modifier.fillMaxSize().then(desktopKeys(controller,onBack)).background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
-            SongTopBar(controller,ui,onBack,onOpenSettings,onRename,files)
+            SongTopBar(controller,ui,onBack,onOpenSettings,onRename,files,tl)
             TransportBar(controller,ui,tl)
             Box(Modifier.weight(1f).fillMaxWidth()) {
             Row(Modifier.fillMaxSize().background(Colors.bg)) {
@@ -259,7 +259,7 @@ private fun SongTopBar(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onRename: (String) -> Boolean,
-    files: StudioFiles,
+    files: StudioFiles,tl: TimelineState,
 ) {
     val song = controller.song
     val scope = rememberCoroutineScope()
@@ -291,7 +291,7 @@ private fun SongTopBar(
             },
         )
     }
-    DesktopMenu(controller,ui,files,onBack,onOpenSettings,onRename,canExport) {
+    DesktopMenu(controller,ui,files,tl,onBack,onOpenSettings,onRename,canExport) {
         filename=org.paw.app.suggestedName(song.name)
     }
 }

@@ -1,0 +1,157 @@
+package org.paw.app.ui
+
+import android.content.Context
+import android.media.MediaPlayer
+import androidx.compose.runtime.*
+import java.io.File
+import kotlin.math.pow
+import kotlinx.coroutines.*
+import org.paw.app.*
+import org.paw.app.model.*
+
+internal class EngineerDesk(context:Context,val c:SongController,val scope:CoroutineScope) {
+    private val secret=Secret(context)
+    private val prefs=context.getSharedPreferences("engineer-controls",Context.MODE_PRIVATE)
+    private val store=EngineerStore(context,c.projectDir)
+    var hasKey by mutableStateOf(secret.exists())
+    var page by mutableIntStateOf(if(hasKey) 0 else 2)
+    var model by mutableIntStateOf(prefs.getInt("model",0))
+    var cap by mutableStateOf(prefs.getString("cap","0.50")!!)
+    var requests by mutableIntStateOf(prefs.getInt("requests",6))
+    var passes by mutableIntStateOf(prefs.getInt("passes",1))
+    var task by mutableStateOf(Mission.Both)
+    var instruction by mutableStateOf("")
+    var pitchLock by mutableStateOf(true)
+    var focus by mutableStateOf(false)
+    val tracks=c.song.tracks.filter {it.kind==TRACK_AUDIO && it.clips.isNotEmpty()}
+    val clips=tracks.flatMap {t-> t.clips.map {t.id to it.id}}
+    var backing by mutableIntStateOf(if(tracks.size>1) 1 else 0)
+    var first by mutableIntStateOf(0)
+    var second by mutableIntStateOf(if(clips.size>=2) 1 else 0)
+    var sessions by mutableStateOf(store.sessions())
+    var report by mutableStateOf<Session?>(null)
+    var progress by mutableStateOf("")
+    var usage by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    private var job:Job?=null
+    private var player:MediaPlayer?=null
+    var listening by mutableStateOf("")
+    private var head=0
+    var selected by mutableIntStateOf(0)
+    fun totals()="Device · "+prefs.getInt("calls",0)+" attempts · "+prefs.getLong("tokens",0)+" tokens · est. USD %.4f".format(prefs.getFloat("usd",0f))
+    fun limits():Limits? {
+        val d=cap.replace(',','.').toDoubleOrNull() ?: return null
+        if(d !in .001..100.0) return null
+        return Limits(Model.entries[model],requests,passes,d)
+    }
+    fun rememberLimits() {
+        if(limits()!=null) prefs.edit().putInt("model",model).putString("cap",cap)
+            .putInt("requests",requests).putInt("passes",passes).apply()
+    }
+    fun key(value:String) {
+        launchWork {
+            withContext(Dispatchers.IO) {secret.save(value)}
+            hasKey=secret.exists()
+            progress=if(hasKey) "Key saved on this device." else "Key removed."
+        }
+    }
+    private fun launchWork(block:suspend ()->Unit) {
+        if(busy) return
+        stop()
+        busy=true
+        progress="Preparing…"
+        job=scope.launch {
+            try {block()}
+            catch(e:CancellationException) {progress="Cancelled. Already sent requests may be billed."}
+            catch(e:EngineerError) {progress=e.safe}
+            catch(e:Exception) {progress="Stopped. Check key, storage, project and model response. No automatic retry."}
+            finally {busy=false}
+        }
+    }
+    fun cancel() {progress="Cancelling after current render…";job?.cancel()}
+    fun load(index:Int) {
+        if(index !in sessions.indices) return
+        launchWork {
+            report=withContext(Dispatchers.IO) {store.read(sessions[index])}
+            selected=index
+            head=0
+            progress=""
+        }
+    }
+    fun run(test:Boolean) {
+        val controls=limits() ?: return
+        rememberLimits()
+        val brief=Brief(task,instruction,tracks.getOrNull(backing-1)?.id,pitchLock,
+            if(focus) Span(c.song.loopStart,c.song.loopEnd) else null,
+            if(task==Mission.Compare) listOfNotNull(clips.getOrNull(first),clips.getOrNull(second)) else emptyList(),
+            report?.let {it.notes.takeLast(5).joinToString("\n")+" "+it.changes.takeLast(6)}.orEmpty())
+        launchWork {
+            usage=""
+            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model)
+            val budget=Budget(controls,provider) {input,output,cost->
+                prefs.edit().putLong("tokens",prefs.getLong("tokens",0)+input+output)
+                    .putFloat("usd",prefs.getFloat("usd",0f)+cost.toFloat()).apply()
+            }
+            try {
+                if(test) {
+                    progress="Checking Gemini…"
+                    val ok=withContext(Dispatchers.IO) {
+                        budget.call("Return ok true.",emptyList(),connectionSchema).getBoolean("ok")
+                    }
+                    guard(ok,"Unexpected connection response.")
+                    progress="Connected · structured text verified. Audio still needs a session."
+                } else {
+                    val result=c.engineer(brief,budget,store) {progress=it}
+                    report=result
+                    head=0
+                    selected=0
+                    sessions=store.sessions()
+                    page=1
+                    progress=if(result.versions.first().song==result.versions.last().song) "Complete · original retained" else "Complete · changes in mixer"
+                }
+            } finally {
+                prefs.edit().putInt("calls",prefs.getInt("calls",0)+budget.count).apply()
+                usage=budget.summary()+if(budget.reserved>0) " · last request usage unknown" else ""
+            }
+        }
+    }
+    fun stop() {
+        val p=player
+        player=null
+        if(p!=null) {
+            runCatching {head=p.currentPosition}
+            p.release()
+        }
+        listening=""
+    }
+    fun audition(v:Version) {
+        val same=listening==v.name
+        stop()
+        if(same) return
+        if(!c.engineerIdle() || !v.file.exists()) {progress="Stop transport or render a new session to listen.";return}
+        runCatching {
+            val target=report!!.versions.minOf {it.reading.lufs}
+            check(target> -70)
+            val gain=10.0.pow((target-v.reading.lufs)/20).toFloat().coerceIn(0f,1f)
+            val p=MediaPlayer()
+            player=p
+            listening=v.name
+            p.setDataSource(v.file.absolutePath)
+            p.setVolume(gain,gain)
+            p.setOnCompletionListener {if(player===it) {stop();head=0}}
+            p.setOnErrorListener {mp,_,_->if(player===mp) stop();true}
+            p.setOnPreparedListener {mp->
+                if(player===mp) {
+                    if(head in 1 until mp.duration) mp.seekTo(head)
+                    mp.start()
+                }
+            }
+            p.prepareAsync()
+        }.onFailure {stop();progress="Could not preview this version."}
+    }
+    fun restore(v:Version) {
+        stop()
+        progress=try {c.recall(v);"Restored "+v.name+" · undo available"}
+        catch(e:Exception) {"Stop transport and make sure the clips and plugins still match."}
+    }
+}
