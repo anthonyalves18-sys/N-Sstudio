@@ -21,6 +21,21 @@ data class OpenFx(val trackId: Int, val slot: Int, val id: String)
 internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
     val (id,index,pid) = ref
     val track = c.song.track(id)
+    if(pid==TUNE && track!=null && track.effects.none { it.pluginId==TUNE }) {
+        Box(Modifier.fillMaxSize().background(Ceramic.graphite.copy(alpha=.7f)).clickable { ui.close() },
+            contentAlignment=Alignment.Center) {
+            Surface(shape=RoundedCornerShape(24.dp),color=Ceramic.porcelain,modifier=Modifier.fillMaxWidth(.92f).widthIn(max=480.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("Vocal Tune",style=TitleStyle)
+                    Text(track.name+"   /   Off",style=MonoStyle)
+                    Text("Enable pitch correction to analyze this track. Your recordings stay untouched.",style=BodyStyle)
+                    AppButton("Enable Tune",{c.enableTune(id)},filled=true)
+                    AppButton("Close",{ui.close()})
+                }
+            }
+        }
+        return
+    }
     val fx = track?.effects?.getOrNull(index)
     val plugin = c.plugin(pid)
     if (track==null || fx==null || fx.pluginId!=pid || plugin==null) {
@@ -77,6 +92,9 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
         "builtin:paw_comp" -> ReductionMeter(c,id,index)
         TUNE -> {
             TuneReading(c,track)
+            Choice("Key source",listOf("This track","Project"),if(track.followKey) 1 else 0) {
+                c.setHarmony(id,it==1)
+            }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val wide=maxWidth>=492.dp
                 val choices: @Composable () -> Unit = {
@@ -88,7 +106,11 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
                                 1 -> scales
                                 else -> listOf("Off","Preserve")
                             }
-                            Choice(plugin.ports[i].name,options,fx.values[i].toInt()) {
+                            Choice((if(track.followKey && i<2) "Project " else "")+plugin.ports[i].name,options,fx.values[i].toInt()) {
+                                if(track.followKey && i<2) {
+                                    c.setHarmony(id,true,if(i==0) it else c.song.projectKey,if(i==1) it else c.song.projectScale)
+                                    return@Choice
+                                }
                                 c.beginGesture()
                                 c.setEffectValue(id,index,i,it.toFloat())
                             }

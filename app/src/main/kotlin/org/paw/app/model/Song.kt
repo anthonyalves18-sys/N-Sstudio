@@ -160,6 +160,7 @@ data class Track(
     val monitor: Boolean = false,  // software pass-through while armed
     val clips: List<Clip> = emptyList(),
     val effects: List<Effect> = emptyList(),
+    val followKey: Boolean = false,
 )
 
 data class Song(
@@ -184,6 +185,8 @@ data class Song(
     // Where each take's first clip was placed (take path to timeline frame),
     // so a take can go back where it was recorded after its clips are gone.
     val takeOrigins: Map<String, Long> = emptyMap(),
+    val projectKey: Int = 0,
+    val projectScale: Int = 0,
 ) {
     val endFrame: Long
         get() = tracks.maxOfOrNull { t -> t.clips.maxOfOrNull { it.end } ?: 0L } ?: 0L
@@ -350,6 +353,7 @@ private fun Track.toJson() = JSONObject().apply {
     put("inputMode", inputMode)
     put("monitor", monitor)
     put("clips", JSONArray(clips.map { it.toJson() }))
+    if(followKey) put("followKey",true)
     put("effects", JSONArray(effects.map { it.toJson() }))
 }
 
@@ -369,6 +373,8 @@ fun Song.toJson(): JSONObject = JSONObject().apply {
     put("beatUnit", beatUnit)
     put("loopStart", loopStart)
     put("loopEnd", loopEnd)
+    put("projectKey",projectKey)
+    put("projectScale",projectScale)
     put("loopEnabled", loopEnabled)
     put("clickEnabled", clickEnabled)
     put("countInBars", countInBars)
@@ -455,6 +461,7 @@ private fun trackFromJson(o: JSONObject): Track {
         inputMode = o.getInt("inputMode"),
         monitor = o.optBoolean("monitor", false),  // may be absent
         clips = (0 until clips.length()).map { clipFromJson(clips.getJSONObject(it)) },
+        followKey = o.optBoolean("followKey",false),
         effects = (0 until effects.length()).map { effectFromJson(effects.getJSONObject(it)) },
     )
 }
@@ -499,6 +506,8 @@ fun songFromJson(o: JSONObject, legacy: Song = Song(name = "")): Song {
         beatUnit = o.optInt("beatUnit", 4).let { if (it == 8) 8 else 4 },
         loopStart = o.optLong("loopStart", 0),
         loopEnd = o.optLong("loopEnd", 0),
+        projectKey = o.optInt("projectKey",0).coerceIn(0,11),
+        projectScale = o.optInt("projectScale",0).coerceIn(0,2),
         loopEnabled = o.optBoolean("loopEnabled", false),
         clickEnabled = o.optBoolean("clickEnabled", legacy.clickEnabled),
         countInBars = o.optInt("countInBars", legacy.countInBars),

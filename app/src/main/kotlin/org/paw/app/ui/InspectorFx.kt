@@ -91,9 +91,7 @@ private fun EffectPicker(controller: SongController, track: org.paw.app.model.Tr
         Text("Add effect", style = NameStyle, modifier = Modifier.weight(1f))
         AppButton("Cancel", accent = Colors.dim, onClick = onCancel)
     }
-    val canTune = track.id != org.paw.app.model.MASTER_TRACK_ID &&
-        track.kind == org.paw.app.model.TRACK_AUDIO && track.effects.none { it.pluginId == TUNE }
-    val catalog = controller.catalog.filter { canTune || it.id != TUNE }
+    val catalog = controller.catalog.filter { it.id != TUNE }
     if (catalog.isEmpty()) {
         Text("Scanning effects…", style = DimStyle, modifier = Modifier.padding(vertical = 12.dp))
         return

@@ -1139,6 +1139,36 @@ class SongController(
         message = "FX copied"
     }
 
+    // Linked tracks carry concrete port values so old readers and copied
+    // presets still have an explicit scale. Only opt-in tracks follow changes.
+    internal fun setHarmony(id:Int, follow:Boolean, key:Int=song.projectKey, scale:Int=song.projectScale) {
+        require(key in 0..11 && scale in 0..2)
+        val before=song
+        val tracks=before.tracks.map { t ->
+            val fx=t.effects.firstOrNull()
+            if(fx?.pluginId!=TUNE || (t.id!=id && !t.followKey)) t else {
+                val linked=if(t.id==id) follow else t.followKey
+                val head=if(linked) fx.copy(values=listOf(key.toFloat(),scale.toFloat())+fx.values.drop(2)) else fx
+                t.copy(followKey=linked,effects=listOf(head)+t.effects.drop(1))
+            }
+        }
+        val next=before.copy(tracks=tracks,projectKey=key,projectScale=scale)
+        if(next==before) return
+        pushUndo()
+        commit(next)
+        tracks.filter { tuning.changed(it) }.forEach(::syncClips)
+    }
+
+    internal fun enableTune(id:Int) {
+        val t=song.track(id) ?: return
+        if(t.kind!=TRACK_AUDIO || id==MASTER_TRACK_ID || t.effects.any { it.pluginId==TUNE }) return
+        val ports=listOf(song.projectKey.toFloat(),song.projectScale.toFloat())+tuningPlugin.ports.drop(2).map { it.def }
+        val next=t.copy(effects=listOf(Effect(TUNE,ports))+t.effects,followKey=true)
+        pushUndo()
+        commit(song.withTrack(next))
+        syncChain(next)
+    }
+
     internal fun replaceChain(trackId: Int, chain: List<Effect>): Boolean {
         val track = song.track(trackId) ?: return false
         if (!org.paw.app.model.compatibleChain(chain, catalog)) {
@@ -1151,7 +1181,7 @@ class SongController(
             return false
         }
         if (chain == track.effects) return true
-        val updated = track.copy(effects = chain.map { it.copy(values = it.values.toList()) })
+        val updated = track.copy(followKey=false,effects = chain.map { it.copy(values = it.values.toList()) })
         pushUndo()
         commit(song.withTrack(updated))
         syncChain(updated)

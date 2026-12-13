@@ -104,4 +104,13 @@ class CeramicSnapshots : SnapshotBase() {
         ui.close()
         check(ui.panel==null)
     }
+    @Test @Config(qualifiers="w690dp-h810dp-240dpi")
+    fun focused() {
+        val c=controller()
+        c.selectedTrack=1
+        c.selectedClip=1 to 1
+        songWith(c)
+        snap("08-expanded")
+        c.stop()
+    }
 }

@@ -1,4 +1,8 @@
 package org.paw.app.ui
+import org.paw.app.TUNE
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.*
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -63,14 +67,12 @@ import org.paw.app.model.TRACK_BEAT
 import org.paw.app.model.Track
 import org.paw.app.model.barStartFrame
 
-internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 120.dp else 224.dp
+internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 112.dp else 204.dp
 
 private val OVERVIEW_ROW_H = 48.dp
 private val TRACKS_RULER_H = 28.dp
 private val WIDE_RULER_H = 48.dp
 private val ZOOM_W = 100.dp
-private val HEADER_PAD_TOP = 2.dp
-private val HEADER_PAD_BOTTOM = 3.dp
 
 /** Makes [trackId] the one the panels act on, and the one Beats opens on
  *  when it is a beat track. */
@@ -97,7 +99,7 @@ internal fun SongController.tapLane(ui: SongUi, id: Int, clipId: Int?) {
     if (clipId == null) {
         clearTimelineSelection()
     } else if (selectedClip == (id to clipId)) {
-        selectedClip = null
+        clearTimelineSelection()
     } else {
         selectTrack(this, ui, id)
         selectedClip = id to clipId
@@ -117,8 +119,18 @@ internal fun TracksView(
 ) {
     val song = controller.song
     val headerW = tracksHeaderWidth(compact)
-    val rows = if(compact) 4 else 2
-    val laneH = (48 * rows + 8 + listOf(0,16,72)[ui.laneSize]).dp
+    val focus = controller.selectedClip?.first ?: controller.selectedTrack
+    val resting = if(compact) listOf(100,112,160)[ui.laneSize] else listOf(58,72,112)[ui.laneSize]
+    val heights = song.tracks.map { track ->
+        key(track.id) {
+            val edit = if(compact) 252 else 164
+            animateDpAsState((if(track.id==focus) edit else resting).dp,
+                tween(165),label="Lane focus").value
+        }
+    }
+    // Prefix offsets keep viewport culling correct during the animation.
+    val density=LocalDensity.current
+    val offsets=heights.runningFold(0f) { y,h -> y+with(density){h.roundToPx()} }
 
     Column(Modifier.fillMaxSize()) {
         AddRow(controller,ui,Modifier.fillMaxWidth().height(48.dp))
@@ -126,7 +138,7 @@ internal fun TracksView(
 
         BoxWithConstraints(Modifier.weight(1f)) {
 
-            val laneHPx = with(LocalDensity.current) { laneH.toPx() }
+
             val laneScroll = rememberScrollState()
             var viewportPx by remember { mutableIntStateOf(0) }
 
@@ -150,7 +162,7 @@ internal fun TracksView(
             val headerPx = with(LocalDensity.current) { headerW.toPx() }
             // The gesture outlives this composition, so it reads where the
             // lanes end through state rather than from the first values.
-            val lanesBottom by rememberUpdatedState(song.tracks.size * laneHPx)
+            val lanesBottom by rememberUpdatedState(offsets.last())
             Column(
                 Modifier
                     .fillMaxSize()
@@ -161,16 +173,16 @@ internal fun TracksView(
             ) {
                 song.tracks.forEachIndexed { index, track ->
                     key(track.id) {
-                        val selected = controller.selectedTrack == track.id
-                        Row(Modifier.fillMaxWidth().height(laneH)) {
+                        val selected = focus == track.id
+                        Row(Modifier.fillMaxWidth().height(heights[index])) {
                             TrackHeader(
-                                track, controller, ui, selected, wide = !compact,
+                                track, controller, ui, selected, wide = !compact, expanded=heights[index] >= (if(compact) 246.dp else 152.dp),
                                 modifier = Modifier.width(headerW).fillMaxHeight(),
                             )
                             Box(Modifier.weight(1f).fillMaxHeight()) {
                                 ClipLane(
                                     track, controller, ui, tl, peaks,
-                                    laneScroll, index * laneHPx, viewportPx,
+                                    laneScroll, offsets[index], viewportPx,
                                     trackSelected = selected,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -325,6 +337,7 @@ private fun TrackHeader(
     controller: SongController,
     ui: SongUi,
     selected: Boolean,
+    expanded: Boolean,
     wide: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -333,104 +346,58 @@ private fun TrackHeader(
         ui.open(SongPanel.Inspector(track.id, focusInput = focusInput))
     }
     val beat = track.kind == TRACK_BEAT
-    Row(
-        modifier
-            .background(if (selected) Colors.raised else Colors.panel)
-            .border(1.dp, Colors.line)
-            .then(if (selected) Modifier.border(2.dp, Colors.accent) else Modifier)
-            .clickable { controller.tapTrack(ui, track.id) }
-            .padding(start = 2.dp, end = 2.dp, top = HEADER_PAD_TOP, bottom = HEADER_PAD_BOTTOM),
-    ) {
-        Box(Modifier.width(4.dp).fillMaxHeight().background(controller.colors.read(track.id))
-            .padding(end=2.dp))
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceEvenly) {
+    val tune=track.effects.firstOrNull { it.pluginId==TUNE }
+    val fx=track.effects.filterNot { it.pluginId==TUNE }
+    val links: @Composable () -> Unit = {
+        if(!beat) LaneLink("Tune",tune?.let { !it.bypass && it.mix>0 && it.values.getOrNull(2)!=0f }) {
+            selectTrack(controller,ui,track.id)
+            ui.open(SongPanel.Inspector(track.id,InspectorTab.Fx))
+            ui.plugin=OpenFx(track.id,0,TUNE)
+        }
+        LaneLink("FX",if(fx.isEmpty()) null else fx.any { !it.bypass && it.mix>0 }) {
+            selectTrack(controller,ui,track.id)
+            ui.open(SongPanel.Inspector(track.id,InspectorTab.Fx))
+        }
+    }
+    Row(modifier.background(if(selected) Colors.raised else Colors.panel)
+        .clickable { controller.tapTrack(ui,track.id) }.padding(vertical=2.dp)) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(controller.colors.read(track.id)))
+        Column(Modifier.weight(1f).padding(horizontal=2.dp).fillMaxHeight(),verticalArrangement=Arrangement.SpaceEvenly) {
             Row(Modifier.height(48.dp),verticalAlignment=Alignment.CenterVertically) {
-                TrackTitle(track,wide,Modifier.weight(1f)) { open(false) }
-                if(wide) {
-                    if(ui.laneSize==2 && !beat) InputBadge(track,48.dp) { open(true) }
-                    else GainSlider(controller,track.id,track.gain,Modifier.width(56.dp).height(48.dp))
-                    FxLink(controller,ui,track.id)
+                Column(Modifier.weight(1f).padding(start=4.dp)) {
+                    Text(track.name,style=NameStyle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    val state=listOfNotNull(if(track.armed) "REC" else null,if(track.monitor) "IN" else null,
+                        if(track.mute) "M" else null,if(track.solo) "S" else null).joinToString(" ")
+                    if(state.isNotEmpty()) Text(state,style=MonoDimStyle.copy(fontSize=10.sp,
+                        color=if(track.armed) Colors.red else Ceramic.ink),maxLines=1)
+                }
+                if(wide) links() else IconButton(ChevronRightGlyph,{open(false)},glyphSize=14.dp)
+            }
+            if(!wide) Row { links() }
+            if(expanded) {
+                Row(Modifier.height(48.dp),verticalAlignment=Alignment.CenterVertically) {
+                    GainSlider(controller,track.id,track.gain,Modifier.weight(1f))
+                    if(wide) IconButton(ChevronRightGlyph,{open(false)})
+                }
+                if(!wide && !beat) Row(Modifier.height(48.dp)) { InputToggles(track,controller) }
+                Row(Modifier.height(48.dp)) {
+                    if(wide && !beat) InputToggles(track,controller)
+                    MixToggles(track,controller)
                 }
             }
-            if(!wide) Row(Modifier.height(48.dp)) {
-                if(ui.laneSize==2 && !beat) InputBadge(track,48.dp) { open(true) }
-                else GainSlider(controller,track.id,track.gain,Modifier.weight(1f).height(48.dp))
-                FxLink(controller,ui,track.id)
-            }
-            if(ui.laneSize==2 && !beat) GainSlider(controller,track.id,track.gain,Modifier.fillMaxWidth().height(48.dp))
-            if(!wide && !beat) Row(Modifier.height(48.dp)) { InputToggles(track,controller) }
-            Row(Modifier.height(48.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
-                if(wide && !beat) InputToggles(track,controller)
-                MixToggles(track,controller)
-            }
         }
-        Spacer(Modifier.width(4.dp))
-        LiveMeter(controller, track.id, Modifier.fillMaxHeight().padding(vertical = 3.dp), vertical = true, thickness = 5.dp)
+        LiveMeter(controller,track.id,Modifier.fillMaxHeight(),vertical=true,thickness=4.dp)
     }
 }
 
-/**
- * The track's name, and for a beat track how many sounds its kit has. The
- * arrow opens the inspector. Tapping the name selects the track. Portrait gives two
- * lines; a wide header has the room for one.
- */
 @Composable
-private fun TrackTitle(track: Track, wide: Boolean, modifier: Modifier, onOpen: () -> Unit) {
-    val sounds = if (track.kind != TRACK_BEAT) null else when (val n = track.samples.size) {
-        0 -> "No sounds"
-        1 -> "1 sound"
-        else -> "$n sounds"
-    }
-    val nameStyle = NameStyle.copy(fontSize = 13.sp, lineHeight = 15.sp)
-    val soundsStyle = DimStyle.copy(fontSize = 11.sp)
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            if (wide) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(track.name, style = nameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (sounds != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(sounds, style = soundsStyle, maxLines = 1)
-                    }
-                }
-            } else {
-                Column {
-                    Text(track.name, style = nameStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (sounds != null) Text(sounds, style = soundsStyle, maxLines = 1)
-                }
-            }
+private fun LaneLink(name:String, active:Boolean?, action:()->Unit) {
+    Box(Modifier.size(48.dp).clickable(onClick=action),contentAlignment=Alignment.Center) {
+        Column(horizontalAlignment=Alignment.CenterHorizontally) {
+            Text(name,style=ButtonStyle.copy(color=if(active==true) Ceramic.ink else Colors.dim))
+            Box(Modifier.padding(top=4.dp).width(18.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
+                .background(when(active){true->Ceramic.cyan;false->Ceramic.amber;null->Ceramic.silver}))
         }
-        Box(Modifier.width(48.dp).fillMaxHeight().clickable(onClickLabel = "Open track controls", onClick = onOpen),
-            contentAlignment = Alignment.Center) {
-            Text("›", style = NameStyle.copy(fontSize = 22.sp))
-        }
-    }
-}
-
-/** What lands on the track when Rec goes: a full-height button for the
- *  input picker. Red while armed, yellow when nothing can. */
-@Composable
-private fun InputBadge(track: Track, width: Dp, onClick: () -> Unit) {
-    val color = when {
-        track.inputDevice == InputDevice.None || track.inputMode == INPUT_NONE -> Colors.warn
-        track.armed -> Colors.red
-        else -> Colors.dim
-    }
-    val shape = RoundedCornerShape(Dimens.corner)
-    Box(
-        Modifier
-            .size(width = width, height = Dimens.touch)
-            .clip(shape)
-            .border(1.dp, Colors.line, shape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            "${inputBadge(track)} ▾",
-            style = LabelStyle.copy(color = color, fontSize = 11.sp, letterSpacing = 0.sp),
-            maxLines = 1,
-            softWrap = false,
-        )
     }
 }
 
@@ -588,12 +555,4 @@ internal fun MessageBanner(controller: SongController, modifier: Modifier) {
         // text says which.
         Text(msg, style = BodyStyle.copy(color = Colors.text), maxLines = 2)
     }
-}
-
-@Composable
-private fun FxLink(controller: SongController,ui: SongUi,id:Int) {
-    AppButton("FX",{
-        selectTrack(controller,ui,id)
-        ui.open(SongPanel.Inspector(id,InspectorTab.Fx))
-    },modifier=Modifier.width(48.dp),padding=0.dp)
 }
