@@ -61,6 +61,7 @@ struct EffectInfo {
 class EffectUnit {
 public:
     ~EffectUnit();
+    size_t sourceIndex = 0;
 
     const EffectInfo* info = nullptr;
     // Mono plugins: two handles (L, R). Stereo: one handle, second null.

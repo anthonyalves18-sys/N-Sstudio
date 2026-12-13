@@ -31,6 +31,9 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.round
 import org.paw.app.SongController
+import org.paw.app.TUNE
+import org.paw.app.notes
+import org.paw.app.scales
 import org.paw.app.model.PluginInfo
 import org.paw.app.model.PluginPort
 
@@ -166,7 +169,24 @@ private fun EffectCard(controller: SongController, trackId: Int, index: Int) {
         if (plugin == null) {
             Text("Plugin file missing, kept but not running", style = DimStyle, modifier = Modifier.padding(vertical = 6.dp))
         } else {
+            if (plugin.id == TUNE) {
+                Text("Offline · first in chain · solo vocals", style = DimStyle)
+                Text(controller.tuneIndicator(track), style = MonoStyle)
+            }
             plugin.ports.forEachIndexed { portIndex, port ->
+                if (plugin.id == TUNE && portIndex in listOf(0, 1, 6)) {
+                    if (portIndex == 0 && effect.values[1] == 0f) return@forEachIndexed
+                    val choices = when (portIndex) {
+                        0 -> notes
+                        1 -> scales
+                        else -> listOf("Off", "Preserve")
+                    }
+                    Choice(port.name, choices, effect.values[portIndex].toInt()) {
+                        controller.beginGesture()
+                        controller.setEffectValue(trackId, index, portIndex, it.toFloat())
+                    }
+                    return@forEachIndexed
+                }
                 PortRow(controller, trackId, index, portIndex, port, effect.values.getOrNull(portIndex) ?: port.def)
             }
             MixRow(controller, trackId, index, bypassed, effect.mix)
@@ -176,9 +196,9 @@ private fun EffectCard(controller: SongController, trackId: Int, index: Int) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (many) {
+            if (many && effect.pluginId != TUNE) {
                 // Chain order: the slot moves, the chain rebuilds (brief state reset).
-                AppButton("▲", enabled = index > 0, accent = Colors.dim, fontSize = 11.sp,
+                AppButton("▲", enabled = index > 0 && track.effects[index-1].pluginId != TUNE, accent = Colors.dim, fontSize = 11.sp,
                     modifier = Modifier.width(44.dp), padding = 0.dp,
                     onClick = { controller.moveEffect(trackId, index, -1) })
                 AppButton("▼", enabled = index < track.effects.lastIndex, accent = Colors.dim, fontSize = 11.sp,
@@ -391,4 +411,23 @@ private fun FxDialog(
             }) { Text("Apply") }
         },
     )
+}
+
+@Composable
+internal fun Choice(label: String, choices: List<String>, current: Int, change: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = DimStyle, modifier = Modifier.weight(1f))
+        androidx.compose.foundation.layout.Box {
+            AppButton(choices.getOrNull(current).orEmpty() + " ▾", { open = true })
+            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                choices.forEachIndexed { i, name ->
+                    androidx.compose.material3.DropdownMenuItem(text = { Text(name) }, onClick = {
+                        open = false
+                        if (i != current) change(i)
+                    })
+                }
+            }
+        }
+    }
 }

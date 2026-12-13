@@ -9,6 +9,7 @@
 #include "EffectHost.h"
 #include "Mixdown.h"
 #include "Peaks.h"
+#include "Tune.h"
 
 namespace {
 
@@ -433,3 +434,16 @@ JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_mixdownRun(
 }
 
 }  // extern "C"
+
+extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_tuneTake(
+        JNIEnv* env, jobject, jstring input, jstring output, jfloatArray settings, jfloat mix) {
+    try {
+        auto p = toFloatVector(env, settings);
+        std::vector<float> data;
+        if (p.size()!=7 || !tune::render(toStdString(env,input), toStdString(env,output),
+                                        p.data(), mix, data)) return nullptr;
+        auto a = env->NewFloatArray(data.size());
+        if (a) env->SetFloatArrayRegion(a,0,data.size(),data.data());
+        return a;
+    } catch (...) { return nullptr; }
+}

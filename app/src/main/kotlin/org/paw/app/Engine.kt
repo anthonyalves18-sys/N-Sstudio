@@ -3,6 +3,7 @@ package org.paw.app
 import androidx.compose.runtime.Immutable
 
 object Engine {
+    external fun tuneTake(input: String, output: String, settings: FloatArray, mix: Float): FloatArray?
     init {
         System.loadLibrary("paw-engine")
     }

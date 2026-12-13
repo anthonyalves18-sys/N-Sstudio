@@ -425,6 +425,7 @@ class SongController(
         // can't take the poll down with it.
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         this.scope = scope
+        song.tracks.filter { it.effects.firstOrNull()?.pluginId == TUNE }.forEach(::syncClips)
         // openSong emptied the engine's sample bank, so whatever was pushed
         // before (by an earlier start of this same song) is gone. The sampler
         // loads on this scope, so it has to exist first.
@@ -471,7 +472,7 @@ class SongController(
                 // the next song's engine: this runs only while the scope is
                 // alive (stop() cancels it), and every setChain carries the
                 // generation.
-                catalog = parseEffectCatalog(json)
+                catalog = listOf(tuningPlugin) + parseEffectCatalog(json)
                 // Chains synced before the scan landed resolved against an
                 // empty catalog; rebuild them now that plugins exist.
                 for (t in song.tracks) syncChain(t)
@@ -531,6 +532,7 @@ class SongController(
         // effects scan) so none of them can touch the engine or this instance's
         // state after the next song opens.
         scope?.cancel()
+        tuning.clear()
         scope = null
         // The one place that waits: the poll is gone, so the take has to be on
         // the timeline before the final save below. Idempotent, and the engine
@@ -566,15 +568,21 @@ class SongController(
 
     // ---- engine sync ----
 
+    private val tuning = Tuning(context.cacheDir, projectDir)
+    internal fun tuneIndicator(track: Track) = tuning.indicator(track, playheadFrame)
+
     private fun absPath(rel: String) = File(projectDir, rel).absolutePath
 
     private fun syncClips(track: Track) {
+        tuning.update(track, scope) {
+            song.track(track.id)?.let { syncClips(it) }
+        }
         // Pattern clips play through the sampler, not the disk thread.
         val clips = track.clips.filterNot { it.isPattern }
         Engine.syncClips(
             gen,
             track.id,
-            clips.map { absPath(it.take) }.toTypedArray(),
+            clips.map { tuning.path(track, it.take) ?: absPath(it.take) }.toTypedArray(),
             clips.map { it.srcStart }.toLongArray(),
             clips.map { it.length }.toLongArray(),
             clips.map { it.start }.toLongArray(),
@@ -591,6 +599,7 @@ class SongController(
     }
 
     private fun syncChain(track: Track) {
+        if (track.id != MASTER_TRACK_ID && tuning.changed(track)) syncClips(track)
         Engine.setChain(
             gen,
             track.id,
@@ -1125,6 +1134,11 @@ class SongController(
             message = "Missing or incompatible effect. Track unchanged."
             return false
         }
+        if (chain.any { it.pluginId == TUNE } && (track.id == MASTER_TRACK_ID || track.kind != TRACK_AUDIO ||
+                chain.first().pluginId != TUNE || chain.count { it.pluginId == TUNE } != 1)) {
+            message = "Vocal Tune needs an audio track and must come first"
+            return false
+        }
         if (chain == track.effects) return true
         val updated = track.copy(effects = chain.map { it.copy(values = it.values.toList()) })
         pushUndo()
@@ -1136,10 +1150,13 @@ class SongController(
 
     fun addEffect(trackId: Int, plugin: PluginInfo) {
         val track = song.track(trackId) ?: return
+        val effect = Effect(plugin.id, plugin.ports.map { it.def })
+        if (plugin.id == TUNE) {
+            replaceChain(trackId, listOf(effect) + track.effects)
+            return
+        }
         pushUndo()
-        val updated = track.copy(
-            effects = track.effects + Effect(plugin.id, plugin.ports.map { it.def }),
-        )
+        val updated = track.copy(effects = track.effects + effect)
         commit(song.withTrack(updated))
         syncChain(updated)
     }
@@ -1157,6 +1174,7 @@ class SongController(
         val track = song.track(trackId) ?: return
         val to = index + delta
         if (index !in track.effects.indices || to !in track.effects.indices) return
+        if (track.effects[index].pluginId == TUNE || track.effects[to].pluginId == TUNE) return
         pushUndo()
         val effects = track.effects.toMutableList()
         effects[index] = effects[to].also { effects[to] = effects[index] }
@@ -1179,6 +1197,7 @@ class SongController(
         )
         song = song.withTrack(updated)
         saveFlow.value = song
+        if (track.effects[index].pluginId == TUNE) syncClips(updated)
         Engine.setEffectUnitState(gen, trackId, index, bypass, mix)
     }
 
@@ -1196,6 +1215,7 @@ class SongController(
         )
         song = song.withTrack(updated)
         saveFlow.value = song
+        if (effect.pluginId == TUNE) syncClips(updated)
         Engine.setEffectParam(gen, trackId, effectIndex, portIndex, value)
     }
 
@@ -1695,12 +1715,17 @@ class SongController(
         if (exporting || status.recording || status.recPending) return null
         val name = exportName(filename) ?: return null
         val snapshot = song
+        if (!snapshot.tracks.all(tuning::ready)) {
+            message = "Vocal Tune is not ready. Wait for rendering or bypass it."
+            return null
+        }
+        val paths = tuning.freeze()
         exporting = true
         try {
             val uri = withContext(Dispatchers.IO) {
                 val out = File.createTempFile("mix-", ".wav", context.cacheDir)
                 try {
-                    renderSong(snapshot, out)
+                    renderSong(snapshot, out, paths)
                     publishWav(context.contentResolver, out, name)
                 } finally {
                     out.delete()
@@ -1715,11 +1740,12 @@ class SongController(
             message = "Export failed. Check available space and try again."
             return null
         } finally {
+            tuning.unfreeze()
             exporting = false
         }
     }
 
-    private fun renderSong(song: Song, out: File) {
+    private fun renderSong(song: Song, out: File, paths: Map<Pair<Int, String>, String>) {
         Engine.mixdownBegin()
         val bank = bankOf(song)
         val hits = hitsOf(song, bank)
@@ -1730,19 +1756,19 @@ class SongController(
             LongArray(bank.size) { bank[it].second.length },
             hits.frames, hits.samples, hits.velocities,
         )
-        for (t in song.tracks) mixdownAdd(t, isMaster = false)
-        mixdownAdd(song.master, isMaster = true)
+        for (t in song.tracks) mixdownAdd(t, false, paths)
+        mixdownAdd(song.master, true, paths)
         val err = Engine.mixdownRun(song.sampleRate, out.absolutePath)
         if (err.isNotEmpty()) throw java.io.IOException(err)
     }
 
-    private fun mixdownAdd(track: Track, isMaster: Boolean) {
+    private fun mixdownAdd(track: Track, isMaster: Boolean, paths: Map<Pair<Int, String>, String>) {
         val clips = track.clips.filterNot { it.isPattern }
         Engine.mixdownAddTrack(
             track.id,
             isMaster,
             track.gain, track.pan, track.mute, track.solo,
-            clips.map { absPath(it.take) }.toTypedArray(),
+            clips.map { paths[track.id to it.take] ?: absPath(it.take) }.toTypedArray(),
             clips.map { it.srcStart }.toLongArray(),
             clips.map { it.length }.toLongArray(),
             clips.map { it.start }.toLongArray(),

@@ -207,6 +207,7 @@ EffectChain* EffectHost::buildChain(const std::vector<std::string>& ids,
         const LADSPA_Descriptor* d = info->descriptor;
 
         auto unit = std::make_unique<EffectUnit>();
+        unit->sourceIndex = i;
         unit->info = info;
         unit->controlValues.resize(info->controls.size());
         unit->controlTargets = std::vector<std::atomic<float>>(info->controls.size());
@@ -277,15 +278,19 @@ EffectChain* EffectHost::buildChain(const std::vector<std::string>& ids,
 // Control thread. Both setters only publish atomics: the callback owns every
 // write to controlValues (the storage the plugin reads) and to wet.
 void EffectChain::setControl(size_t unitIdx, size_t controlIdx, float value) {
-    if (unitIdx >= mUnits.size()) return;
-    EffectUnit& unit = *mUnits[unitIdx];
+    // Offline processors and unavailable plugins have no live instance.
+    auto slot = std::find_if(mUnits.begin(),mUnits.end(),[unitIdx](const auto& u){ return u->sourceIndex == unitIdx; });
+    if (slot == mUnits.end()) return;
+    EffectUnit& unit = **slot;
     if (controlIdx >= unit.controlTargets.size()) return;
     unit.controlTargets[controlIdx].store(value, std::memory_order_relaxed);
 }
 
 void EffectChain::setUnitState(size_t unitIdx, bool bypass, float mix) {
-    if (unitIdx >= mUnits.size()) return;
-    EffectUnit& unit = *mUnits[unitIdx];
+    // Offline processors and unavailable plugins have no live instance.
+    auto slot = std::find_if(mUnits.begin(),mUnits.end(),[unitIdx](const auto& u){ return u->sourceIndex == unitIdx; });
+    if (slot == mUnits.end()) return;
+    EffectUnit& unit = **slot;
     const float clamped = std::min(std::max(mix, 0.0f), 1.0f);
     unit.bypass.store(bypass, std::memory_order_relaxed);
     unit.mix.store(clamped, std::memory_order_relaxed);

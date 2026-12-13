@@ -1,0 +1,133 @@
+package org.paw.app
+
+import androidx.compose.runtime.mutableStateMapOf
+import java.io.File
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.paw.app.model.*
+
+internal const val TUNE = "builtin:nos_tune"
+internal val notes = listOf("C","C♯/D♭","D","D♯/E♭","E","F","F♯/G♭","G","G♯/A♭","A","A♯/B♭","B")
+internal val scales = listOf("Chromatic","Major","Natural minor")
+private fun option(name: String, def: Int, max: Int, discrete: Boolean = false) =
+    PluginPort(name, def.toFloat(), 0f, max.toFloat(), false, discrete, false)
+
+internal val tuningPlugin = PluginInfo(TUNE, "Vocal Tune · experimental", true, listOf(
+    option("Key", 0, 11, true), option("Scale", 0, 2, true), option("Strength (%)", 85, 100),
+    option("Retune (ms)", 45, 400), option("Humanize (%)", 40, 100),
+    option("Tolerance (ct)", 8, 50), option("Formants", 1, 1, true),
+))
+
+private data class Request(val takes: Set<String>, val fx: Effect)
+private data class Result(val file: File, val readings: FloatArray)
+private fun Track.request(): Request? {
+    val fx = effects.firstOrNull()?.takeIf { it.pluginId == TUNE && !it.bypass && it.mix > 0 && it.values.getOrNull(2) != 0f } ?: return null
+    return Request(clips.filterNot { it.isPattern }.map { it.take }.toSet(), fx)
+}
+
+// Session cache. Files are immutable and never referenced in project.json.
+internal class Tuning(private val dir: File, private val project: File) {
+    private val requests = mutableMapOf<Int, Request>()
+    private val rendered = mutableStateMapOf<Int, Map<String, Result>>()
+    private val jobs = mutableMapOf<Int, Job>()
+    private val failed = mutableStateMapOf<Int, Boolean>()
+    private val worker = Mutex()
+
+    private var frozen = false
+    private val retired = mutableListOf<File>()
+    private fun retire(file: File) {
+        if (frozen) retired.add(file) else file.delete()
+    }
+    fun freeze(): Map<Pair<Int,String>,String> {
+        frozen = true
+        return buildMap {
+            for ((id,map) in rendered) for ((take, result) in map) put(id to take, result.file.absolutePath)
+        }
+    }
+    fun unfreeze() {
+        frozen = false
+        retired.forEach { it.delete() }
+        retired.clear()
+    }
+    fun changed(track: Track) = requests[track.id] != track.request()
+
+    fun update(track: Track, scope: CoroutineScope?, refresh: () -> Unit) {
+        if (scope == null) return
+        val id = track.id
+        val request = track.request()
+        if (requests[id] == request) return
+        jobs.remove(id)?.cancel()
+        requests.remove(id)
+        rendered.remove(id)?.values?.forEach { retire(it.file) }
+        failed.remove(id)
+        if (request == null) return
+        requests[id] = request
+        jobs[id] = scope.launch {
+            delay(180)
+            val results = mutableMapOf<String, Result>()
+            var used = false
+            try {
+                withContext(Dispatchers.IO) {
+                    worker.withLock {
+                        require(compatibleChain(listOf(request.fx), listOf(tuningPlugin)))
+                        for (take in request.takes) {
+                            ensureActive()
+                            val file = File.createTempFile("tune-", ".wav", dir)
+                            try {
+                                val readings = Engine.tuneTake(File(project, take).absolutePath,
+                                    file.absolutePath, request.fx.values.toFloatArray(), request.fx.mix)
+                                    ?: error("Render failed")
+                                results[take] = Result(file, readings)
+                            } finally {
+                                if (take !in results) file.delete()
+                            }
+                        }
+                    }
+                }
+                if (requests[id] === request) {
+                    rendered[id] = results.toMap()
+                    used = true
+                    refresh()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed[id] = true
+            } finally {
+                if (!used) results.values.forEach { retire(it.file) }
+            }
+        }
+    }
+
+    fun clear() {
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        requests.clear()
+        rendered.values.forEach { map -> map.values.forEach { retire(it.file) } }
+        rendered.clear()
+        failed.clear()
+    }
+
+    fun path(track: Track, take: String): String? = rendered[track.id]?.get(take)?.file?.absolutePath
+
+    fun ready(track: Track): Boolean {
+        val r = track.request() ?: return true
+        return requests[track.id] == r && rendered[track.id]?.values?.all { it.file.exists() } == true
+    }
+
+    fun indicator(track: Track, frame: Long): String {
+        val id = track.id
+        if (track.request() == null) return "Dry"
+        if (failed[id] == true) return "Render failed · bypass or change settings to retry"
+        val map = rendered[id] ?: return "Rendering · dry playback until ready"
+        val clip = track.clips.lastOrNull { frame >= it.start && frame < it.end }
+        val data = clip?.let { map[it.take]?.readings }
+        if (clip == null || data == null) return "Ready · move playhead over a vocal"
+        val i = 1 + 2 * ((frame - clip.start + clip.srcStart) / data[0].toLong()).toInt()
+        val hz = data.getOrNull(i) ?: 0f
+        if (hz == 0f) return "Unvoiced · dry"
+        val note = data[i+1].toInt()
+        return "%.1f Hz → %s%d".format(hz, notes[note % 12], note/12 - 1)
+    }
+}
