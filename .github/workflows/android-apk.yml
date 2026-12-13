@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref != 'refs/heads/studio-signing'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -36,3 +37,9 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+  studio:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/studio-signing'
+    uses: ./.github/workflows/studio.yml
+    secrets:
+      STUDIO_KEY: ${{ secrets.STUDIO_KEY }}
