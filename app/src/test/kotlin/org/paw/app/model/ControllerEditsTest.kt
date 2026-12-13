@@ -68,6 +68,36 @@ class ControllerEditsTest {
     private fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
 
     @Test
+    fun pasteIsOneUndoStepAndDoesNotFollowSourceChanges() {
+        val until = System.currentTimeMillis() + 5000
+        while (c.catalog.isEmpty() && System.currentTimeMillis() < until) {
+            idle()
+            Thread.sleep(10)
+        }
+        val eq = c.catalog.first { it.id == "builtin:paw_eq3" }
+        c.addEffect(1, eq)
+        c.beginGesture()
+        c.setEffectValue(1, 0, 0, -2.75f)
+        c.undo()
+        assertEquals(0f, c.song.track(1)!!.effects.single().values.first())
+        c.redo()
+        c.setEffectState(1, 0, true, 0.3725f)
+        c.copyChain(1)
+        c.removeEffect(1, 0)
+        assertTrue(c.replaceChain(2, c.copiedChain))
+        val pasted = c.song.track(2)!!.effects.single()
+        assertEquals(-2.75f, pasted.values.first())
+        assertEquals(0.3725f, pasted.mix)
+        assertTrue(pasted.bypass)
+        assertFalse(c.replaceChain(2, listOf(pasted.copy(pluginId = "absent"))))
+        assertEquals(pasted, c.song.track(2)!!.effects.single())
+        c.undo()
+        assertTrue(c.song.track(2)!!.effects.isEmpty())
+        c.redo()
+        assertEquals(pasted, c.song.track(2)!!.effects.single())
+    }
+
+    @Test
     fun undoLeavesArmMonitorAndLoopSwitchAlone() {
         c.setLoopRegion(0, 96000)
         c.renameTrack(1, "Lead")
