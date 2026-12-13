@@ -42,3 +42,18 @@ Preserve com.anthonyalves.nosstudio, the trusted signing certificate, offline op
 - [Compose Audio Controls](https://github.com/atsushieno/compose-audio-controls/tree/a7c4d47eba7533da44455c052ed544fa0405dc75), MIT, supports Android Compose. Adapt ImageStripKnob's vertical density-independent drag using Foundation draggable and a vector face. Omit image strips and MIDI modules. Include MIT notice.
 - [ComposeRetroUiKit](https://github.com/JumpingKeyCaps/ComposeRetroUiKit/tree/0d7116932ee48134c16206b8729f6cd6d1d8de5d) is an Android Compose demonstration. No explicit reuse license found in the checkout. Exclude code and artwork.
 - Google Fonts Manrope and IBM Plex Mono use SIL OFL. Include both notices in assets. Reuse Jetpack Compose Foundation, Material 3 and PAW controls under the existing licensing terms.
+
+## 0.9.1 refinement
+
+Use one consistent light source above the controls. A vertical highlight, shadow and small press animation distinguish a movable key from a recessed toggle. Keep the graphite rail dark, including transport switches. Draw return, settings and search as scalable paths. Manrope uses 500 and 750 weight axes. Set changing measurements in Plex Mono. Cyan means active, amber means bypassed and silver means absent on lane links. Keep REC, IN, M and S legible without relying on color alone.
+
+The library shows actual timeline occupancy derived from the manifest including clip starts, gaps and ends. These are clip maps. We avoid decoding recordings at launch or drawing fictitious amplitude envelopes. Use one primary creation action and keep management behind the project menu.
+
+At medium height the resting lane is 72 dp on the inner display and 112 dp on the cover. A focused lane grows to 164 or 252 dp in 165 ms. Each lane keeps a stable track key. Prefix sums drive visibility and hit areas while zoom and the playhead remain independent. The narrow header stacks Tune and FX under the title. Large editing controls appear on focus. Beat clips retain their track selection on the second tap.
+
+The pitch surface uses graphite to separate note analysis from the arrangement. Slate represents detected source pitch, cyan represents a fresh measurement of the rendered file, dashed guides represent intended notes and handles mark the selection. Gaps indicate no reliable pitch. Amber highlights sustained displacement as a listening cue only. A separate playhead layer updates without recalculating the contour. Dragging is relative within explicit navigation, start, end or pitch modes. Group precision nudges with the selected edge.
+
+### Engineering references
+
+- Reviewed [Praat ManipulationEditor](https://github.com/praat/praat/blob/941d52735a3954392b4cc6414bba7d2c0c178eb8/foned/ManipulationEditor.cpp), GPL-3.0-or-later. Its desktop editor and pitch-tier dependency tree would duplicate our renderer. No Praat source or assets imported.
+- Reuse Compose Foundation transform and drag gestures, Canvas and animation APIs from the existing Compose BOM 2026.06.01. Retain the existing MIT Signalsmith Stretch and Linear revisions and aubio-derived GPL detector documented in the bundled notices. No additional audio dependency or background service.

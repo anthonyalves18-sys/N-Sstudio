@@ -78,7 +78,7 @@ internal fun VocalEditor(c:SongController,t:Track,fx:Effect) {
             val i=(frame/hop).toInt()
             val n=(trace.size-1)/3
             val voiced=(maxOf(0,i-15)..minOf(i+15,n-1)).map { trace[1+2*it] }.filter { it>0 }.sorted()
-            if(voiced.isEmpty()) { select(null);return }
+            if(voiced.isEmpty()) { select(null);mode=0;return }
             val half=sr*15L/100
             val a=maxOf(start,frame-half,regions.filter { it.end<=frame }.maxOfOrNull { it.end } ?: start)
             val b=minOf(end,frame+half,regions.filter { it.start>frame }.minOfOrNull { it.start } ?: end)
@@ -111,6 +111,13 @@ internal fun VocalEditor(c:SongController,t:Track,fx:Effect) {
         Text((if(r==saved) "Locked   " else "Draft   ")+noteLabel(r.midi)+
             "   %.2f – %.2f s".format((r.start-start).toFloat()/sr,(r.end-start).toFloat()/sr),style=MonoStyle)
         Choice("Gesture",listOf("Pan / zoom","Start","End","Pitch"),mode) { mode=it }
+        if(mode==1 || mode==2) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            for(d in listOf(-1,1)) AppButton(if(d<0) "−10 ms" else "+10 ms",{
+                val diff=d*sr/100L
+                if(mode==1 && r.end>start) selection=r.copy(start=(r.start+diff).coerceIn(start,r.end-1))
+                if(mode==2 && r.start<end) selection=r.copy(end=(r.end+diff).coerceIn(r.start+1,end))
+            })
+        }
         Choice("Snap",listOf("Scale","Chromatic","Free"),snap) { snap=it }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             for(d in listOf(-1,1)) AppButton(if(d<0) "↓" else "↑",{
@@ -124,7 +131,7 @@ internal fun VocalEditor(c:SongController,t:Track,fx:Effect) {
                 select(null)
             },padding=8.dp)
         }
-        Text("Arrows lock a new note. Drag in Start, End or Pitch mode, then tap Lock. Edits affect all uses of this take on this track.",style=DimStyle)
+        Text("Shifts are limited to one octave. Arrows lock a new note. Drag in Start, End or Pitch mode, then tap Lock. Edits affect all uses of this take on this track.",style=DimStyle)
         Choice("Strength",listOf("0%","25%","50%","75%","100%"),r.strength/25) { lock(r.copy(strength=it*25)) }
         val timings=listOf(10,30,70,120,200,350)
         Choice("Smooth transition",timings.map { "$it ms" },timings.indexOf(r.smoothMs)) { lock(r.copy(smoothMs=timings[it])) }

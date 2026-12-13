@@ -49,7 +49,7 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
         val tiny = maxHeight<292.dp
         val shallow = maxHeight<410.dp
         Surface(modifier=Modifier.fillMaxWidth(if(slim) .97f else .85f)
-            .fillMaxHeight(if(shallow || slim) .98f else .85f),
+            .fillMaxHeight(if(shallow || slim) .98f else if(pid==TUNE) .93f else .85f),
             shape=RoundedCornerShape(24.dp),color=Ceramic.porcelain,shadowElevation=12.dp) {
             Column(Modifier.padding(horizontal=if(slim) 8.dp else 16.dp)) {
                 Row(Modifier.height(56.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -101,13 +101,13 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
                 VocalEditor(c,track,fx)
                 return
             }
-            Choice("Key source",listOf("This track","Project"),if(track.followKey) 1 else 0) {
-                c.setHarmony(id,it==1)
-            }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val wide=maxWidth>=492.dp
                 val choices: @Composable () -> Unit = {
                     Column(Modifier.widthIn(max=300.dp)) {
+                        Choice("Key source",listOf("This track","Project"),if(track.followKey) 1 else 0) {
+                            c.setHarmony(id,it==1)
+                        }
                         for(i in listOf(1,0,6)) {
                             if(i==0 && fx.values[1]==0f) continue
                             val options=when(i) {
@@ -127,7 +127,7 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
                     }
                 }
                 val strength: @Composable () -> Unit = {
-                    PortRow(c,id,index,2,plugin.ports[2],fx.values[2],if(wide) 144.dp else 124.dp)
+                    PortRow(c,id,index,2,plugin.ports[2],fx.values[2],if(wide) 118.dp else 108.dp)
                 }
                 if(wide) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.SpaceEvenly) { strength(); choices() }
@@ -142,7 +142,7 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available=maxWidth
         val cols=(maxWidth/124.dp).toInt().coerceIn(1,6)
-        val diameter=if(shallow) 68.dp else if(maxWidth>=480.dp) 96.dp else 84.dp
+        val diameter=if(shallow) 68.dp else if(plugin.id==TUNE) 78.dp else if(maxWidth>=480.dp) 96.dp else 84.dp
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             ports.chunked(cols).forEach { group ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {

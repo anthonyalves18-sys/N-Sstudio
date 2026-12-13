@@ -1,4 +1,9 @@
 package org.paw.app.snap
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -130,5 +135,29 @@ class CeramicSnapshots : SnapshotBase() {
             }
         }
         snap("09-pitch")
+    }
+    @Test @Config(qualifiers="w740dp-h920dp-240dpi")
+    fun integratedEditor() {
+        org.junit.Assume.assumeTrue(java.io.File("/tmp/nos-curve.txt").exists())
+        val c=controller()
+        val ui=SongUi()
+        ui.open(SongPanel.Inspector(2,InspectorTab.Fx))
+        songWith(c,ui)
+        settle()
+        compose.runOnIdle {
+            val clip=org.paw.app.model.Clip(3,"demo.wav",0,96000,96000)
+            c.updateTrack(2) { it.copy(clips=listOf(clip)) }
+            c.enableTune(2)
+            c.editPitch(2,listOf(org.paw.app.model.PitchRegion("demo.wav",16800,48000,59f),
+                org.paw.app.model.PitchRegion("demo.wav",48000,76800,57f)))
+            ui.plugin=OpenFx(2,0,org.paw.app.TUNE)
+        }
+        compose.mainClock.advanceTimeBy(500)
+        settle()
+        compose.onNodeWithText("Vocal editor").performClick()
+        settle()
+        compose.onNodeWithTag("pitch-plot").performTouchInput { click(androidx.compose.ui.geometry.Offset(center.x*.8f,center.y)) }
+        snap("10-editor")
+        c.stop()
     }
 }

@@ -1,4 +1,5 @@
 package org.paw.app.ui
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.drawscope.clipRect
 
 import androidx.compose.foundation.*
@@ -39,14 +40,17 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
         typeface=android.graphics.Typeface.MONOSPACE
     } }
     val mid=remember(trace,start,end) {
-        val voiced=(maxOf(0,(start/hop).toInt()) until minOf(n,(end/hop).toInt())).map {trace[2*it+1]}
-            .filter { it>0 }.sorted()
+        // A bounded sample of the original contour keeps long takes cheap.
+        val a=maxOf(0,(start/hop).toInt())
+        val b=minOf(n,(end/hop).toInt())
+        val voiced=(a until b step maxOf(1,(b-a)/512)).map {trace[2*it+1]}.filter { it>0 }.sorted()
         if(voiced.isEmpty()) 60 else pitch(voiced[voiced.size/2]).roundToInt()
     }
     var centerNote by remember(mid) { mutableIntStateOf(mid) }
     val rows=16
     val low=centerNote-rows/2
-    Canvas(Modifier.fillMaxWidth().height(248.dp).clip(RoundedCornerShape(14.dp))
+    Box {
+    Canvas(Modifier.testTag("pitch-plot").fillMaxWidth().height(248.dp).clip(RoundedCornerShape(14.dp))
         .background(Ceramic.graphite)
         .pointerInput(mode,start,end) {
             detectTapGestures { pos ->
@@ -116,10 +120,10 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
             var run=0
             var previous=0f
             for(i in first..last step stride) {
-                val a=x((i-1L)*hop)
+                val a=x((i-stride).coerceAtLeast(0).toLong()*hop)
                 val b=x(i.toLong()*hop)
                 val hz=trace[1+i*2]
-                val prev=trace[1+(i-1)*2]
+                val prev=trace[1+(i-stride).coerceAtLeast(0)*2]
                 val goal=trace[2+i*2]
                 if(hz>0 && prev>0) {
                     val deviation=pitch(hz)-goal
@@ -130,13 +134,20 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
                         Offset(a,y(pitch(prev))),Offset(b,y(pitch(hz))),2.dp.toPx(),StrokeCap.Round)
                 } else run=0
                 val out=trace[1+n*2+i]
-                val prior=trace[n*2+i]
+                val prior=trace[1+n*2+(i-stride).coerceAtLeast(0)]
                 if(output && prior>0 && out>0) drawLine(Ceramic.cyan,Offset(a,y(pitch(prior))),
                     Offset(b,y(pitch(out))),1.6.dp.toPx(),StrokeCap.Round)
             }
-            val cursor=x(playhead()-clip.start+start)
-            drawLine(Color.White,Offset(cursor,0f),Offset(cursor,h),1.dp.toPx())
+
         }
+    }
+    // Keep the moving playhead independent of the static curve drawing.
+    Canvas(Modifier.matchParentSize()) {
+        val left=40.dp.toPx()
+        val cursor=left+(playhead()-clip.start+start-origin)/span*(size.width-left)
+        if(cursor in left..size.width) drawLine(Color.White,Offset(cursor,0f),
+            Offset(cursor,size.height-18.dp.toPx()),1.dp.toPx())
+    }
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
         AppButton("− 8",{centerNote=(centerNote-8).coerceAtLeast(24)})

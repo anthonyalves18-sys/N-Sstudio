@@ -29,6 +29,12 @@ import org.robolectric.annotation.Implements
 // controller; reset() between tests.
 @Implements(Engine::class)
 class ShadowEngine {
+    @Implementation
+    fun tuneTake(input:String, output:String, settings:FloatArray, mix:Float, stop:java.util.function.BooleanSupplier):FloatArray? {
+        val trace=java.io.File("/tmp/nos-curve.txt")
+        if(!trace.exists() || stop.getAsBoolean()) return null
+        return trace.readLines().map { it.toFloat() }.toFloatArray()
+    }
 
     companion object {
         var transport: Int = 0
