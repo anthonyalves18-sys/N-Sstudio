@@ -1,5 +1,13 @@
 # NôS Studio development roadmap
 
+## 0.9.2 · Desktop Studio Edition (11)
+
+[Release report, screenshots, test results and Fold6 checklist](docs/v092/README.md) · [Technical decisions and source revisions](docs/v092/research.md)
+
+Development branch `desktop-0.9.2`. The last confirmed stable release is [0.9.0](https://github.com/anthonyalves18-sys/N-Sstudio/tree/v0.9.0) at 7e66064. [0.9.1](https://github.com/anthonyalves18-sys/N-Sstudio/tree/v0.9.1) at 01e402b is a separate source checkpoint without full device validation. 0.9.2 also awaits device acceptance. Roll back by rebuilding with the persistent key and an increased version code. Keep the installed app and back up projects first.
+
+Direct launch, project switching, scale preferences and desktop menus take precedence over earlier launch-screen plans. The native engine remains unchanged. Future work includes independent pitch lock identities for copied clips, natural-vocal evaluations, compact-layout accessibility and an isolated AAP host feasibility test.
+
 Reviewed 2026-12-13 against [main at cc210ed](https://github.com/anthonyalves18-sys/N-Sstudio/tree/cc210ed0f3d6bb036838755f8ce78af8b9573a25). This is a planning baseline. Release boundaries below are recommendations.
 
 ## 0.9.1 · UI refinement and experimental vocal editor (10)

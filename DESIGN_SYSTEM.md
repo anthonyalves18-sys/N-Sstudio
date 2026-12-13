@@ -1,3 +1,18 @@
+# Desktop Studio · 0.9.2
+
+This section supersedes earlier mobile proportions for the production workspace. Keep the Ceramic palette, Manrope, IBM Plex Mono, physical dials and high-contrast numeric entry. The arrangement is the starting screen. Keep the library behind File, and leave unrelated instruments out of the main layout.
+
+| Element | Treatment |
+| --- | --- |
+| Structure | A 34 dp graphite menu rail carries the song, save state when space permits, and mode icons. A 42 dp transport and 3 dp output meter remain above the plugin plane. Extra tools scroll horizontally. |
+| Density | Scale the workspace using local Compose density from 75% to 150%. Standard 34 dp controls, smaller dedicated vector buttons, distinct hit areas, hover labels and visible pressed or active states. Users needing larger targets can raise scale. |
+| Arrangement | Headers use 132 dp wide or 108 dp narrow. A 690 dp layout uses about 19% for headers, down from 30%. Normal height is 58 dp, selected height 116 dp. Fit and add live beside snap. The overview aligns with the ruler. Use real cached waveform peaks and preserve color overrides. |
+| Rack | A 36 dp row carries power, plugin name, order arrows and an overflow menu. Keep the name as the editor entry point. Hide Tune in the conventional list and keep its original processing slot. |
+| Plugins | Size the shell for its contents, scroll overflow and keep mix visible when space permits. Use compact selectors and rounded display text. Exact entry retains the original value. The response chart is a transfer function, never a fake spectrum. |
+| Pitch | Maximize inside the workspace, fit to voiced bounds and keep playback outside the overlay. Draw a separate moving playhead. Distinguish rendered output, source, automatic target and manual lock. Use pointer-friendly independent time and pitch controls. |
+
+[Rendered comparison and known limits](docs/v092/README.md) · [Component and license review](docs/v092/research.md)
+
 # Ceramic Studio · 0.9.0
 
 ## Visual contract
