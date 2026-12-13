@@ -280,8 +280,8 @@ internal fun PortRow(
                 live=null
             }, { live=null;applyNumber(port.def) })
             Text(formatPortValue(port,live?.let { posToPort(port,it) } ?: value,unit),
-                modifier=Modifier.heightIn(min=48.dp).clickable(onClickLabel="Edit $label"){edit=true}
-                    .padding(vertical=10.dp,horizontal=4.dp),
+                modifier=Modifier.heightIn(min=32.dp).clickable(onClickLabel="Edit $label"){edit=true}
+                    .padding(vertical=6.dp,horizontal=4.dp),
                 style=MonoStyle.copy(color=Ceramic.ink),textAlign=TextAlign.Center)
         }
         return
@@ -345,6 +345,7 @@ private fun formatPortValue(port: PluginPort, value: Float, unit: String): Strin
     val number = when {
         port.toggled -> return if (value > 0.5f) "On" else "Off"
         port.integer -> "%.0f".format(value)
+        unit.contains("cent",ignoreCase=true) -> "%.1f".format(value)
         else -> "%.2f".format(java.util.Locale.ROOT,value).trimEnd('0').trimEnd('.')
     }
     return when {

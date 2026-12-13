@@ -44,7 +44,7 @@ import org.paw.app.TRANSPORT_STOPPED
 import org.paw.app.model.MASTER_TRACK_ID
 import org.paw.app.model.barBeatAt
 
-// The transport under the thumb: clock, tempo, click, loop, and the three big buttons.
+// One scrollable transport rail across every workspace.
 
 // ---------------------------------------------------------------- transport --
 
@@ -53,8 +53,6 @@ internal fun TransportBar(
     controller: SongController,
     ui: SongUi,
     tl: TimelineState,
-    compact: Boolean,
-    short: Boolean,
 ) {
     val status = controller.status
     val song = controller.song

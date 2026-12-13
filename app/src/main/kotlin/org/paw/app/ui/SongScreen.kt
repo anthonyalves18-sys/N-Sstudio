@@ -81,7 +81,7 @@ import org.paw.app.model.Track
 // most one panel opens over it: over the whole workspace in portrait, as a
 // column on the right when the window is wide. The transport stays at the
 // top through all of it, so nothing a musician opens stops the song or
-// hides the playhead. The mode tabs sit under the top bar; while a clip is
+// hides the playhead. Mode switches share the menu rail. While a clip is
 // selected its actions sit at the bottom.
 
 
@@ -179,13 +179,11 @@ fun SongScreen(
     BoxWithConstraints(Modifier.fillMaxSize().background(Colors.bg)) {
         val compact = maxWidth < COMPACT_WIDTH
         val short = maxHeight < SHORT_HEIGHT && maxWidth >= 640.dp
-        val dense = maxWidth < 480.dp
-        val singleRow = maxWidth >= 650.dp
         val panel = ui.panel
 
         Column(Modifier.fillMaxSize().then(desktopKeys(controller,onBack)).background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
             SongTopBar(controller,ui,onBack,onOpenSettings,onRename,files)
-            TransportBar(controller,ui,tl,compact,singleRow)
+            TransportBar(controller,ui,tl)
             Box(Modifier.weight(1f).fillMaxWidth()) {
             Row(Modifier.fillMaxSize().background(Colors.bg)) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {

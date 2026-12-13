@@ -50,7 +50,7 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
     fun x(hz: Float) = log10(hz/20f)/3f
     fun y(db: Float) = (.5f-db/36f).coerceIn(0f,1f)
     Text("Filter response  ±18 dB · drag selected band", style = DimStyle)
-    Canvas(Modifier.fillMaxWidth().height(204.dp).background(Colors.panel)
+    Canvas(Modifier.fillMaxWidth().height(192.dp).background(Ceramic.graphite)
         .pointerInput(id, index, band, type, v[base]) {
             var started = false
             detectDragGestures(onDragStart = { started = false }) { change, _ ->
@@ -70,16 +70,16 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
         }) {
         val w = size.width
         val h = size.height
-        for (db in -18..18 step 6) drawLine(if (db==0) Colors.dim else Colors.line,
+        for (db in -18..18 step 6) drawLine(if (db==0) Ceramic.slate else Ceramic.midnight,
             Offset(0f,y(db.toFloat())*h), Offset(w,y(db.toFloat())*h))
-        for (hz in listOf(100f,1000f,10000f)) drawLine(Colors.line,Offset(x(hz)*w,0f),Offset(x(hz)*w,h))
+        for (hz in listOf(100f,1000f,10000f)) drawLine(Ceramic.midnight,Offset(x(hz)*w,0f),Offset(x(hz)*w,h))
         for (i in 1..curve.lastIndex) {
-            drawLine(Ceramic.ink, Offset((i-1)*w/curve.lastIndex, y(curve[i-1])*h),
+            drawLine(Ceramic.cyan, Offset((i-1)*w/curve.lastIndex, y(curve[i-1])*h),
                 Offset(i*w/curve.lastIndex, y(curve[i])*h), 2.dp.toPx())
         }
         for (i in 0..6) {
             val b=i*5
-            val color=if (i==band) Colors.accent else if (v[b]==0f) Colors.dim else Colors.text
+            val color=if (i==band) Ceramic.cyan else if (v[b]==0f) Ceramic.slate else Ceramic.porcelain
             drawCircle(color, (if (i==band) 6 else 3).dp.toPx(),
                 Offset(x(v[b+2])*w, y(if (v[b+1]<3f) v[b+3] else 0f)*h))
         }
@@ -89,7 +89,7 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         repeat(7) { i ->
-            AppButton("${i+1}", { band=i }, Modifier.width(48.dp), filled = i==band,
+            AppButton("${i+1}", { band=i }, Modifier.width(36.dp), filled = i==band,
                 accent = if (v[i*5]>0f) Colors.accent else Colors.dim, padding = 0.dp)
         }
     }
@@ -97,8 +97,10 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
         c.beginGesture()
         c.setEffectValue(id,index,port,value.toFloat())
     }
-    Choice("Band ${band+1}", listOf("Bypassed","Enabled"), v[base].toInt()) { set(base,it) }
-    Choice("Filter", types, type) { set(base+1,it) }
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(20.dp)) {
+        Box(Modifier.width(142.dp)) { Choice("Band ${band+1}",listOf("Bypassed","Enabled"),v[base].toInt()) { set(base,it) } }
+        Box(Modifier.width(158.dp)) { Choice("Filter",types,type) { set(base+1,it) } }
+    }
     key(band) {
         for (port in base+2..base+4) {
             if (port==base+3 && type>=3) continue

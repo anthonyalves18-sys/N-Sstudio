@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
 
                 fun openSong(dir: File) {
                     if(copying) return
+                    if(controller?.projectDir==dir) return
                     val song = runCatching { store.load(dir) }.getOrNull()
                     if (song == null) {
                         // Both the manifest and its backup failed to parse.
@@ -318,6 +319,7 @@ class MainActivity : ComponentActivity() {
                             androidx.compose.runtime.CompositionLocalProvider(
                                 androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
                                     density.density*scale/100f,density.fontScale)) {
+                            androidx.compose.runtime.key(c) {
                             SongScreen(
                                 controller=c,ui=songUi,tl=songTimeline,onBack={library()},
                                 files=org.paw.app.ui.StudioFiles(
@@ -359,6 +361,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
+                            }
                             if(copying) androidx.compose.material3.AlertDialog(onDismissRequest={},title={androidx.compose.material3.Text("Copying project…")},confirmButton={})
                             }
                         }

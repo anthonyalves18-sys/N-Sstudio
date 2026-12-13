@@ -50,7 +50,7 @@ class ProjectStore(
         // A song whose main manifest is mid-rotation (or torn) still lists via
         // its .bak; load() recovers from the same file.
         parent.listFiles { f ->
-            f.isDirectory &&
+            !f.name.startsWith(".copy-") && f.isDirectory &&
                 (File(f, "project.json").exists() || File(f, "project.json.bak").exists())
         } ?: emptyArray()
 

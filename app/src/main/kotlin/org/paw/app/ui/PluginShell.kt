@@ -51,9 +51,9 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
         val shallow = maxHeight<410.dp
         val desired=when(pid) {
             "builtin:nos_eq7" -> 550.dp
-            TUNE -> if(slim) 754.dp else 584.dp
-            "builtin:paw_comp" -> if(slim) 562.dp else 438.dp
-            else -> if(slim) 498.dp else 384.dp
+            TUNE -> if(slim) 676.dp else 472.dp
+            "builtin:paw_comp" -> if(slim) 584.dp else if(maxWidth>=752.dp) 298.dp else 458.dp
+            else -> if(slim) 460.dp else if(plugin.ports.size<=4) 274.dp else 420.dp
         }
         Surface(modifier=Modifier.widthIn(max=if(graph) maxWidth else 980.dp)
             .fillMaxWidth(if(slim || graph) .99f else .9f)
