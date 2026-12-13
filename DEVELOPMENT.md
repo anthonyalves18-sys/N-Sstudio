@@ -2,7 +2,9 @@
 
 Reviewed 2026-12-13 against [main at cc210ed](https://github.com/anthonyalves18-sys/N-Sstudio/tree/cc210ed0f3d6bb036838755f8ce78af8b9573a25). This is a planning baseline. Release boundaries below are recommendations.
 
-## 0.7.0 candidate (7)
+## 0.7.0 stable (7)
+
+The owner confirmed 14 of 14 physical acceptance tests passed on Samsung Galaxy Z Fold6 with zero failures, including the final two outstanding checks. [Stable source tag](https://github.com/anthonyalves18-sys/N-Sstudio/tree/v0.7.0) points at e320b76. [Signed build](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49055143560) artifacts can expire. Android blocks normal downgrades. For recovery rebuild the tag with the same signer and a version code above the installed build. Restore copies of pre-upgrade projects, never uninstall to downgrade.
 
 Studio installs separately as `com.anthonyalves.nosstudio` and uses Documents/NôS Studio. There is no automatic import or deletion of PAW projects. Leave PAW installed. Use the signed Studio build for real sessions. Debug builds use a different package but share the Studio document folder.
 
@@ -10,7 +12,7 @@ Studio installs separately as `com.anthonyalves.nosstudio` and uses Documents/N�
 - Tap the track name to toggle selection. The arrow opens track controls. Tap a selected clip again to return to the track, or tap unused timeline space to clear both. Ruler seeking and the explicit close control remain available.
 - Use the share button to name and export the entire mix. It stages a private WAV and publishes a new MediaStore entry in Music/NôS Studio. Allow room for two WAV copies. Sharing can be dismissed after saving. Other destinations, stems and compressed formats are still planned.
 - The [FX checks](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49053639461) passed including controller undo and copy tests. All three host sanity suites passed again after the export and selection changes. The branch workflow compiles both variants, runs model and UI unit tests and checks signing with a disposable key. It excludes the snapshot recording suite.
-- Before using this candidate for production, test on a phone with a disposable song. Compare selected and unselected whole-song exports, verify duplicate filenames preserve both mixes, check My Files under Audio and test failed writes on low storage. Check both screens, track names and controls, beat placement, clip drag and trim, undo and FX persistence after reopening. Repeat the owner baseline below.
+- For each new candidate, test on a phone with a disposable song. Compare selected and unselected whole-song exports, verify duplicate filenames preserve both mixes, check My Files under Audio and test failed writes on low storage. Check both screens, track names and controls, beat placement, clip drag and trim, undo and FX persistence after reopening. Repeat the owner baseline below.
 
 ### Release procedure
 
