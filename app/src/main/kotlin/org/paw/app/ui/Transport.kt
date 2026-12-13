@@ -69,7 +69,7 @@ internal fun TransportBar(
         TransportButton(
             if (rolling) StopGlyph else PlayGlyph,
             if (rolling) "Stop" else "Play",
-            Colors.text,
+            Ceramic.cyan,
             filled = true,
             onClick = { controller.playPause() },
             modifier = m,
@@ -79,7 +79,7 @@ internal fun TransportBar(
         TransportButton(
             ArmGlyph,
             if (status.recording) "Recording" else "Rec",
-            Colors.red,
+            Ceramic.red,
             filled = status.recording,
             onClick = { controller.toggleRecord() },
             modifier = m,
@@ -95,7 +95,7 @@ internal fun TransportBar(
         Toggle("Loop", song.loopEnabled, Colors.green, onClick = { toggleLoop(controller) })
     }
 
-    Column(Modifier.fillMaxWidth().background(Colors.panel)) {
+    Column(Modifier.fillMaxWidth().background(Ceramic.graphite)) {
         // Master level along the top edge: always visible, never in the way.
         LiveMeter(controller, MASTER_TRACK_ID, Modifier.fillMaxWidth(), thickness = 4.dp)
         if (short) {
@@ -105,8 +105,8 @@ internal fun TransportBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 toStart(Modifier.width(52.dp))
-                play(Modifier.width(124.dp))
-                rec(Modifier.width(150.dp))
+                play(Modifier.width(86.dp))
+                rec(Modifier.width(96.dp))
                 Spacer(Modifier.weight(1f))
                 TransportClock(controller, ui)
                 Spacer(Modifier.weight(1f))
@@ -123,10 +123,10 @@ internal fun TransportBar(
                 modes()
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                toStart(Modifier.width(56.dp))
+                toStart(Modifier.width(48.dp))
                 play(Modifier.weight(1f))
                 rec(Modifier.weight(1f))
             }
@@ -153,7 +153,7 @@ private fun TransportButton(
             .background(if (filled) color.copy(alpha = 0.18f) else Color.Transparent)
             .border(1.dp, if (filled) color else color.copy(alpha = 0.55f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -171,7 +171,7 @@ private fun TempoButton(bpm: Float, beatsPerBar: Int, beatUnit: Int, onClick: ()
         Modifier
             .heightIn(min = Dimens.touch)
             .clip(shape)
-            .border(1.dp, Colors.line, shape)
+            .background(Ceramic.midnight)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -179,10 +179,10 @@ private fun TempoButton(bpm: Float, beatsPerBar: Int, beatUnit: Int, onClick: ()
     ) {
         Text(
             "%.0f".format(bpm),
-            style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+            style = MonoStyle.copy(color=Ceramic.porcelain,fontSize = 15.sp, fontWeight = FontWeight.Bold),
             maxLines = 1,
         )
-        Text("BPM · $beatsPerBar/$beatUnit", style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.5.sp), maxLines = 1)
+        Text("BPM · $beatsPerBar/$beatUnit", style = LabelStyle.copy(color=Ceramic.silver,fontSize = 9.sp, letterSpacing = 0.5.sp), maxLines = 1)
     }
 }
 
@@ -211,11 +211,11 @@ private fun toggleLoop(controller: SongController) {
 private fun TransportClock(controller: SongController, ui: SongUi) {
     val song = controller.song
     val status = controller.status
-    val color = if (status.recording) Colors.red else Colors.text
+    val color = if (status.recording) Ceramic.red else Ceramic.porcelain
     Row(
         Modifier
             .heightIn(min = Dimens.touch)
-            .widthIn(min = 120.dp)
+            .widthIn(min = 96.dp)
             .clip(RoundedCornerShape(Dimens.corner))
             .clickable { ui.clockAsTime = !ui.clockAsTime }
             .padding(horizontal = 10.dp),

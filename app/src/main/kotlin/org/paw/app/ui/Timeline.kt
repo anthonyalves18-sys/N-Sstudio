@@ -1,4 +1,5 @@
 package org.paw.app.ui
+import androidx.compose.ui.graphics.toArgb
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -735,16 +736,18 @@ fun ClipLane(
     val selected = controller.selectedClip
     val density = LocalDensity.current
     val edgeGrabPx = with(density) { 40.dp.toPx() }
-    val wavePaint = remember {
+    val wave = controller.colors.read(track.id,true)
+    val tint = controller.colors.read(track.id)
+    val wavePaint = remember(wave) {
         android.graphics.Paint().apply {
-            color = android.graphics.Color.argb(191, 185, 192, 199)
+            color = wave.toArgb()
             strokeWidth = 1f
         }
     }
     val waveLines = remember { FloatArray(MAX_WAVE_COLS * 4) }
     val labelPaint = remember(density) {
         android.graphics.Paint().apply {
-            color = android.graphics.Color.argb(230, 236, 234, 228)
+            color = Ceramic.graphite.toArgb()
             textSize = with(density) { 11.sp.toPx() }
             isAntiAlias = true
         }
@@ -893,9 +896,8 @@ fun ClipLane(
 
             drawRect(
                 when {
-                    isSel -> Colors.accent.copy(alpha = 0.12f)
-                    clip.isPattern -> Colors.green.copy(alpha = 0.10f)
-                    else -> Colors.clip
+                    isSel -> tint.copy(alpha=.58f)
+                    else -> tint.copy(alpha=.30f)
                 },
                 topLeft = Offset(x0, top),
                 size = Size(x1 - x0, bot - top),

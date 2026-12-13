@@ -40,6 +40,7 @@ sealed interface SongPanel {
 
 @Stable
 class SongUi(initialMode: SongMode = SongMode.Tracks) {
+    var laneSize by mutableStateOf(1)
     var mode: SongMode by mutableStateOf(initialMode)
     var panel: SongPanel? by mutableStateOf(null)
 

@@ -176,15 +176,17 @@ fun SongScreen(
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Colors.bg)) {
         val compact = maxWidth < COMPACT_WIDTH
-        val short = maxHeight < SHORT_HEIGHT
+        val short = maxHeight < SHORT_HEIGHT && maxWidth >= 640.dp
+        val dense = maxWidth < 480.dp
         val panel = ui.panel
 
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            SongTopBar(controller, ui, stepBack, onOpenSettings, onRename, short = short)
+        Column(Modifier.fillMaxSize().background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
+            SongTopBar(controller, ui, stepBack, onOpenSettings, onRename, short = short, dense=dense)
+            TransportBar(controller, ui, tl, compact, maxWidth >= 650.dp)
             // A short window keeps the tabs in the top bar, so the lanes keep their height.
             if (!short) ModeBar(ui, Modifier.fillMaxWidth())
 
-            Row(Modifier.weight(1f).fillMaxWidth()) {
+            Row(Modifier.weight(1f).fillMaxWidth().background(Colors.bg)) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     // A narrow window gives the panel the whole workspace; the
                     // mode under it keeps its state for when the panel closes.
@@ -219,7 +221,7 @@ fun SongScreen(
             if (clipSelected && (panel == null || !compact)) {
                 ClipBar(controller, ui, tl, compact, Modifier.fillMaxWidth())
             }
-            TransportBar(controller, ui, tl, compact = compact, short = short)
+
         }
     }
 }
@@ -305,7 +307,7 @@ private fun SongTopBar(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onRename: (String) -> Boolean,
-    short: Boolean,
+    short: Boolean, dense: Boolean,
 ) {
     val song = controller.song
     val scope = rememberCoroutineScope()
@@ -340,12 +342,12 @@ private fun SongTopBar(
     var menuOpen by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxWidth().background(Colors.panel)) {
+    Column(Modifier.fillMaxWidth().background(Ceramic.graphite)) {
         Row(
             Modifier.fillMaxWidth().height(if (short) 48.dp else 52.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(ChevronLeftGlyph, onClick = onBack)
+            IconButton(ChevronLeftGlyph, tint=Ceramic.porcelain, onClick = onBack)
             val editing = renaming
             if (editing != null) {
                 NameField(editing, { renaming = it }, Modifier.weight(1f))
@@ -356,20 +358,15 @@ private fun SongTopBar(
                     else controller.message = "A song with that name already exists"
                 })
                 HSpace(4.dp)
-                IconButton(CloseGlyph, onClick = { renaming = null })
+                IconButton(CloseGlyph, tint=Ceramic.porcelain, onClick = { renaming = null })
                 return@Row
             }
-            Text(
-                song.name,
-                style = TitleStyle.copy(fontSize = 18.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .then(if (short) Modifier.widthIn(max = 180.dp) else Modifier.weight(1f))
-                    .clip(RoundedCornerShape(Dimens.corner))
-                    .clickable { renaming = song.name }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-            )
+            Column(Modifier.then(if(short) Modifier.width(128.dp) else Modifier.weight(1f))
+                .clickable { renaming=song.name }.padding(horizontal=4.dp)) {
+                Text(song.name, style=TitleStyle.copy(color=Ceramic.porcelain,fontSize=16.sp),
+                    maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(controller.saveStatus,style=LabelStyle.copy(color=if(controller.saveStatus=="Save failed") Ceramic.red else Ceramic.green),maxLines=1)
+            }
             if (short) {
                 HSpace(8.dp)
                 Box(Modifier.weight(1f)) {
@@ -377,12 +374,12 @@ private fun SongTopBar(
                 }
                 HSpace(8.dp)
             }
-            IoChip(controller) { ui.open(SongPanel.Io) }
-            IconButton(UndoGlyph, enabled = controller.canUndo, onClick = { controller.undo() })
-            IconButton(RedoGlyph, enabled = controller.canRedo, onClick = { controller.redo() })
+            if (!dense) IoChip(controller) { ui.open(SongPanel.Io) }
+            IconButton(UndoGlyph, tint=Ceramic.porcelain, enabled = controller.canUndo, onClick = { controller.undo() })
+            IconButton(RedoGlyph, tint=Ceramic.porcelain, enabled = controller.canRedo, onClick = { controller.redo() })
             Box(contentAlignment = Alignment.Center) {
-                IconButton(
-                    ShareGlyph,
+                if (!dense) IconButton(
+                    ShareGlyph, tint=Ceramic.porcelain,
                     enabled = canExport,
                     onClick = { filename = org.paw.app.suggestedName(song.name) },
                 )
@@ -390,8 +387,12 @@ private fun SongTopBar(
                 if (controller.exporting) ExportSpinner()
             }
             Box {
-                IconButton(MoreGlyph, onClick = { menuOpen = true })
+                IconButton(MoreGlyph, tint=Ceramic.porcelain, onClick = { menuOpen = true })
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if(dense) {
+                        DropdownMenuItem(text={Text("Audio I/O")},onClick={menuOpen=false;ui.open(SongPanel.Io)})
+                        DropdownMenuItem(text={Text("Export")},enabled=canExport,onClick={menuOpen=false;filename=org.paw.app.suggestedName(song.name)})
+                    }
                     DropdownMenuItem(
                         text = { Text("Rename song", style = BodyStyle) },
                         onClick = { menuOpen = false; renaming = song.name },
@@ -417,9 +418,9 @@ private fun IoChip(controller: SongController, onClick: () -> Unit) {
     val st = controller.status
     val (label, color) = when {
         st.deviceLost -> "LOST" to Colors.red
-        !st.inputOpen -> "NO INPUT" to Colors.dim
-        controller.currentInput == InputDevice.Mic -> "MIC" to Colors.green
-        else -> shortDeviceName((controller.currentInput as? InputDevice.Usb)?.name ?: "USB") to Colors.green
+        !st.inputOpen -> "NO INPUT" to Ceramic.silver
+        controller.currentInput == InputDevice.Mic -> "MIC" to Ceramic.green
+        else -> shortDeviceName((controller.currentInput as? InputDevice.Usb)?.name ?: "USB") to Ceramic.green
     }
     Row(
         Modifier

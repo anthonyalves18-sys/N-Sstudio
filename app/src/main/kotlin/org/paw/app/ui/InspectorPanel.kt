@@ -165,6 +165,7 @@ private fun InspectorTrackTab(
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         LevelRows(controller, track, withPan = !isMaster)
+        if (!isMaster) ColorEditor(controller.colors,track.id)
         when {
             isMaster -> {
                 Divider()

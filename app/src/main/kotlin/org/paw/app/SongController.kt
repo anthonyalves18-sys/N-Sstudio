@@ -407,6 +407,9 @@ class SongController(
     private val meterPeaks = FloatArray(METER_SLOTS)
     // Conflated: rapid edits (fader drags) collapse to the latest snapshot,
     // written off the UI thread.
+    var saveStatus by mutableStateOf("Saved")
+        private set
+    val colors = org.paw.app.ui.TrackColors(context, projectDir.absolutePath)
     private val saveFlow = MutableStateFlow<Song?>(null)
 
     var catalog: List<PluginInfo> by mutableStateOf(emptyList())
@@ -445,8 +448,11 @@ class SongController(
         scope.launch(Dispatchers.IO) {
             saveFlow.filterNotNull().collectLatest {
                 try {
+                    saveStatus = "Saving…" 
                     store.save(projectDir, it)
+                    saveStatus = "Saved"
                 } catch (e: Exception) {
+                    saveStatus = "Save failed"
                     message = "Save failed: ${e.message ?: "I/O error"}"
                 }
             }

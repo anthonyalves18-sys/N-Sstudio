@@ -1,4 +1,5 @@
 package org.paw.app.ui
+import androidx.compose.foundation.horizontalScroll
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -68,11 +69,11 @@ import org.paw.app.model.barStartFrame
 
 /** Portrait headers hold their toggles 2 by 2; a wide window has room for
  *  the input and all four toggles in one row. */
-internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 128.dp else 240.dp
+internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 120.dp else 224.dp
 
 private val OVERVIEW_ROW_H = 40.dp
 private val TRACKS_RULER_H = 28.dp
-private val WIDE_RULER_H = 44.dp
+private val WIDE_RULER_H = 48.dp
 private val ZOOM_W = 86.dp
 private val HEADER_GAP = 2.dp
 private val HEADER_PAD_TOP = 2.dp
@@ -134,15 +135,15 @@ internal fun TracksView(
 ) {
     val song = controller.song
     val headerW = tracksHeaderWidth(compact)
-    val laneMin = if (short) LANE_MIN_SHORT else LANE_MIN
-    val laneMax = if (short) LANE_MAX_SHORT else LANE_MAX
-    val addRowH = if (short) 44.dp else 48.dp
+    val rows = if(compact) 3 else 2
+    val laneH = (48 * (rows + ui.laneSize.coerceAtMost(1)) + 10 + if(ui.laneSize==2) 64 else 0).dp
 
     Column(Modifier.fillMaxSize()) {
+        AddRow(controller,ui,Modifier.fillMaxWidth().height(48.dp))
         RulerBlock(controller, ui, tl, headerW, wide = !compact)
 
         BoxWithConstraints(Modifier.weight(1f)) {
-            val laneH = laneHeight(song.tracks.size, maxHeight, addRowH, laneMin, laneMax)
+
             val laneHPx = with(LocalDensity.current) { laneH.toPx() }
             val laneScroll = rememberScrollState()
             var viewportPx by remember { mutableIntStateOf(0) }
@@ -200,7 +201,7 @@ internal fun TracksView(
                         }
                     }
                 }
-                AddRow(controller, ui, Modifier.fillMaxWidth().height(addRowH))
+
             }
         }
     }
@@ -233,11 +234,17 @@ private fun AddRow(controller: SongController, ui: SongUi, modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AppButton("+ Audio track", accent = Colors.accent, padding = 10.dp, onClick = { controller.addTrack() })
-        AppButton("+ Beat track", accent = Colors.accent, padding = 10.dp, onClick = {
-            selectTrack(controller, ui, controller.addBeatTrack())
-        })
-        AppButton("Takes", padding = 10.dp, onClick = { ui.open(SongPanel.Takes) })
+        var adding by remember { androidx.compose.runtime.mutableStateOf(false) }
+        Box {
+            AppButton("+ Track",{adding=true},filled=true)
+            androidx.compose.material3.DropdownMenu(adding,{adding=false}) {
+                androidx.compose.material3.DropdownMenuItem(text={Text("Audio track")},onClick={adding=false;controller.addTrack()})
+                androidx.compose.material3.DropdownMenuItem(text={Text("Beat track")},onClick={adding=false;selectTrack(controller,ui,controller.addBeatTrack())})
+            }
+        }
+        AppButton("Takes",{ui.open(SongPanel.Takes)})
+        Spacer(Modifier.weight(1f))
+        AppButton("Height " + listOf("S","M","L")[ui.laneSize],{ui.laneSize=(ui.laneSize+1)%3},padding=6.dp)
     }
 }
 
@@ -370,38 +377,24 @@ private fun TrackHeader(
             .clickable { controller.tapTrack(ui, track.id) }
             .padding(start = 6.dp, end = 4.dp, top = HEADER_PAD_TOP, bottom = HEADER_PAD_BOTTOM),
     ) {
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(HEADER_GAP)) {
-            if (wide) {
-                TrackTitle(track, wide = true, Modifier.weight(1f).fillMaxWidth()) { open(false) }
-                Row(Modifier.height(Dimens.touch), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (beat) {
-                        Spacer(Modifier.width(BADGE_W_WIDE))
-                        Spacer(Modifier.weight(1f))
-                        Spacer(Modifier.weight(1f))
-                    } else {
-                        InputBadge(track, BADGE_W_WIDE) { open(true) }
-                        InputToggles(track, controller)
-                    }
-                    MixToggles(track, controller)
+        Box(Modifier.width(4.dp).fillMaxHeight().background(controller.colors.read(track.id)))
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.height(48.dp),verticalAlignment=Alignment.CenterVertically) {
+                TrackTitle(track,wide,Modifier.weight(1f)) { open(false) }
+                if(wide) {
+                    if(!beat) InputBadge(track,48.dp) { open(true) }
+                    FxLink(controller,ui,track.id)
                 }
-            } else {
-                if (beat) {
-                    TrackTitle(track, wide = false, Modifier.weight(1f).fillMaxWidth()) { open(false) }
-                } else {
-                    // A tall lane keeps the name at the top and the toggles at
-                    // the bottom, where every other lane has them.
-                    Row(Modifier.height(Dimens.touch).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TrackTitle(track, wide = false, Modifier.weight(1f).fillMaxHeight()) { open(false) }
-                        InputBadge(track, BADGE_W) { open(true) }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Row(Modifier.height(Dimens.touch), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        InputToggles(track, controller)
-                    }
-                }
-                Row(Modifier.height(Dimens.touch), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MixToggles(track, controller)
-                }
+            }
+            if(!wide) Row(Modifier.height(48.dp)) {
+                if(!beat) InputBadge(track,48.dp) { open(true) }
+                FxLink(controller,ui,track.id)
+            }
+            if(ui.laneSize>0) GainSlider(controller,track.id,track.gain,Modifier.fillMaxWidth().height(48.dp))
+            Row(Modifier.height(48.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+                if(!beat) Row(Modifier.width(98.dp)) { InputToggles(track,controller) }
+                Row(Modifier.width(98.dp)) { MixToggles(track,controller) }
             }
         }
         Spacer(Modifier.width(4.dp))
@@ -440,7 +433,7 @@ private fun TrackTitle(track: Track, wide: Boolean, modifier: Modifier, onOpen: 
                 }
             }
         }
-        Box(Modifier.width(32.dp).fillMaxHeight().clickable(onClickLabel = "Open track controls", onClick = onOpen),
+        Box(Modifier.width(40.dp).fillMaxHeight().clickable(onClickLabel = "Open track controls", onClick = onOpen),
             contentAlignment = Alignment.Center) {
             Text("›", style = NameStyle.copy(fontSize = 22.sp))
         }
@@ -628,4 +621,12 @@ internal fun MessageBanner(controller: SongController, modifier: Modifier) {
         // text says which.
         Text(msg, style = BodyStyle.copy(color = Colors.text), maxLines = 2)
     }
+}
+
+@Composable
+private fun FxLink(controller: SongController,ui: SongUi,id:Int) {
+    AppButton("FX",{
+        selectTrack(controller,ui,id)
+        ui.open(SongPanel.Inspector(id,InspectorTab.Fx))
+    },modifier=Modifier.width(48.dp),padding=0.dp)
 }

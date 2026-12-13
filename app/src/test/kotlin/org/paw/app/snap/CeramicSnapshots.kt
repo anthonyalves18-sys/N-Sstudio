@@ -29,4 +29,8 @@ class CeramicSnapshots : SnapshotBase() {
         }
         snap("01-controls")
     }
+    @Test @Config(qualifiers="w690dp-h790dp-240dpi")
+    fun tracks() { val c=controller(); songWith(c); snap("02-studio"); c.stop() }
+    @Test @Config(qualifiers="w344dp-h810dp-240dpi")
+    fun cover() { val c=controller(); songWith(c); snap("02-cover"); c.stop() }
 }
