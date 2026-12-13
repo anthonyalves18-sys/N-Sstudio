@@ -1,6 +1,7 @@
 package org.paw.app
 
 import android.content.Context
+import kotlinx.coroutines.ensureActive
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -548,7 +549,7 @@ class SongController(
     }
 
     internal fun canLeave():Boolean {
-        if(status.recording || status.recPending || importing || exporting) {
+        if(status.recording || status.recPending || importing || exporting || engineering) {
             message="Finish recording, import or export before switching projects"
             return false
         }
@@ -1782,10 +1783,77 @@ class SongController(
         }
     }
 
+    internal var engineering by mutableStateOf(false)
+        private set
+
+    internal fun engineerIdle() = !engineering && !exporting && !importing &&
+        !status.recording && !status.recPending && status.transport==TRANSPORT_STOPPED
+
+    internal fun recall(version:Version) {
+        guard(engineerIdle(),"Stop transport before restoring a snapshot.")
+        val next=restoreMix(song,version.song,catalog)
+        if(next!=song) { pushUndo();applySnapshot(next) }
+    }
+
+    internal suspend fun engineer(brief:Brief,budget:Budget,archive:EngineerStore,progress:(String)->Unit):Session {
+        guard(engineerIdle(),"Stop playback and finish recording, importing or exporting first.")
+        guard(catalog.any {it.isBuiltin && it.id!=TUNE},"Wait for the effects catalog to load.")
+        val snapshot=song
+        val plugins=catalog
+        guard(snapshot.tracks.all(tuning::ready),"Wait for Vocal Tune to finish or bypass it.")
+        guard(flushProject(),"Cannot save original project.")
+        val dir=archive.work()
+        val frozen=tuning.freeze()
+        engineering=true
+        var saved=false
+        try {
+            val bounce=Bounce { candidate,output,dry ->
+                val paths=if(dry) mutableMapOf<Pair<Int,String>,String>() else frozen.toMutableMap()
+                val temp=mutableListOf<File>()
+                try {
+                    if(!dry) for(t in candidate.tracks) {
+                        val fx=t.effects.firstOrNull()?.takeIf {it.pluginId==TUNE} ?: continue
+                        if(snapshot.track(t.id)?.effects?.firstOrNull()==fx) continue
+                        for(take in t.clips.map {it.take}.distinct()) {
+                            paths.remove(t.id to take)
+                            if(fx.bypass || fx.mix==0f || (fx.values[2]==0f && t.pitchRegions.isEmpty())) continue
+                            val file=File.createTempFile("tuned-", ".wav",dir)
+                            temp.add(file)
+                            val job=kotlinx.coroutines.currentCoroutineContext()
+                            val readings=Engine.tuneTake(absPath(take),file.absolutePath,tuneSettings(fx,t.pitchRegions,take),fx.mix) {
+                                !job.isActive
+                            }
+                            job.ensureActive()
+                            guard(readings!=null,"Tune could not render the proposal.")
+                            paths[t.id to take]=file.absolutePath
+                        }
+                    }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    renderSong(candidate,output,paths)
+                } finally {temp.forEach {it.delete()}}
+            }
+            val result=withContext(Dispatchers.IO) {
+                SessionRunner(snapshot,plugins,brief,budget,dir,bounce,progress).run()
+            }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            guard(song==snapshot && catalog==plugins,"Project changed. Discarded the proposal.")
+            val next=result.versions.last().song
+            val report=result.copy(notes=result.notes+listOf("Artist · "+brief.instructions,budget.limits.model.code+" · "+budget.summary()))
+            archive.save(report,dir)
+            saved=true
+            if(next!=snapshot) { pushUndo();applySnapshot(next) }
+            return report
+        } finally {
+            tuning.unfreeze()
+            engineering=false
+            if(!saved) dir.deleteRecursively()
+        }
+    }
+
     // ---- mixdown ----
 
     suspend fun exportMixdown(filename: String = suggestedName(song.name)): android.net.Uri? {
-        if (exporting || status.recording || status.recPending) return null
+        if (engineering || exporting || status.recording || status.recPending) return null
         val name = exportName(filename) ?: return null
         val snapshot = song
         if (!snapshot.tracks.all(tuning::ready)) {
@@ -1818,7 +1886,7 @@ class SongController(
         }
     }
 
-    private fun renderSong(song: Song, out: File, paths: Map<Pair<Int, String>, String>) {
+    private fun renderSong(song: Song, out: File, paths: Map<Pair<Int, String>, String>) = synchronized(Engine) {
         Engine.mixdownBegin()
         val bank = bankOf(song)
         val hits = hitsOf(song, bank)
