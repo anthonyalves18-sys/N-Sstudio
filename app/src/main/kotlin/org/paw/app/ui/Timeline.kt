@@ -148,7 +148,7 @@ internal fun Modifier.emptyAreaGestures(
             val pressed = event.changes.filter { it.pressed }
             if (pressed.isEmpty()) {
                 val taken = event.changes.any { it.isConsumed }
-                if (!panning && !pinching && !taken) controller.selectedClip = null
+                if (!panning && !pinching && !taken) controller.clearTimelineSelection()
                 break
             }
             if (pressed.size >= 2) {
@@ -717,8 +717,7 @@ private fun snappedTarget(m: DragMode, delta: Long, song: Song, grid: SnapGrid):
 }
 
 /**
- * One track's clips. A tap on a clip selects it, a tap on empty space
- * selects the track alone ([onSelectTrack] runs for both).
+ * Tapping a clip toggles its editing controls. Empty space clears selection.
  */
 @Composable
 fun ClipLane(
@@ -731,7 +730,6 @@ fun ClipLane(
     laneTop: Float,
     viewportPx: Int,
     trackSelected: Boolean,
-    onSelectTrack: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val selected = controller.selectedClip
@@ -794,8 +792,7 @@ fun ClipLane(
                                 val frame = tl.frameAt(down.position.x)
                                 val clips = controller.song.track(track.id)?.clips.orEmpty()
                                 val hit = clips.lastOrNull { frame >= it.start && frame < it.end }
-                                controller.selectedClip = hit?.let { track.id to it.id }
-                                onSelectTrack(track.id)
+                                controller.tapLane(ui, track.id, hit?.id)
                                 event.changes.forEach { it.consume() }
                             } else {
                                 commit()

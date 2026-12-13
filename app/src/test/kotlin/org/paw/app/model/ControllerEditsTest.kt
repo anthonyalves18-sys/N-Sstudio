@@ -15,6 +15,9 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.paw.app.SongController
+import org.paw.app.ui.SongUi
+import org.paw.app.ui.tapTrack
+import org.paw.app.ui.tapLane
 import org.paw.app.snap.ShadowEngine
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
@@ -66,6 +69,30 @@ class ControllerEditsTest {
     fun tearDown() = c.stop()
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+
+    @Test
+    fun tapsToggleAndClearWithoutEditingBeatPatterns() {
+        val ui = SongUi()
+        val before = c.song
+        c.tapTrack(ui, 2)
+        assertEquals(2, c.selectedTrack)
+        c.tapTrack(ui, 2)
+        assertNull(c.selectedTrack)
+        c.tapLane(ui, 4, 1)
+        assertEquals(4 to 1, c.selectedClip)
+        assertEquals(4, ui.beatsTrack)
+        c.tapLane(ui, 4, 1)
+        assertNull(c.selectedClip)
+        assertEquals(4, c.selectedTrack)
+        c.tapLane(ui, 4, 1)
+        c.tapTrack(ui, 2)
+        assertNull(c.selectedClip)
+        assertEquals(2, c.selectedTrack)
+        c.tapLane(ui, 1, null)
+        assertNull(c.selectedTrack)
+        assertEquals(before, c.song)
+        assertFalse(c.canUndo)
+    }
 
     @Test
     fun pasteIsOneUndoStepAndDoesNotFollowSourceChanges() {

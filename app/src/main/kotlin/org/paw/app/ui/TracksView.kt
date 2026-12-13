@@ -99,6 +99,28 @@ internal fun selectTrack(controller: SongController, ui: SongUi, trackId: Int) {
     }
 }
 
+internal fun SongController.clearTimelineSelection() {
+    selectedClip = null
+    selectedTrack = null
+}
+
+internal fun SongController.tapTrack(ui: SongUi, id: Int) {
+    val deselect = selectedTrack == id && selectedClip == null
+    clearTimelineSelection()
+    if (!deselect) selectTrack(this, ui, id)
+}
+
+internal fun SongController.tapLane(ui: SongUi, id: Int, clipId: Int?) {
+    if (clipId == null) {
+        clearTimelineSelection()
+    } else if (selectedClip == (id to clipId)) {
+        selectedClip = null
+    } else {
+        selectTrack(this, ui, id)
+        selectedClip = id to clipId
+    }
+}
+
 // --------------------------------------------------------------- tracks view --
 
 @Composable
@@ -167,7 +189,6 @@ internal fun TracksView(
                                     track, controller, ui, tl, peaks,
                                     laneScroll, index * laneHPx, viewportPx,
                                     trackSelected = selected,
-                                    onSelectTrack = { selectTrack(controller, ui, it) },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                                 // Only while nothing on the lane is selected: the ghost would
@@ -346,7 +367,7 @@ private fun TrackHeader(
             .background(if (selected) Colors.raised else Colors.panel)
             .border(1.dp, Colors.line)
             .then(if (selected) Modifier.border(2.dp, Colors.accent) else Modifier)
-            .clickable { selectTrack(controller, ui, track.id) }
+            .clickable { controller.tapTrack(ui, track.id) }
             .padding(start = 6.dp, end = 4.dp, top = HEADER_PAD_TOP, bottom = HEADER_PAD_BOTTOM),
     ) {
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(HEADER_GAP)) {
@@ -390,7 +411,7 @@ private fun TrackHeader(
 
 /**
  * The track's name, and for a beat track how many sounds its kit has. The
- * whole box is the way into the inspector. Portrait gives a long name two
+ * arrow opens the inspector. Tapping the name selects the track. Portrait gives two
  * lines; a wide header has the room for one.
  */
 @Composable
@@ -402,26 +423,26 @@ private fun TrackTitle(track: Track, wide: Boolean, modifier: Modifier, onOpen: 
     }
     val nameStyle = NameStyle.copy(fontSize = 13.sp, lineHeight = 15.sp)
     val soundsStyle = DimStyle.copy(fontSize = 11.sp)
-    Box(
-        modifier
-            .heightIn(min = 24.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .clickable(onClick = onOpen),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        if (wide) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(track.name, style = nameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (sounds != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(sounds, style = soundsStyle, maxLines = 1)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            if (wide) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(track.name, style = nameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (sounds != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(sounds, style = soundsStyle, maxLines = 1)
+                    }
+                }
+            } else {
+                Column {
+                    Text(track.name, style = nameStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (sounds != null) Text(sounds, style = soundsStyle, maxLines = 1)
                 }
             }
-        } else {
-            Column {
-                Text(track.name, style = nameStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (sounds != null) Text(sounds, style = soundsStyle, maxLines = 1)
-            }
+        }
+        Box(Modifier.width(32.dp).fillMaxHeight().clickable(onClickLabel = "Open track controls", onClick = onOpen),
+            contentAlignment = Alignment.Center) {
+            Text("›", style = NameStyle.copy(fontSize = 22.sp))
         }
     }
 }
