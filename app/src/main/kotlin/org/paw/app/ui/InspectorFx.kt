@@ -1,4 +1,5 @@
 package org.paw.app.ui
+import org.paw.app.R
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -59,19 +60,11 @@ internal fun InspectorFxTab(controller: SongController, ui: SongUi, trackId: Int
             PresetBar(controller, trackId, track.effects)
         }
         VSpace(8.dp)
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val wide = maxWidth>=520.dp
-            val rack: @Composable () -> Unit = {
-                track.effects.forEachIndexed { index, effect ->
-                    androidx.compose.runtime.key(index, effect.pluginId) {
-                        Column(if(wide) Modifier.width(272.dp) else Modifier.fillMaxWidth()) {
-                            EffectCard(controller,ui,trackId,index)
-                        }
-                    }
-                }
+        track.effects.forEachIndexed { index,effect ->
+            if(effect.pluginId!=TUNE) androidx.compose.runtime.key(index,effect.pluginId) {
+                EffectCard(controller,ui,trackId,index)
+                RowLine()
             }
-            if(wide) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) { rack() }
-            else Column(verticalArrangement=Arrangement.spacedBy(8.dp)) { rack() }
         }
         VSpace(8.dp)
         AppButton(
@@ -153,64 +146,27 @@ private fun EffectCard(controller: SongController, ui: SongUi, trackId: Int, ind
     val effect = track.effects.getOrNull(index) ?: return
     val plugin = controller.plugin(effect.pluginId)
     val bypassed = effect.bypass
-    val many = track.effects.size > 1
-
-    Column(Modifier.fillMaxWidth().panel().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "${index + 1}",
-                style = MonoDimStyle,
-                modifier = Modifier.width(18.dp),
-            )
-            Column(Modifier.weight(1f).clickable(enabled=plugin!=null) {
-                ui.plugin=OpenFx(trackId,index,effect.pluginId)
-            }) {
-            Text(
-                plugin?.let { effectName(it.name) } ?: (effect.pluginId.substringAfterLast(':') + " (missing)"),
-                style = NameStyle.copy(color = if (plugin == null || bypassed) Colors.dim else Colors.text),
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if(plugin!=null) {
-            val p = plugin.ports.firstOrNull()
-            val summary = if (p == null || effect.values.isEmpty()) "" else {
-                val (label,unit)=splitPortName(p.name)
-                when(plugin.id) {
-                    TUNE -> scales.getOrNull(effect.values.getOrNull(1)?.toInt() ?: 0).orEmpty()
-                    "builtin:nos_eq7" -> "7 bands"
-                    else -> label + " " + formatPortValue(p,effect.values.first(),unit)
-                }
-            }
-                Text("$summary · ${fxText(effect.mix,true)}% wet",style=DimStyle,maxLines=1,overflow=TextOverflow.Ellipsis)
-            }
-            }
-            if (plugin != null) {
-                Toggle(if (bypassed) "Off" else "On", !bypassed, Colors.green, onClick = {
-                    controller.setEffectState(trackId, index, !bypassed, effect.mix)
-                }, modifier = Modifier.width(56.dp))
-            }
+    var more by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().height(36.dp),verticalAlignment=Alignment.CenterVertically) {
+        Tool(R.drawable.lc_power,"Bypass",!bypassed && plugin!=null,Ceramic.ink,26.dp,plugin!=null) {
+            controller.setEffectState(trackId,index,!bypassed,effect.mix)
         }
-        if (plugin == null) {
-            Text("Plugin file missing, kept but not running", style = DimStyle, modifier = Modifier.padding(vertical = 6.dp))
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (many && effect.pluginId != TUNE) {
-                // Chain order: the slot moves, the chain rebuilds (brief state reset).
-                AppButton("▲", enabled = index > 0 && track.effects[index-1].pluginId != TUNE, accent = Colors.dim, fontSize = 11.sp,
-                    modifier = Modifier.width(48.dp), padding = 0.dp,
-                    onClick = { controller.moveEffect(trackId, index, -1) })
-                AppButton("▼", enabled = index < track.effects.lastIndex, accent = Colors.dim, fontSize = 11.sp,
-                    modifier = Modifier.width(48.dp), padding = 0.dp,
-                    onClick = { controller.moveEffect(trackId, index, +1) })
+        Text(plugin?.let {effectName(it.name)} ?: "Missing "+effect.pluginId,
+            Modifier.weight(1f).clickable(enabled=plugin!=null) {ui.plugin=OpenFx(trackId,index,effect.pluginId)}.padding(6.dp),
+            style=NameStyle.copy(fontSize=12.sp,color=if(bypassed) Colors.dim else Colors.text),
+            maxLines=1,overflow=TextOverflow.Ellipsis)
+        Tool(R.drawable.lc_chevron_up,"Move up",ink=Ceramic.ink,size=24.dp,
+            enabled=index>0 && track.effects[index-1].pluginId!=TUNE) {controller.moveEffect(trackId,index,-1)}
+        Tool(R.drawable.lc_chevron_down,"Move down",ink=Ceramic.ink,size=24.dp,
+            enabled=index<track.effects.lastIndex) {controller.moveEffect(trackId,index,1)}
+        androidx.compose.foundation.layout.Box {
+            Tool(R.drawable.lc_ellipsis,"Effect menu",ink=Ceramic.ink,size=26.dp) {more=true}
+            androidx.compose.material3.DropdownMenu(more,{more=false}) {
+                androidx.compose.material3.DropdownMenuItem(text={Text("Remove")},onClick={
+                    more=false
+                    controller.removeEffect(trackId,index)
+                })
             }
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-            AppButton("Remove", accent = Colors.dim,padding=4.dp,onClick = { controller.removeEffect(trackId, index) })
-            if(plugin!=null) AppButton("Edit ›",{ui.plugin=OpenFx(trackId,index,plugin.id)},padding=8.dp,filled=true)
         }
     }
 }
@@ -445,7 +401,7 @@ internal fun Choice(label: String, choices: List<String>, current: Int, change: 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = DimStyle, modifier = Modifier.weight(1f))
         androidx.compose.foundation.layout.Box {
-            AppButton(choices.getOrNull(current).orEmpty() + " ▾", { open = true })
+            Text(choices.getOrNull(current).orEmpty()+"  ▾",Modifier.clickable {open=true}.padding(7.dp),style=MonoStyle)
             androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 choices.forEachIndexed { i, name ->
                     androidx.compose.material3.DropdownMenuItem(text = { Text(name) }, onClick = {

@@ -1,4 +1,7 @@
 package org.paw.app.ui
+import org.paw.app.R
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
@@ -64,124 +67,39 @@ internal fun TransportBar(
             .collect { if (it) tl.follow = true }
     }
 
-    val toStart: @Composable (Modifier) -> Unit = { m ->
-        IconButton(ReturnGlyph,onClick = {
-            // Rolling, follow brings the view along; stopped, it moves here.
-            tl.follow = true
+    Row(Modifier.fillMaxWidth().height(42.dp).horizontalScroll(rememberScrollState()),
+        horizontalArrangement=Arrangement.spacedBy(3.dp,Alignment.CenterHorizontally),
+        verticalAlignment=Alignment.CenterVertically) {
+        Tool(R.drawable.lc_skip_back,"Return to start") {
+            tl.follow=true
             controller.seek(0)
-            if (controller.status.transport == TRANSPORT_STOPPED) tl.originFrame = 0
-        }, modifier = m.clip(RoundedCornerShape(12.dp)).background(Ceramic.midnight)
-            .semantics { contentDescription="Return to start" },tint=Ceramic.porcelain)
-    }
-    val play: @Composable (Modifier) -> Unit = { m ->
-        TransportButton(
-            if (rolling) StopGlyph else PlayGlyph,
-            if (rolling) "Stop" else "Play",
-            Ceramic.cyan,
-            filled = true,
-            onClick = { controller.playPause() },
-            modifier = m,
-        )
-    }
-    val rec: @Composable (Modifier) -> Unit = { m ->
-        TransportButton(
-            ArmGlyph,
-            if (status.recording) "Recording" else "Rec",
-            Ceramic.red,
-            filled = status.recording,
-            onClick = { controller.toggleRecord() },
-            modifier = m,
-        )
-    }
-    val modes: @Composable RowScope.() -> Unit = {
-        // The tempo is read before every take, so it sits beside the click
-        // it drives; a tap opens the tempo panel to change it.
-        TempoButton(song.tempoBpm, song.beatsPerBar, song.beatUnit) { ui.open(SongPanel.Tempo) }
-        RailSwitch("Click", controller.clickEnabled, onClick = {
-            controller.setClick(!controller.clickEnabled)
-        })
-        RailSwitch("Loop", song.loopEnabled, onClick = { toggleLoop(controller) })
-    }
-
-    Column(Modifier.fillMaxWidth().background(Ceramic.graphite)) {
-        // Master level along the top edge: always visible, never in the way.
-        LiveMeter(controller, MASTER_TRACK_ID, Modifier.fillMaxWidth(), thickness = 4.dp)
-        if (short) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                toStart(Modifier.width(52.dp))
-                play(Modifier.width(86.dp))
-                rec(Modifier.width(96.dp))
-                Spacer(Modifier.weight(1f))
-                TransportClock(controller, ui)
-                Spacer(Modifier.weight(1f))
-                modes()
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TransportClock(controller, ui)
-                Spacer(Modifier.weight(1f))
-                modes()
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                toStart(Modifier.width(48.dp))
-                play(Modifier.weight(1f))
-                rec(Modifier.weight(1f))
-            }
+            if(!rolling) tl.originFrame=0
         }
+        Tool(if(rolling) R.drawable.lc_square else R.drawable.lc_play,if(rolling) "Stop" else "Play",true) {controller.playPause()}
+        Tool(R.drawable.lc_circle,if(status.recording) "Recording" else "Record",status.recording,Ceramic.red) {controller.toggleRecord()}
+        Tool(R.drawable.lc_repeat,"Loop",song.loopEnabled) {toggleLoop(controller)}
+        Tool(R.drawable.lc_metronome,"Metronome",controller.clickEnabled) {controller.setClick(!controller.clickEnabled)}
+        TransportClock(controller,ui)
+        TempoButton(song.tempoBpm,song.beatsPerBar,song.beatUnit) {ui.open(SongPanel.Tempo)}
+        Tool(R.drawable.lc_undo_2,"Undo",enabled=controller.canUndo) {controller.undo()}
+        Tool(R.drawable.lc_redo_2,"Redo",enabled=controller.canRedo) {controller.redo()}
+        Tool(R.drawable.lc_folder_open,"Takes and import") {ui.open(SongPanel.Takes)}
+        Tool(R.drawable.lc_zoom_out,"Zoom out") {tl.zoom(1/1.6f,tl.laneWidthPx/2f)}
+        Tool(R.drawable.lc_zoom_in,"Zoom in") {tl.zoom(1.6f,tl.laneWidthPx/2f)}
     }
+    LiveMeter(controller,MASTER_TRACK_ID,Modifier.fillMaxWidth(),thickness=3.dp)
 }
 
-/** A big transport button: drawn glyph and word, [filled] when it is what
- *  is happening. */
-@Composable
-private fun TransportButton(
-    glyph: Glyph,
-    label: String,
-    color: Color,
-    filled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier,
-) {
-    val shape = RoundedCornerShape(Dimens.corner)
-    Row(
-        modifier
-            .height(Dimens.touchBig)
-            .clip(shape)
-            .background(Brush.verticalGradient(if(filled) listOf(color.copy(alpha=.34f),color.copy(alpha=.16f))
-                else listOf(Ceramic.midnight,Ceramic.midnight.copy(alpha=.65f))))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Canvas(Modifier.size(18.dp)) { glyph(if(filled && color==Ceramic.cyan) Color.White else color) }
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = ButtonStyle.copy(color = if(filled && color==Ceramic.cyan) Color.White else color, fontSize = 14.sp), maxLines = 1, softWrap = false)
-    }
-}
-
-/** Tempo over meter, in two small lines, framed like the toggles beside it. */
 @Composable
 private fun TempoButton(bpm: Float, beatsPerBar: Int, beatUnit: Int, onClick: () -> Unit) {
     val shape = RoundedCornerShape(Dimens.corner)
     Column(
         Modifier
-            .heightIn(min = Dimens.touch)
+            .heightIn(min = 32.dp)
             .clip(shape)
             .background(Ceramic.midnight)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 3.dp),
+            .padding(horizontal = 10.dp, vertical = 0.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -222,7 +140,7 @@ private fun TransportClock(controller: SongController, ui: SongUi) {
     val color = if (status.recording) Ceramic.red else Ceramic.porcelain
     Row(
         Modifier
-            .heightIn(min = Dimens.touch)
+            .heightIn(min = 32.dp)
             .widthIn(min = 96.dp)
             .background(Color.Black.copy(alpha=.22f),RoundedCornerShape(10.dp))
             .clip(RoundedCornerShape(Dimens.corner))
@@ -250,23 +168,3 @@ private fun TransportClock(controller: SongController, ui: SongUi) {
     }
 }
 
-private val ReturnGlyph: Glyph = { color ->
-    val u=size.width/20
-    drawLine(color,Offset(3*u,3*u),Offset(3*u,17*u),2*u,StrokeCap.Round)
-    drawPath(Path().apply {
-        moveTo(5*u,10*u)
-        lineTo(17*u,3*u)
-        lineTo(17*u,17*u)
-        close()
-    },color)
-}
-
-@Composable
-private fun RailSwitch(label:String,on:Boolean,onClick:()->Unit) {
-    val light=androidx.compose.animation.animateColorAsState(if(on) Ceramic.cyan else Ceramic.slate,label=label)
-    Column(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(Ceramic.midnight)
-        .clickable(onClick=onClick),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-        Text(label,style=ButtonStyle.copy(color=if(on) Color.White else Ceramic.silver,fontSize=12.sp))
-        Box(Modifier.padding(top=5.dp).size(18.dp,3.dp).background(light.value,RoundedCornerShape(2.dp)))
-    }
-}

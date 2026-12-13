@@ -23,6 +23,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.ContextCompat
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +70,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = StudioScheme) {
+                val desktop=remember { getSharedPreferences("studio-desktop",0) }
+                var starting by remember { mutableStateOf(true) }
+                var copying by remember { mutableStateOf(false) }
+                val desktopScope=androidx.compose.runtime.rememberCoroutineScope()
+                var scale by remember { mutableStateOf(desktop.getInt("scale",100).coerceIn(75,150)) }
                 var nav by remember { mutableStateOf<Nav>(Nav.Projects) }
                 var controller by remember { mutableStateOf<SongController?>(null) }
                 // Empty until songs from older installs have moved out of the
@@ -132,6 +139,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val endpoints = rememberAudioEndpoints()
                 val devices = endpoints.usb
+                val usbInputs = remember(devices) { devices.filter { it.isInput } }
 
                 var hasMic by remember { mutableStateOf(hasMicPermission()) }
                 val permissionLauncher = rememberLauncherForActivityResult(
@@ -139,7 +147,7 @@ class MainActivity : ComponentActivity() {
                 ) { granted -> hasMic = granted }
 
                 fun openSong(dir: File) {
-                    val song = store.load(dir)
+                    val song = runCatching { store.load(dir) }.getOrNull()
                     if (song == null) {
                         // Both the manifest and its backup failed to parse.
                         Toast.makeText(
@@ -148,7 +156,9 @@ class MainActivity : ComponentActivity() {
                         ).show()
                         return
                     }
+                    if(controller?.canLeave()==false) return
                     controller?.stop()
+                    desktop.edit().putString("last",dir.absolutePath).apply()
                     // The controller owns its coroutines; nothing song-scoped
                     // runs on the composition scope.
                     controller = SongController(applicationContext, store, dir, song).also {
@@ -157,9 +167,41 @@ class MainActivity : ComponentActivity() {
                     nav = Nav.Song
                 }
 
+                fun newProject() {
+                    if(controller?.canLeave()==false) return
+                    runCatching {
+                        val created=store.createIdea(usbInputs.firstOrNull()?.let { InputDevice.Usb(it.name) },false)
+                        entries=store.list()
+                        openSong(store.dirFor(created.name))
+                    }.onFailure { Toast.makeText(this@MainActivity,"Cannot create project. Check storage.",Toast.LENGTH_LONG).show() }
+                }
+                LaunchedEffect(songsReady) {
+                    if(!songsReady || !starting) return@LaunchedEffect
+                    val recent=desktop.getString("last",null)
+                    val chosen=withContext(Dispatchers.IO) {
+                        entries.sortedByDescending { it.dir.absolutePath==recent }
+                            .firstOrNull { runCatching { store.load(it.dir) }.getOrNull()!=null }
+                    }
+                    if(chosen==null) newProject() else openSong(chosen.dir)
+                    starting=false
+                }
+                LaunchedEffect(controller) {
+                    val current=controller ?: return@LaunchedEffect
+                    val prefix=current.projectDir.absolutePath
+                    songUi.mode=org.paw.app.ui.SongMode.entries.getOrNull(desktop.getInt(prefix+"/mode",0)) ?: org.paw.app.ui.SongMode.Tracks
+                    songUi.laneSize=desktop.getInt(prefix+"/size",1).coerceIn(0,2)
+                    songTimeline.originFrame=desktop.getLong(prefix+"/origin",0).coerceAtLeast(0)
+                    current.selectedTrack=desktop.getInt(prefix+"/track",-1).takeIf { id -> current.song.tracks.any { it.id==id } }
+                    snapshotFlow { listOf(songUi.mode.ordinal,songUi.laneSize,current.selectedTrack,songTimeline.originFrame) }
+                        .collectLatest {
+                            delay(300)
+                            desktop.edit().putInt(prefix+"/mode",songUi.mode.ordinal).putInt(prefix+"/size",songUi.laneSize)
+                                .putInt(prefix+"/track",current.selectedTrack ?: -1).putLong(prefix+"/origin",songTimeline.originFrame).apply()
+                        }
+                }
+
                 // The input stream follows the armed tracks' chosen device;
                 // the output follows the master-screen choice.
-                val usbInputs = remember(devices) { devices.filter { it.isInput } }
                 val inputOptions = remember(devices) {
                     usbInputs.map { InputOption(InputDevice.Usb(it.name), it.name) } +
                         InputOption(InputDevice.Mic, "Phone mic")
@@ -233,20 +275,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                if(starting) return@MaterialTheme
                 when (val here = nav) {
                     Nav.Projects -> ProjectListScreen(
                         entries = entries,
                         summaries = summaries,
                         loading = !songsReady,
                         onOpen = { openSong(it.dir) },
-                        onCreate = {
-                            // On the first interface that is plugged in, armed
-                            // and ready; without one, on the mic and unarmed.
-                            val input = usbInputs.firstOrNull()?.let { InputDevice.Usb(it.name) }
-                            val song = store.createIdea(input, armed = input != null)
-                            entries = store.list()
-                            openSong(store.dirFor(song.name))
-                        },
+                        onCreate = { newProject() },
                         onRename = { entry, newName ->
                             store.rename(entry.dir, newName).also { renamed ->
                                 if (renamed) org.paw.app.ui.TrackColors(this@MainActivity,entry.dir.absolutePath)
@@ -267,29 +303,45 @@ class MainActivity : ComponentActivity() {
                         if (c == null) {
                             nav = Nav.Projects
                         } else {
-                            BackHandler {
+                            fun library() {
+                                if(copying || !c.canLeave()) return
                                 c.stop()
                                 Engine.closeStreams()
-                                controller = null
-                                entries = store.list()
-                                nav = Nav.Projects
+                                controller=null
+                                entries=store.list()
+                                nav=Nav.Projects
                             }
+                            BackHandler { library() }
+                            val density=androidx.compose.ui.platform.LocalDensity.current
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+                                    density.density*scale/100f,density.fontScale)) {
                             SongScreen(
-                                controller = c,
-                                ui = songUi,
-                                tl = songTimeline,
-                                onBack = {
-                                    c.stop()
-                                    Engine.closeStreams()
-                                    controller = null
-                                    entries = store.list()
-                                    nav = Nav.Projects
-                                },
+                                controller=c,ui=songUi,tl=songTimeline,onBack={library()},
+                                files=org.paw.app.ui.StudioFiles(
+                                    recent=entries.filter { it.dir!=c.projectDir }.take(6),
+                                    open={openSong(it.dir)},create={newProject()},scale=scale,
+                                    resize={scale=it;desktop.edit().putInt("scale",it).apply()},
+                                    saveAs={ name ->
+                                        if(!copying && c.canLeave()) {
+                                            copying=true
+                                            desktopScope.launch {
+                                                try {
+                                                    val source=c.song
+                                                    val dest=withContext(Dispatchers.IO) { store.saveAs(c.projectDir,source,name) }
+                                                    if(c===controller && c.song==source) openSong(dest)
+                                                    entries=store.list()
+                                                } catch(e:Exception) {
+                                                    c.message="Save as failed. Check name and storage."
+                                                } finally { copying=false }
+                                            }
+                                        }
+                                    }),
                                 onOpenSettings = { nav = Nav.Options(fromSong = true) },
                                 onRename = { newName ->
                                     // The song is its folder: close it, rename, open it again.
                                     val dir = c.projectDir
-                                    if (newName == c.song.name || store.exists(newName)) {
+                                    if (!c.canLeave()) false else if (newName == c.song.name || store.exists(newName)) {
                                         newName == c.song.name
                                     } else {
                                         c.stop()
@@ -302,6 +354,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
+                            if(copying) androidx.compose.material3.AlertDialog(onDismissRequest={},title={androidx.compose.material3.Text("Copying project…")},confirmButton={})
+                            }
                         }
                     }
 

@@ -179,6 +179,30 @@ class ProjectStore(
         null
     }
 
+    @Synchronized
+    fun saveAs(source:File,song:Song,name:String):File {
+        val target=dirFor(name.trim())
+        require(name.isNotBlank() && !target.exists() && target.canonicalFile.parentFile==root.canonicalFile)
+        // Stage an independent copy before publishing a readable project.
+        val temp=File(root,".copy-"+java.util.UUID.randomUUID())
+        check(temp.mkdir())
+        try {
+            val from=File(source,"audio")
+            val to=audioDir(temp)
+            if(from.exists()) for(file in checkNotNull(from.listFiles())) {
+                require(file.isFile && file.canonicalFile.parentFile==from.canonicalFile)
+                val copy=file.copyTo(File(to,file.name))
+                check(copy.length()==file.length())
+            }
+            save(temp,song.copy(name=name.trim()))
+            check(load(temp)!=null && !target.exists() && temp.renameTo(target))
+            return target
+        } finally {
+            if(temp.exists()) temp.deleteRecursively()
+        }
+    }
+
+    @Synchronized
     fun save(dir: File, song: Song) {
         dir.mkdirs()
         val json = song.toJson().toString(2)

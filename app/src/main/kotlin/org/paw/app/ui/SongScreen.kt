@@ -98,6 +98,7 @@ fun SongScreen(
     onOpenSettings: () -> Unit,
     onRename: (String) -> Boolean = { false },
     ui: SongUi = remember(controller) { SongUi() },
+    files:StudioFiles=StudioFiles(),
     tl: TimelineState = remember(controller) { TimelineState() },
 ) {
     val context = LocalContext.current
@@ -182,12 +183,9 @@ fun SongScreen(
         val singleRow = maxWidth >= 650.dp
         val panel = ui.panel
 
-        Column(Modifier.fillMaxSize().background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
-            SongTopBar(controller, ui, stepBack, onOpenSettings, onRename, short = singleRow, dense=dense)
-            TransportBar(controller, ui, tl, compact, singleRow)
-            // A short window keeps the tabs in the top bar, so the lanes keep their height.
-            if (!singleRow) ModeBar(ui, Modifier.fillMaxWidth())
-
+        Column(Modifier.fillMaxSize().then(desktopKeys(controller,onBack)).background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
+            SongTopBar(controller,ui,onBack,onOpenSettings,onRename,files)
+            TransportBar(controller,ui,tl,compact,singleRow)
             Box(Modifier.weight(1f).fillMaxWidth()) {
             Row(Modifier.fillMaxSize().background(Colors.bg)) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -257,62 +255,13 @@ private fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
 
 /** Tracks · Mix · Beats, the three places a song is worked on. */
 @Composable
-internal fun ModeBar(ui: SongUi, modifier: Modifier = Modifier, height: Dp = 48.dp) {
-    // A hairline along the bottom keeps the lit mode's bar off the workspace.
-    Row(
-        modifier
-            .height(height)
-            .background(Colors.panel)
-            .drawBehind {
-                val y = size.height - 0.5.dp.toPx()
-                drawLine(Colors.line, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
-            },
-    ) {
-        for (m in SongMode.entries) {
-            val on = ui.mode == m
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clickable { ui.close(); ui.mode = m },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    m.name,
-                    style = ButtonStyle.copy(color = if (on) Colors.accent else Colors.dim, fontSize = 14.sp),
-                )
-                // The lit mode carries a bar along its bottom edge, where the
-                // workspace it shows begins.
-                if (on) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .width(40.dp)
-                            .height(3.dp)
-                            .background(Colors.accent, RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp)),
-                    )
-                }
-            }
-        }
-    }
-}
-
-// ------------------------------------------------------------------ top bar --
-
-/**
- * Back (one step: the panel, the clip, the mode, and from Tracks the song
- * list), the song's name (tap to rename), what the engine hears, undo, redo,
- * share and the menu of rare things. In a short window the mode tabs sit in
- * the middle of this row.
- */
-@Composable
 private fun SongTopBar(
     controller: SongController,
     ui: SongUi,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onRename: (String) -> Boolean,
-    short: Boolean, dense: Boolean,
+    files: StudioFiles,
 ) {
     val song = controller.song
     val scope = rememberCoroutineScope()
@@ -344,103 +293,10 @@ private fun SongTopBar(
             },
         )
     }
-    var menuOpen by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<String?>(null) }
-
-    Column(Modifier.fillMaxWidth().background(Ceramic.graphite)) {
-        Row(
-            Modifier.fillMaxWidth().height(if (short) 48.dp else 52.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(ChevronLeftGlyph, tint=Ceramic.porcelain, onClick = onBack)
-            val editing = renaming
-            if (editing != null) {
-                NameField(editing, { renaming = it }, Modifier.weight(1f))
-                HSpace(6.dp)
-                AppButton("Save", accent = Colors.accent, filled = true, enabled = editing.isNotBlank(), onClick = {
-                    // A song is a folder: the name can be taken.
-                    if (onRename(editing.trim())) renaming = null
-                    else controller.message = "A song with that name already exists"
-                })
-                HSpace(4.dp)
-                IconButton(CloseGlyph, tint=Ceramic.porcelain, onClick = { renaming = null })
-                return@Row
-            }
-            Column(Modifier.then(if(short) Modifier.width(108.dp) else Modifier.weight(1f))
-                .clickable { renaming=song.name }.padding(horizontal=4.dp)) {
-                Text(song.name, style=TitleStyle.copy(color=Ceramic.porcelain,fontSize=16.sp),
-                    maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(controller.saveStatus,style=LabelStyle.copy(color=if(controller.saveStatus=="Save failed") Ceramic.red else Ceramic.green),maxLines=1)
-            }
-            if (short) {
-                HSpace(4.dp)
-                Box(Modifier.weight(1f)) {
-                    ModeBar(ui, Modifier.fillMaxWidth().clip(RoundedCornerShape(Dimens.corner)), height = 48.dp)
-                }
-                HSpace(8.dp)
-            }
-            if (!dense) IoChip(controller) { ui.open(SongPanel.Io) }
-            IconButton(UndoGlyph, tint=Ceramic.porcelain, enabled = controller.canUndo, onClick = { controller.undo() })
-            IconButton(RedoGlyph, tint=Ceramic.porcelain, enabled = controller.canRedo, onClick = { controller.redo() })
-            Box(contentAlignment = Alignment.Center) {
-                if (!dense) IconButton(
-                    ShareGlyph, tint=Ceramic.porcelain,
-                    enabled = canExport,
-                    onClick = { filename = org.paw.app.suggestedName(song.name) },
-                )
-                // Export runs for a while on a long song; the button itself says so.
-                if (controller.exporting) ExportSpinner()
-            }
-            Box {
-                IconButton(MoreGlyph, tint=Ceramic.porcelain, onClick = { menuOpen = true })
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if(dense) {
-                        DropdownMenuItem(text={Text("Audio I/O")},onClick={menuOpen=false;ui.open(SongPanel.Io)})
-                        DropdownMenuItem(text={Text("Export")},enabled=canExport,onClick={menuOpen=false;filename=org.paw.app.suggestedName(song.name)})
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Rename song", style = BodyStyle) },
-                        onClick = { menuOpen = false; renaming = song.name },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Import audio", style = BodyStyle) },
-                        onClick = { menuOpen = false; ui.open(SongPanel.Takes) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Settings", style = BodyStyle) },
-                        onClick = { menuOpen = false; onOpenSettings() },
-                    )
-                }
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+    DesktopMenu(controller,ui,files,onBack,onOpenSettings,onRename,canExport) {
+        filename=org.paw.app.suggestedName(song.name)
     }
 }
-
-/** What the engine is listening to right now: DUO / MIC, or the trouble. */
-@Composable
-private fun IoChip(controller: SongController, onClick: () -> Unit) {
-    val st = controller.status
-    val (label, color) = when {
-        st.deviceLost -> "LOST" to Colors.red
-        !st.inputOpen -> "NO INPUT" to Ceramic.silver
-        controller.currentInput == InputDevice.Mic -> "MIC" to Ceramic.green
-        else -> shortDeviceName((controller.currentInput as? InputDevice.Usb)?.name ?: "USB") to Ceramic.green
-    }
-    Row(
-        Modifier.widthIn(max=84.dp)
-            .heightIn(min = Dimens.touch)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        StatusDot(color)
-        HSpace(6.dp)
-        Text(label, style = LabelStyle.copy(color = color, letterSpacing = 1.sp), maxLines = 1)
-    }
-}
-
-/** "M-Track Duo" -> "DUO": last word if it's short, else the first five letters. */
 fun shortDeviceName(name: String): String {
     val short = name.split(" ").lastOrNull()?.takeIf { it.length in 2..5 }
         ?: name.take(5).trimEnd()

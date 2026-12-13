@@ -449,7 +449,7 @@ class SongController(
             saveFlow.filterNotNull().collectLatest {
                 try {
                     saveStatus = "Saving…"
-                    store.save(projectDir, it)
+                    synchronized(store) { if(song==it) store.save(projectDir, it) }
                     saveStatus = "Saved"
                 } catch (e: Exception) {
                     saveStatus = "Save failed"
@@ -535,6 +535,24 @@ class SongController(
                 meters[id] = peak
             }
         }
+    }
+
+    internal fun flushProject():Boolean = try {
+        store.save(projectDir,song)
+        saveStatus="Saved"
+        true
+    } catch(e:Exception) {
+        saveStatus="Save failed"
+        message="Could not save. Check storage before switching projects."
+        false
+    }
+
+    internal fun canLeave():Boolean {
+        if(status.recording || status.recPending || importing || exporting) {
+            message="Finish recording, import or export before switching projects"
+            return false
+        }
+        return flushProject()
     }
 
     fun stop() {

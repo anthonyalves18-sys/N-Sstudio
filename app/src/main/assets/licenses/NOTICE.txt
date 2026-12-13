@@ -1,8 +1,9 @@
-NôS Studio 0.9.1 derives from PAW, under GNU GPL version 3.
-Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/studio-0.9.1
+NôS Studio 0.9.2 derives from PAW, under GNU GPL version 3.
+Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/desktop-0.9.2
 YIN detector adapted from aubio src/pitch/pitchyin.c (ad5cf975aed08cc4562dd008cf9f83b12b82ffb8)
 Copyright (C) 2003-2009 Paul Brossier <piem@aubio.org>, GPL-3.0-or-later.
 Signalsmith Stretch 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da and
 Signalsmith Linear 7bb1c8f36794d6980080ce817c91f8da8fe56a66, MIT (licenses included).
 Relative knob gestures adapted from compose-audio-controls (MIT, see compose-audio-controls.txt).
 Manrope and IBM Plex Mono (SIL Open Font License 1.1, see Manrope-OFL.txt and Plex-OFL.txt).
+Lucide vector icons bc3f40176b3c9a1a1a926652a1c4de414d8d6356, ISC and Feather MIT. See Lucide.txt.
