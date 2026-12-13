@@ -7,3 +7,5 @@ Signalsmith Linear 7bb1c8f36794d6980080ce817c91f8da8fe56a66, MIT (licenses inclu
 Relative knob gestures adapted from compose-audio-controls (MIT, see compose-audio-controls.txt).
 Manrope and IBM Plex Mono (SIL Open Font License 1.1, see Manrope-OFL.txt and Plex-OFL.txt).
 Lucide vector icons bc3f40176b3c9a1a1a926652a1c4de414d8d6356, ISC and Feather MIT. See Lucide.txt.
+OkHttp 4.12.0 and transitive Okio (Square, Inc.), Apache License 2.0.
+https://github.com/square/okhttp and https://github.com/square/okio

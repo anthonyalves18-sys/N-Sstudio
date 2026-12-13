@@ -129,3 +129,27 @@ internal suspend fun excerpt(file:File,span:Span):ByteArray {
     }
     return output.array()
 }
+
+internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
+    val job=currentCoroutineContext()
+    val data=Engine.offlineProfile(file.absolutePath,voice) {!job.isActive}
+    job.ensureActive()
+    guard(data!=null && data.isNotEmpty(),"Offline analysis failed.")
+    val peak=data!![0].toDouble()
+    val metrics=org.json.JSONObject(base.metrics).put("estimated4xPeakDBTP",rounded(db(peak*peak)))
+    if(voice) {
+        val rows=org.json.JSONArray()
+        for(i in 1 until data.size step 20) {
+            val frames=data.slice(i until minOf(i+20,data.size))
+            val hz=frames.filter {it>0}.sorted()
+            if(hz.isEmpty()) {rows.put(org.json.JSONObject.NULL);continue}
+            val steps=frames.zipWithNext().filter {(a,b)->a>0 && b>0}
+                .map {(a,b)->abs(1200*log2(b/a))}.sorted()
+            rows.put(org.json.JSONArray(listOf(hz[hz.size/2].roundToInt(),hz.size,
+                steps.getOrNull(steps.size/2)?.roundToInt() ?: -1)))
+        }
+        metrics.put("pitchPerSecond_medianHz_voiced50msCount_medianAbsStepCents",rows)
+    }
+    return base.copy(metrics=metrics.toString())
+}
+internal fun Reading.estimatedPeakDB():Double=org.json.JSONObject(metrics).optDouble("estimated4xPeakDBTP",db(peak*peak))

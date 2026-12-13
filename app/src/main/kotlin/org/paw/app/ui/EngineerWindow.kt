@@ -17,6 +17,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import org.paw.app.*
+import org.paw.app.R
 import java.util.Date
 
 @Composable
@@ -181,6 +182,7 @@ private fun stamp(frames:Long):String {
     Text("Matched previews attenuate each cached print to the quietest integrated loudness. Switch versions to continue at the same position.",style=DimStyle)
     for(v in report.versions) {
         Text(v.name+"   %.1f LUFS   %.2f dBFS sample peak".format(v.reading.lufs,20*kotlin.math.log10(v.reading.peak.coerceAtLeast(1e-6))),style=MonoStyle)
+        Text("Estimated peak %.2f dBTP  ·  %d near-rail frames".format(v.reading.estimatedPeakDB(),v.reading.clipped),style=DimStyle)
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             AppButton(if(d.listening==v.name) "Stop" else "Listen",{d.audition(v)},enabled=v.file.isFile,filled=d.listening==v.name)
             AppButton("Restore settings",{d.restore(v)})

@@ -38,7 +38,7 @@ class EngineerTest {
         "regions" to JSONArray()),300,40)
     private val bounce=Bounce {s,f,_->tone(f,s.tracks.first().gain*s.master.gain)}
     private fun runner(provider:Provider,mode:Mission=Mission.Mix,render:Bounce=bounce)=SessionRunner(song,catalog,
-        Brief(mode,"natural",null,true),Budget(Limits(),provider),dir,render) {}
+        Brief(mode,"natural",null,true),Budget(Limits(),provider),dir,render,{})
     @Test fun meterAndAudio()=runBlocking {
         val f=File(dir,"signal.wav")
         tone(f)

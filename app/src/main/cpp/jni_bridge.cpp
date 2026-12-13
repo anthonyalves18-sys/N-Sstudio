@@ -465,3 +465,17 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_eqResponse(
     if (result) env->SetFloatArrayRegion(result,0,181,curve);
     return result;
 }
+
+#include "OfflineProfile.h"
+extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_offlineProfile(
+        JNIEnv* env,jobject,jstring path,jboolean voice,jobject stop) {
+    auto method=env->GetMethodID(env->GetObjectClass(stop),"getAsBoolean","()Z");
+    if(!method) return nullptr;
+    try {
+        std::vector<float> data;
+        if(!profile::analyze(toStdString(env,path),voice,data,[=]{return env->CallBooleanMethod(stop,method);})) return nullptr;
+        auto out=env->NewFloatArray(data.size());
+        if(out) env->SetFloatArrayRegion(out,0,data.size(),data.data());
+        return out;
+    } catch(...) {return nullptr;}
+}

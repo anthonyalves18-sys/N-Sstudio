@@ -3,6 +3,7 @@ package org.paw.app
 import androidx.compose.runtime.Immutable
 
 object Engine {
+    external fun offlineProfile(path:String,voice:Boolean,stop:java.util.function.BooleanSupplier):FloatArray?
     external fun eqResponse(settings: FloatArray, rate: Int): FloatArray
     external fun compression(gen: Long, trackId: Int, index: Int): Float
     external fun tuneTake(input: String, output: String, settings: FloatArray, mix: Float, stop: java.util.function.BooleanSupplier): FloatArray?
