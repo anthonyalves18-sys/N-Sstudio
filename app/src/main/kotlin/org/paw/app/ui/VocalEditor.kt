@@ -108,7 +108,7 @@ private fun ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
             val current=selection
             if(current!=null && b>a) selection=current.copy(start=a,end=b,midi=quantize(m))
         })
-    Text(if(data==null) "Source only · waiting for current output" else
+    Text(if(fx.bypass || fx.mix==0f) "Dry playback" else if(data==null) "Waiting for current output" else
         "Slate source   ·   Cyan measured output   ·   Dashed target",style=DimStyle)
     if(r==null) {
         Text("Tap a voiced phrase to select it. Pinch to zoom and drag to pan.",style=BodyStyle)
@@ -116,15 +116,6 @@ private fun ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
     }
     Text((if(r==saved) "Locked   " else "Draft   ")+noteLabel(r.midi)+
         "   %.2f – %.2f s".format((r.start-start).toFloat()/sr,(r.end-start).toFloat()/sr),style=MonoStyle)
-    Choice("Gesture",listOf("Pan / zoom","Start","End","Pitch"),mode) { mode=it }
-    if(mode==1 || mode==2) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        for(d in listOf(-1,1)) AppButton(if(d<0) "−10 ms" else "+10 ms",{
-            val diff=d*sr/100L
-            if(mode==1 && r.end>start) selection=r.copy(start=(r.start+diff).coerceIn(start,r.end-1))
-            if(mode==2 && r.start<end) selection=r.copy(end=(r.end+diff).coerceIn(r.start+1,end))
-        })
-    }
-    Choice("Snap",listOf("Scale","Chromatic","Free"),snap) { snap=it }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         for(d in listOf(-1,1)) AppButton(if(d<0) "↓" else "↑",{
             val m=if(snap==2) (r.midi+d*.1f).coerceIn(24f,96f)
@@ -135,8 +126,18 @@ private fun ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,sr:Int) {
         AppButton("Reset",{
             c.editPitch(t.id,t.pitchRegions.filterNot { it==saved })
             select(null)
+            mode=0
         },padding=8.dp)
     }
+    Choice("Gesture",listOf("Pan / zoom","Start","End","Pitch"),mode) { mode=it }
+    if(mode==1 || mode==2) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        for(d in listOf(-1,1)) AppButton(if(d<0) "−10 ms" else "+10 ms",{
+            val diff=d*sr/100L
+            if(mode==1 && r.end>start) selection=r.copy(start=(r.start+diff).coerceIn(start,r.end-1))
+            if(mode==2 && r.start<end) selection=r.copy(end=(r.end+diff).coerceIn(r.start+1,end))
+        })
+    }
+    Choice("Snap",listOf("Scale","Chromatic","Free"),snap) { snap=it }
     Text("Shifts are limited to one octave. Arrows lock a new note. Drag in Start, End or Pitch mode, then tap Lock. Edits affect all uses of this take on this track.",style=DimStyle)
     Choice("Strength",listOf("0%","25%","50%","75%","100%"),r.strength/25) { lock(r.copy(strength=it*25)) }
     val timings=listOf(10,30,70,120,200,350)

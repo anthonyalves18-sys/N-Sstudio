@@ -129,6 +129,7 @@ fun Toggle(
 ) {
     val tint = if (on) Colors.text else Colors.dim
     val light = when (color) {
+        Colors.dim -> Ceramic.silver
         Colors.red -> Ceramic.red
         Colors.warn -> Ceramic.amber
         Colors.green -> Ceramic.green
