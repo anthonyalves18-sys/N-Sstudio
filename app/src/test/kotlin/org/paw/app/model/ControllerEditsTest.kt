@@ -400,4 +400,27 @@ class ControllerEditsTest {
         assertTrue(runCatching {store.saveAs(src,song(),"Original")}.isFailure)
         store.root.deleteRecursively()
     }
+    @Test fun engineerRecallUsesSingleUndoAndLeavesRecordingSettings() {
+        val until=System.currentTimeMillis()+5000
+        while(c.catalog.isEmpty() && System.currentTimeMillis()<until) {idle();Thread.sleep(10)}
+        val original=c.song
+        val eq=c.catalog.first {it.id=="builtin:paw_eq3"}
+        val track=original.track(1)!!.copy(gain=.78f,pan=.35f,armed=true,
+            effects=listOf(Effect(eq.id,eq.ports.map {it.def})))
+        val next=original.withTrack(track).copy(master=original.master.copy(gain=.86f))
+        val version=org.paw.app.Version("Trial",next,c.projectDir,org.paw.app.Reading(-16.0,.8,0L,"{}"))
+        c.recall(version)
+        assertFalse(c.song.track(1)!!.armed)
+        assertEquals(eq.id,c.song.track(1)!!.effects.single().pluginId)
+        assertEquals(.86f,c.song.master.gain)
+        c.undo()
+        assertEquals(original,c.song)
+        c.redo()
+        assertEquals(.78f,c.song.track(1)!!.gain)
+        assertEquals(.86f,c.song.master.gain)
+        val current=c.song
+        val invalid=next.withTrack(track.copy(clips=listOf(Clip(888,"unknown.wav",0,4800,0))))
+        assertTrue(runCatching { c.recall(version.copy(song=invalid)) }.isFailure)
+        assertEquals(current,c.song)
+    }
 }

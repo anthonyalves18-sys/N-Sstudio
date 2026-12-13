@@ -152,4 +152,22 @@ class EngineerTest {
         assertEquals(original.tracks.first().effects,undo.tracks.first().effects)
         assertTrue(rejections(original,accepted,undo,catalog).isEmpty())
     }
+
+    @Test fun streamRoundTrip() {
+        val bytes=ByteArray(53002) {it.toByte()}
+        for(sounds in listOf(emptyList(),listOf(Sound("音",bytes),Sound("B",byteArrayOf(1))))) {
+            val request=AudioRequest("quote \" and slash /",sounds,decisionSchema)
+            val data=okio.Buffer()
+            request.writeTo(data)
+            assertEquals(data.size,request.contentLength())
+            val root=JSONObject(data.readUtf8())
+            val parts=root.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+            assertEquals(1+2*sounds.size,parts.length())
+            sounds.forEachIndexed {i,s ->
+                val content=parts.getJSONObject(2*i+2).getJSONObject("inlineData")
+                assertEquals("audio/wav",content.getString("mimeType"))
+                assertArrayEquals(s.bytes,android.util.Base64.decode(content.getString("data"),android.util.Base64.DEFAULT))
+            }
+        }
+    }
 }

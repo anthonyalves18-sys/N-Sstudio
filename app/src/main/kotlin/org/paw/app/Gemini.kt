@@ -14,7 +14,6 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -78,7 +77,7 @@ internal class Budget(val limits:Limits,val provider:Provider,val log:(Int,Int,D
     fun summary()="%d requests · %d in / %d out · est. USD %.4f".format(count,input,output,cost)
     suspend fun call(prompt:String,sounds:List<Sound>,schema:JSONObject):JSONObject {
         val m=limits.model
-        val textBytes=prompt.toByteArray().size+schema.toString().toByteArray().size
+        val textBytes=prompt.toByteArray().size+schema.toString().toByteArray().size+sounds.sumOf {it.label.toByteArray().size+96}
         val audio=sounds.sumOf {it.bytes.size.toLong()}
         guard(textBytes<300000 && audio*4/3+textBytes*2+20000<19000000,"Request too large. Choose a shorter region.")
         val estimate=((textBytes+4096+audio/1000)*m.input+8192*m.output)/1e6
@@ -99,6 +98,31 @@ internal class Budget(val limits:Limits,val provider:Provider,val log:(Int,Int,D
     }
 }
 
+// Encode in multiples of three so padding occurs only at the end of each WAV.
+// Avoid retaining an additional full request, Base64 strings and JSON copies on Android.
+internal class AudioRequest(prompt:String,private val sounds:List<Sound>,schema:JSONObject):RequestBody() {
+    private val head=("{\"contents\":[{\"role\":\"user\",\"parts\":["+obj("text" to prompt)).toByteArray()
+    private val labels=sounds.map {
+        (","+obj("text" to it.label)+",{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"").toByteArray()
+    }
+    private val tail=("]}],\"generationConfig\":"+obj("responseMimeType" to "application/json",
+        "responseJsonSchema" to schema,"maxOutputTokens" to 8192)+"}").toByteArray()
+    override fun contentType()="application/json; charset=utf-8".toMediaType()
+    override fun contentLength()=head.size.toLong()+tail.size+labels.sumOf {it.size}+
+        sounds.sumOf {((it.bytes.size+2L)/3)*4+3}
+    override fun writeTo(sink:okio.BufferedSink) {
+        sink.write(head)
+        sounds.forEachIndexed { i,s ->
+            sink.write(labels[i])
+            for(at in s.bytes.indices step 24576) {
+                sink.write(Base64.encode(s.bytes,at,minOf(24576,s.bytes.size-at),Base64.NO_WRAP))
+            }
+            sink.writeUtf8("\"}}")
+        }
+        sink.write(tail)
+    }
+}
+
 internal class Gemini(private val token:String,private val model:Model):Provider {
     companion object {
         private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
@@ -115,17 +139,10 @@ internal class Gemini(private val token:String,private val model:Model):Provider
         }
     }
     override suspend fun ask(prompt:String,sounds:List<Sound>,schema:JSONObject):Answer {
-        val parts=JSONArray().put(obj("text" to prompt))
-        for(s in sounds) {
-            parts.put(obj("text" to s.label))
-            parts.put(obj("inlineData" to obj("mimeType" to "audio/wav","data" to Base64.encodeToString(s.bytes,Base64.NO_WRAP))))
-        }
-        val payload=obj("contents" to JSONArray().put(obj("role" to "user","parts" to parts)),
-            "generationConfig" to obj("responseMimeType" to "application/json","responseJsonSchema" to schema,
-                "maxOutputTokens" to 8192)).toString().toByteArray()
-        guard(payload.size<19000000,"Audio request too large.")
+        val payload=AudioRequest(prompt,sounds,schema)
+        guard(payload.contentLength()<19000000,"Audio request too large.")
         val req=Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models/"+model.code+":generateContent")
-            .header("x-goog-api-key",token).post(payload.toRequestBody("application/json".toMediaType())).build()
+            .header("x-goog-api-key",token).post(payload).build()
         return suspendCancellableCoroutine { cont ->
             val call=client.newCall(req)
             cont.invokeOnCancellation { call.cancel() }
