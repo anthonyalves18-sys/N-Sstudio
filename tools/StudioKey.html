@@ -1,0 +1,25 @@
+<!doctype html><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Studio key</title>
+<style>body{background:#121824;color:white;font:18px/1.5 system-ui;margin:8vw auto;padding:20px;max-width:420px}button{font:inherit;padding:14px;border-radius:12px;background:#aaf0d0}textarea{width:95%;height:80px}</style>
+<h1>NôS Studio</h1>
+<p>One-time setup. Generate once, then save a copy in your password manager. Keep it private. Never paste it in chat or a public file.</p>
+<button id="make">Create private key</button>
+<p id="status" role="status"></p>
+<section hidden><textarea readonly spellcheck="false" aria-label="Private key"></textarea>
+<button id="copy">Copy key</button>
+<p>In GitHub Actions secrets, use the name <b>STUDIO_KEY</b> and paste the key into Secret. Clear clipboard history afterwards.</p></section>
+<script>
+const field=document.querySelector('textarea'), msg=document.querySelector('#status');
+document.querySelector('#make').onclick=async function(){
+ this.disabled=true;msg.textContent='Creating key on this device…';
+ try{
+ const key=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:3072,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ field.value=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('pkcs8',key.privateKey))));
+ document.querySelector('section').hidden=false;msg.textContent='Save this key before closing this page.';
+ }catch{msg.textContent='Open the downloaded file in Chrome.'}
+};
+document.querySelector('#copy').onclick=async()=>{
+ field.select();try{await navigator.clipboard.writeText(field.value);msg.textContent='Copied. Keep this key private.'}catch{msg.textContent='Use Copy on the selected text.'}
+};
+</script>
