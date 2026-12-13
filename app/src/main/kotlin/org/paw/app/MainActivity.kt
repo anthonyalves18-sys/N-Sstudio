@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -228,8 +227,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 LaunchedEffect(controller?.lastExport) {
-                    controller?.lastExport?.let { file ->
-                        shareWav(file)
+                    controller?.lastExport?.let { uri ->
+                        shareWav(uri)
                         controller?.lastExport = null
                     }
                 }
@@ -330,8 +329,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun shareWav(file: File) {
-        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+    private fun shareWav(uri: android.net.Uri) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "audio/wav"
             putExtra(Intent.EXTRA_STREAM, uri)

@@ -142,7 +142,7 @@ class SongController(
      *  a clip selects its track too. */
     var selectedTrack: Int? by mutableStateOf(null)
     var exporting: Boolean by mutableStateOf(false)
-    var lastExport: File? by mutableStateOf(null)
+    var lastExport: android.net.Uri? by mutableStateOf(null)
 
     // ---- undo / redo ----
     // Snapshots of the immutable Song; cheap because every edit is a copy()
@@ -1691,37 +1691,49 @@ class SongController(
 
     // ---- mixdown ----
 
-    suspend fun exportMixdown(): File? {
-        if (exporting) return null
+    suspend fun exportMixdown(filename: String = suggestedName(song.name)): android.net.Uri? {
+        if (exporting || status.recording || status.recPending) return null
+        val name = exportName(filename) ?: return null
+        val snapshot = song
         exporting = true
         try {
-            return withContext(Dispatchers.IO) {
-                Engine.mixdownBegin()
-                val bank = bankOf(song)
-                val hits = hitsOf(song, bank)
-                Engine.mixdownSetSampler(
-                    IntArray(bank.size) { bank[it].first },
-                    Array(bank.size) { absPath(bank[it].second.take) },
-                    LongArray(bank.size) { bank[it].second.srcStart },
-                    LongArray(bank.size) { bank[it].second.length },
-                    hits.frames, hits.samples, hits.velocities,
-                )
-                for (t in song.tracks) mixdownAdd(t, isMaster = false)
-                mixdownAdd(song.master, isMaster = true)
-                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                val out = File(store.mixdownDir(projectDir), "${song.name}-$stamp.wav")
-                val err = Engine.mixdownRun(song.sampleRate, out.absolutePath)
-                if (err.isNotEmpty()) {
-                    withContext(Dispatchers.Main) { message = err }
-                    null
-                } else {
-                    withContext(Dispatchers.Main) { lastExport = out }
-                    out
+            val uri = withContext(Dispatchers.IO) {
+                val out = File.createTempFile("mix-", ".wav", context.cacheDir)
+                try {
+                    renderSong(snapshot, out)
+                    publishWav(context.contentResolver, out, name)
+                } finally {
+                    out.delete()
                 }
             }
+            lastExport = uri
+            message = "Saved to Music/NôS Studio"
+            return uri
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            message = "Export failed. Check available space and try again."
+            return null
         } finally {
             exporting = false
         }
+    }
+
+    private fun renderSong(song: Song, out: File) {
+        Engine.mixdownBegin()
+        val bank = bankOf(song)
+        val hits = hitsOf(song, bank)
+        Engine.mixdownSetSampler(
+            IntArray(bank.size) { bank[it].first },
+            Array(bank.size) { absPath(bank[it].second.take) },
+            LongArray(bank.size) { bank[it].second.srcStart },
+            LongArray(bank.size) { bank[it].second.length },
+            hits.frames, hits.samples, hits.velocities,
+        )
+        for (t in song.tracks) mixdownAdd(t, isMaster = false)
+        mixdownAdd(song.master, isMaster = true)
+        val err = Engine.mixdownRun(song.sampleRate, out.absolutePath)
+        if (err.isNotEmpty()) throw java.io.IOException(err)
     }
 
     private fun mixdownAdd(track: Track, isMaster: Boolean) {

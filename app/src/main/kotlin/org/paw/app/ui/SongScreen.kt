@@ -310,6 +310,33 @@ private fun SongTopBar(
     val song = controller.song
     val scope = rememberCoroutineScope()
     val hasAudio = remember(song) { song.endFrame > 0 }
+    var filename by remember(controller) { mutableStateOf<String?>(null) }
+    val canExport = hasAudio && !controller.exporting && !controller.status.recording && !controller.status.recPending
+    filename?.let { input ->
+        val valid = org.paw.app.exportName(input)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { filename = null },
+            title = { Text("Export entire song") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = input, onValueChange = { filename = it }, singleLine = true,
+                    label = { Text("WAV filename") }, isError = valid == null,
+                    supportingText = {
+                        Text(if (valid == null) "Choose a valid filename" else "Music/NôS Studio/$valid")
+                    },
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(enabled = valid != null && canExport, onClick = {
+                    filename = null
+                    scope.launch { controller.exportMixdown(input) }
+                }) { Text("Save and share") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { filename = null }) { Text("Cancel") }
+            },
+        )
+    }
     var menuOpen by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
 
@@ -356,8 +383,8 @@ private fun SongTopBar(
             Box(contentAlignment = Alignment.Center) {
                 IconButton(
                     ShareGlyph,
-                    enabled = hasAudio && !controller.exporting,
-                    onClick = { scope.launch { controller.exportMixdown() } },
+                    enabled = canExport,
+                    onClick = { filename = org.paw.app.suggestedName(song.name) },
                 )
                 // Export runs for a while on a long song; the button itself says so.
                 if (controller.exporting) ExportSpinner()
