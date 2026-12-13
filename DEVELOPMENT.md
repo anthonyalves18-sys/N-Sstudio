@@ -2,11 +2,17 @@
 
 Reviewed 2026-12-13 against [main at cc210ed](https://github.com/anthonyalves18-sys/N-Sstudio/tree/cc210ed0f3d6bb036838755f8ce78af8b9573a25). This is a planning baseline. Release boundaries below are recommendations.
 
-## 0.8.0 device candidate (8)
+## 0.9.0 Ceramic Edition
+
+Development on ceramic-0.9 follows [the design system](DESIGN_SYSTEM.md). The priority is the workspace, transport, plugin windows, mixer, preset browser and adaptive phone layouts.
+
+## 0.8.0 stable (8)
+
+Owner-reported Galaxy Z Fold6 acceptance passed 14/14, including installation, retained projects, pitch correction, EQ, de-essing, saturation, compressor meter, WAV export and render performance. Vocal Tune scored 9/10 subjectively relative to BandLab. Objective accuracy on recorded vocals remains unverified. [Stable tag](https://github.com/anthonyalves18-sys/N-Sstudio/tree/v0.8.0) preserves 1fb738d from [the signed build](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49058255269). Recovery after upgrade requires a same-signer rebuild with a higher version code. Never uninstall to roll back.
 
 See the [DSP review, sources, timing and test results](docs/dsp-0.8.md). The recording path and version 1 song and preset formats remain in place. Vocal Tune is an experimental offline first slot. The seven-band parametric EQ, de-esser and saturation are stereo LADSPA effects. The compressor reports gain reduction. Use the existing chain library, undo, bypass, wet mix and WAV export.
 
-### Fold6 acceptance pending
+### Fold6 regression checklist
 
 1. Back up 0.7 projects and install as an update. Stop if the installer asks to remove the app. Open an old project and saved preset, then work on a duplicate.
 2. Try an isolated low vocal, breaths, S sounds, vibrato, slides and fast notes. Compare bypass, gentle tuning, hard tuning and formant compensation. Wait for the note display. Check note targets, timing against a click, seek, loops, splits and the end of an exported song.
