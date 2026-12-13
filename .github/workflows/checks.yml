@@ -2,7 +2,7 @@ name: Studio checks
 
 on:
   push:
-    branches: [studio-signing]
+    branches: [studio-signing, ceramic-0.9]
 
 permissions:
   contents: read
@@ -47,3 +47,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash tools/check-audio.sh
+
+  previews:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-36" "cmake;3.31.5" "ndk;28.2.13676358"
+      - run: bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.CeramicSnapshots*'
+      - run: |
+          python3 -m venv /tmp/pics
+          /tmp/pics/bin/pip install pillow
+          /tmp/pics/bin/python tools/screenshot-review.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ceramic-screens
+          path: app/snapshots/*.png

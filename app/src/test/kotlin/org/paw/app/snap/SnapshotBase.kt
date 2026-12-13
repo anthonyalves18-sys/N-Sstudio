@@ -8,7 +8,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import org.paw.app.ui.StudioScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
@@ -93,7 +93,7 @@ abstract class SnapshotBase {
 
     protected fun content(body: @Composable () -> Unit) {
         compose.setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) { body() }
+            MaterialTheme(colorScheme = StudioScheme) { body() }
         }
     }
 

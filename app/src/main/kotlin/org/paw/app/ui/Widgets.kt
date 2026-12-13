@@ -36,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -80,13 +82,14 @@ fun AppButton(
     fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
     padding: Dp = 14.dp,
 ) {
-    val border = if (!enabled) Colors.line else if (filled) accent else accent.copy(alpha = 0.55f)
-    val tint = if (enabled) accent else Colors.dim.copy(alpha = 0.6f)
+    val border = if (filled && enabled) Ceramic.cyan else Colors.line
+    val tint = if (!enabled) Colors.dim.copy(alpha=.55f) else if (filled) Colors.text else accent
     Box(
         modifier
-            .heightIn(min = height)
+            .heightIn(min = maxOf(height, Dimens.touch))
+            .shadow(1.dp, ButtonShape)
             .clip(ButtonShape)
-            .background(if (filled && enabled) accent.copy(alpha = 0.18f) else Color.Transparent)
+            .background(if (filled && enabled) Ceramic.cyan else Colors.raised)
             .border(1.dp, border, ButtonShape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = padding),
@@ -117,13 +120,19 @@ fun Toggle(
     fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
     icon: (DrawScope.(Color) -> Unit)? = null,
 ) {
-    val tint = if (on) color else Colors.dim
+    val tint = if (on) Colors.text else Colors.dim
+    val light = when (color) {
+        Colors.red -> Ceramic.red
+        Colors.warn -> Ceramic.amber
+        Colors.green -> Ceramic.green
+        else -> Ceramic.cyan
+    }
     Box(
         modifier
             .defaultMinSize(minWidth = size, minHeight = size)
             .clip(ButtonShape)
-            .background(if (on) color.copy(alpha = 0.24f) else Colors.raised)
-            .border(1.dp, if (on) color else Colors.line, ButtonShape)
+            .background(if (on) light else Colors.raised)
+            .border(1.dp, if (on) light else Colors.line, ButtonShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
@@ -304,8 +313,9 @@ fun BackButton(label: String, onClick: () -> Unit) {
 
 /** Panel surface: the flat card every settings list sits on. */
 fun Modifier.panel(): Modifier = this
+    .shadow(2.dp, RoundedCornerShape(Dimens.section))
     .background(Colors.panel)
-    .border(1.dp, Colors.line)
+    .border(1.dp, Color.White, RoundedCornerShape(Dimens.section))
 
 /** Inline confirmation that replaces the control that asked for it. */
 @Composable
@@ -442,7 +452,7 @@ fun MiniSlider(
     val commit = androidx.compose.runtime.rememberUpdatedState(onCommit)
     Canvas(
         modifier
-            .then(if (vertical) Modifier.width(36.dp) else Modifier.height(36.dp))
+            .then(if (vertical) Modifier.width(Dimens.touch) else Modifier.height(Dimens.touch))
             .pointerInput(vertical, onReset != null) {
                 if (onReset != null) detectTapGestures(onDoubleTap = { reset.value?.invoke() })
             }
@@ -474,36 +484,28 @@ fun MiniSlider(
             },
     ) {
         val v = value.coerceIn(0f, 1f)
-        val trackW = 4.dp.toPx()
-        val thumbLong = 22.dp.toPx()
-        val thumbShort = 6.dp.toPx()
+        val rail = 6.dp.toPx()
+        val pad = minOf(12.dp.toPx(),size.minDimension/3)
+        val light = if (accent == Colors.accent) Ceramic.cyan else accent
+        val from = if (vertical) Offset(center.x,size.height-pad) else Offset(pad,center.y)
+        val to = if (vertical) Offset(center.x,pad) else Offset(size.width-pad,center.y)
+        val at = from + (to-from)*v
+        drawLine(Ceramic.slate,from,to,rail,StrokeCap.Round)
+        drawLine(light,from,at,rail,StrokeCap.Round)
+        if (centerTick) drawLine(Colors.dim,center-Offset(0f,pad*.7f),center+Offset(0f,pad*.7f),2f)
         if (vertical) {
-            val midX = size.width / 2f
-            val y = (1f - v) * size.height
-            drawLine(Colors.line, Offset(midX, 0f), Offset(midX, size.height), strokeWidth = trackW)
-            drawLine(accent.copy(alpha = 0.55f), Offset(midX, y), Offset(midX, size.height), strokeWidth = trackW)
-            drawRoundRect(
-                accent,
-                topLeft = Offset(midX - thumbLong / 2f, y - thumbShort / 2f),
-                size = Size(thumbLong, thumbShort),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(thumbShort / 2f),
-            )
-        } else {
-            val midY = size.height / 2f
-            val x = v * size.width
-            drawLine(Colors.line, Offset(0f, midY), Offset(size.width, midY), strokeWidth = trackW)
-            if (centerTick) {
-                val cx = size.width / 2f
-                drawLine(Colors.dim, Offset(cx, midY - 8.dp.toPx()), Offset(cx, midY + 8.dp.toPx()), strokeWidth = 2f)
+            for (i in 0..20) {
+                val y = pad+(size.height-2*pad)*i/20f
+                drawLine(Ceramic.slate,Offset(0f,y),Offset(if(i%5==0) pad*.8f else pad*.4f,y),1.dp.toPx())
             }
-            drawLine(accent.copy(alpha = 0.55f), Offset(0f, midY), Offset(x, midY), strokeWidth = trackW)
-            drawRoundRect(
-                accent,
-                topLeft = Offset(x - thumbShort / 2f, midY - thumbLong / 2f),
-                size = Size(thumbShort, thumbLong),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(thumbShort / 2f),
-            )
         }
+        val cap = if (vertical) Size(32.dp.toPx(),22.dp.toPx()) else Size(18.dp.toPx(),22.dp.toPx())
+        val start = at - Offset(cap.width/2,cap.height/2)
+        val radius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx())
+        drawRoundRect(Colors.text.copy(alpha=.2f),start+Offset(0f,2.dp.toPx()),cap,radius)
+        drawRoundRect(Brush.verticalGradient(listOf(Color.White,Colors.bg,Ceramic.silver),start.y,start.y+cap.height),start,cap,radius)
+        val mark = if (vertical) Offset(cap.width*.4f,0f) else Offset(0f,cap.height*.3f)
+        drawLine(Colors.text,at-mark,at+mark,1.5.dp.toPx())
     }
 }
 

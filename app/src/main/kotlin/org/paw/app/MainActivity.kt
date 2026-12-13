@@ -12,7 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import org.paw.app.ui.StudioScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
         val prefs = AppPrefs.of(this)
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            MaterialTheme(colorScheme = StudioScheme) {
                 var nav by remember { mutableStateOf<Nav>(Nav.Projects) }
                 var controller by remember { mutableStateOf<SongController?>(null) }
                 // Empty until songs from older installs have moved out of the
