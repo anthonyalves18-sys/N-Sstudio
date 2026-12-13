@@ -4,7 +4,16 @@ Reviewed 2026-12-13 against [main at cc210ed](https://github.com/anthonyalves18-
 
 ## 0.9.0 Ceramic Edition
 
-Development on ceramic-0.9 follows [the design system](DESIGN_SYSTEM.md). The priority is the workspace, transport, plugin windows, mixer, preset browser and adaptive phone layouts.
+[Design system](DESIGN_SYSTEM.md) · [11 screenshots, usage and Fold6 test plan](docs/ceramic/README.md) · [Automated checks](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49106800487)
+
+Candidate 7e66064 on ceramic-0.9 moves transport above the editor, adds adjustable lanes, save feedback, track and waveform colors, floating FX editors, curved pan, mixer strips and a searchable preset library. It retains the project and preset formats, native audio engine, DSP, synchronization and WAV mixdown. Appearance metadata is local to the installation. The window uses a translucent dim layer to avoid continuous blur. Live spectrum, automation and extra export modes remain deferred.
+
+Review found hidden mix toggles on the cover display and offscreen parameter values on the landscape compressor. The revised screenshots show both. The preview suite uses simulated devices and fixture data. Host audio checks exercise effects, engine, sampler and tuning with synthetic signals. Fold6 installation, audio continuity, update preservation, touch ergonomics and DeX performance still require physical testing.
+
+The debug and release builds, model and UI tests, screenshot suite, navigation and color persistence regression, and native sanity checks passed. [Signed APK workflow](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49106810135) verified com.anthonyalves.nosstudio version 0.9.0 (9) with the pinned production certificate. The separate build check uses a disposable test key. Only install the [Studio-signed artifact](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49106810135/artifacts/16673850046).
+
+- Signing certificate SHA-256 `f8eadc2b71fe69a4c2935a4654e0b348a2ef7f53e6528345b9fb67a122f62564`
+- Studio.apk SHA-256 `ae60e68aaf3df4c397e42d8dfadacea88a974a51327159759ee492ee0b0f9de7`
 
 ## 0.8.0 stable (8)
 
