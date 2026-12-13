@@ -52,15 +52,19 @@ internal class Tuning(private val dir: File, private val project: File) {
     }
     fun changed(track: Track) = requests[track.id] != track.request()
 
+    fun forget(id: Int) {
+        jobs.remove(id)?.cancel()
+        requests.remove(id)
+        rendered.remove(id)?.values?.forEach { retire(it.file) }
+        failed.remove(id)
+    }
+
     fun update(track: Track, scope: CoroutineScope?, refresh: () -> Unit) {
         if (scope == null) return
         val id = track.id
         val request = track.request()
         if (requests[id] == request) return
-        jobs.remove(id)?.cancel()
-        requests.remove(id)
-        rendered.remove(id)?.values?.forEach { retire(it.file) }
-        failed.remove(id)
+        forget(id)
         if (request == null) return
         requests[id] = request
         jobs[id] = scope.launch {
@@ -118,7 +122,7 @@ internal class Tuning(private val dir: File, private val project: File) {
 
     fun indicator(track: Track, frame: Long): String {
         val id = track.id
-        if (track.request() == null) return "Dry"
+        if (id !in requests) return "Dry"
         if (failed[id] == true) return "Render failed · bypass or change settings to retry"
         val map = rendered[id] ?: return "Rendering · dry playback until ready"
         val clip = track.clips.lastOrNull { frame >= it.start && frame < it.end }

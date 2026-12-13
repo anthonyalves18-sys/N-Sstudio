@@ -22,7 +22,8 @@ internal fun ReductionMeter(controller: SongController, trackId: Int, index: Int
     var reduction by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(controller, trackId, index) {
         while (true) {
-            val gain = controller.compressorGain(trackId, index)
+            val gain = if (controller.status.transport == org.paw.app.TRANSPORT_STOPPED) 1f
+                else controller.compressorGain(trackId, index)
             reduction = (-20f * log10(gain.coerceIn(.00001f, 1f)))
             delay(66)
         }

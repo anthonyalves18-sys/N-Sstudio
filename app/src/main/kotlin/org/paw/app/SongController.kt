@@ -184,7 +184,10 @@ class SongController(
         val prev = song
         val s = snapshot.keepingSettingsOf(prev)
         // Tracks present in the engine but absent in the snapshot must go.
-        for (t in prev.tracks) if (s.track(t.id) == null) Engine.removeTrack(gen, t.id)
+        for (t in prev.tracks) if (s.track(t.id) == null) {
+            Engine.removeTrack(gen, t.id)
+            tuning.forget(t.id)
+        }
         song = s
         saveFlow.value = s
         for (t in s.tracks) syncDiff(prev.track(t.id), t)
@@ -825,6 +828,7 @@ class SongController(
         // are untouched, and undo brings the track back whole.
         commit(song.copy(tracks = song.tracks.filterNot { it.id == trackId }))
         Engine.removeTrack(gen, trackId)
+        tuning.forget(trackId)
         if (selectedClip?.first == trackId) selectedClip = null
         if (selectedTrack == trackId) selectedTrack = null
     }

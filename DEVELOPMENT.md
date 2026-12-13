@@ -2,6 +2,17 @@
 
 Reviewed 2026-12-13 against [main at cc210ed](https://github.com/anthonyalves18-sys/N-Sstudio/tree/cc210ed0f3d6bb036838755f8ce78af8b9573a25). This is a planning baseline. Release boundaries below are recommendations.
 
+## 0.8.0 device candidate (8)
+
+See the [DSP review, sources, timing and test results](docs/dsp-0.8.md). The recording path and version 1 song and preset formats remain in place. Vocal Tune is an experimental offline first slot. The seven-band parametric EQ, de-esser and saturation are stereo LADSPA effects. The compressor reports gain reduction. Use the existing chain library, undo, bypass, wet mix and WAV export.
+
+### Fold6 acceptance pending
+
+1. Back up 0.7 projects and install as an update. Stop if the installer asks to remove the app. Open an old project and saved preset, then work on a duplicate.
+2. Try an isolated low vocal, breaths, S sounds, vibrato, slides and fast notes. Compare bypass, gentle tuning, hard tuning and formant compensation. Wait for the note display. Check note targets, timing against a click, seek, loops, splits and the end of an exported song.
+3. Drag each EQ band, type exact values, change types and bypass bands. Verify meter movement and release, sibilance reduction and drive at matched loudness.
+4. Save a mixed chain, paste, undo, reload and export. Fold and unfold, record a punch-in during normal playback and check raw recordings. Watch storage, warmth, glitches and time to finish a long render.
+
 ## 0.7.0 stable (7)
 
 The owner confirmed 14 of 14 physical acceptance tests passed on Samsung Galaxy Z Fold6 with zero failures, including the final two outstanding checks. [Stable source tag](https://github.com/anthonyalves18-sys/N-Sstudio/tree/v0.7.0) points at e320b76. [Signed build](https://github.com/anthonyalves18-sys/N-Sstudio/actions/runs/49055143560) artifacts can expire. Android blocks normal downgrades. For recovery rebuild the tag with the same signer and a version code above the installed build. Restore copies of pre-upgrade projects, never uninstall to downgrade.
@@ -18,7 +29,7 @@ Studio installs separately as `com.anthonyalves.nosstudio` and uses Documents/NÃ
 
 Generate a private RSA key once using a trusted local copy of tools/StudioKey.html. Back up its value offline in encrypted storage and place it only in the GitHub Actions secret STUDIO_KEY. Do not put it in commits, logs or issue comments. Restrict repository write access to trusted maintainers. Review the workflow and commit before dispatch.
 
-On studio-signing, manually dispatch android-apk.yml on that branch to invoke the signed workflow. On main after integration, use studio.yml directly. Archive the verified public certificate SHA-256 and APK checksum from the first successful run. Configure the STUDIO_CERT_SHA256 Actions variable before subsequent builds to reject a changed signer. Preserve the certificate generation fields and increment versionCode for each update.
+On studio-signing, manually dispatch android-apk.yml on that branch to invoke the signed workflow. On main after integration, use studio.yml directly. Archive the verified public certificate SHA-256 and APK checksum from the first successful run. The release workflow pins the original public signer SHA-256 from the verified 0.7.0 build log. Update the manifest version assertion together with Gradle. Preserve the certificate generation fields and increment versionCode for each update.
 
 ## Baseline decisions and roadmap
 

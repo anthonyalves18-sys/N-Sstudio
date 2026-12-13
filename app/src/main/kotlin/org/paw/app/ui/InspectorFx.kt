@@ -47,7 +47,7 @@ internal fun InspectorFxTab(controller: SongController, trackId: Int, modifier: 
     var picking by remember(trackId) { mutableStateOf(false) }
     PanelBody(modifier) {
         if (picking) {
-            EffectPicker(controller, onPick = { plugin ->
+            EffectPicker(controller, track, onPick = { plugin ->
                 controller.addEffect(trackId, plugin)
                 picking = false
             }, onCancel = { picking = false })
@@ -77,12 +77,14 @@ internal fun InspectorFxTab(controller: SongController, trackId: Int, modifier: 
 }
 
 @Composable
-private fun EffectPicker(controller: SongController, onPick: (PluginInfo) -> Unit, onCancel: () -> Unit) {
+private fun EffectPicker(controller: SongController, track: org.paw.app.model.Track, onPick: (PluginInfo) -> Unit, onCancel: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Add effect", style = NameStyle, modifier = Modifier.weight(1f))
         AppButton("Cancel", accent = Colors.dim, onClick = onCancel)
     }
-    val catalog = controller.catalog
+    val canTune = track.id != org.paw.app.model.MASTER_TRACK_ID &&
+        track.kind == org.paw.app.model.TRACK_AUDIO && track.effects.none { it.pluginId == TUNE }
+    val catalog = controller.catalog.filter { canTune || it.id != TUNE }
     if (catalog.isEmpty()) {
         Text("Scanning effects…", style = DimStyle, modifier = Modifier.padding(vertical = 12.dp))
         return
@@ -128,7 +130,7 @@ private fun PickRow(plugin: PluginInfo, onPick: (PluginInfo) -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            "${plugin.ports.size} controls · ${if (plugin.stereo) "stereo" else "mono"}",
+            if (plugin.id == TUNE) "Offline" else "${plugin.ports.size} controls · ${if (plugin.stereo) "stereo" else "mono"}",
             style = MonoDimStyle,
         )
         HSpace(12.dp)
@@ -171,14 +173,13 @@ private fun EffectCard(controller: SongController, trackId: Int, index: Int) {
         } else {
             if (plugin.id == TUNE) {
                 Text("Offline · first in chain · solo vocals", style = DimStyle)
-                Text(controller.tuneIndicator(track), style = MonoStyle)
+                TuneReading(controller, track)
             }
             if (plugin.id == "builtin:paw_comp") ReductionMeter(controller, trackId, index)
             if (plugin.id == "builtin:nos_eq7") {
                 Equalizer(controller, trackId, index, plugin, effect)
-            } else
-            plugin.ports.forEachIndexed { portIndex, port ->
-                if (plugin.id == TUNE && portIndex in listOf(0, 1, 6)) {
+            } else plugin.ports.forEachIndexed { portIndex, port ->
+                if (plugin.id == TUNE && (portIndex < 2 || portIndex == 6)) {
                     if (portIndex == 0 && effect.values[1] == 0f) return@forEachIndexed
                     val choices = when (portIndex) {
                         0 -> notes
@@ -434,4 +435,9 @@ internal fun Choice(label: String, choices: List<String>, current: Int, change: 
             }
         }
     }
+}
+
+@Composable
+private fun TuneReading(controller: SongController, track: org.paw.app.model.Track) {
+    Text(controller.tuneIndicator(track), style = MonoStyle)
 }
