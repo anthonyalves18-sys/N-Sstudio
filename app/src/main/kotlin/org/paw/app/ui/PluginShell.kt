@@ -1,4 +1,7 @@
 package org.paw.app.ui
+import org.paw.app.TUNE
+import org.paw.app.notes
+import org.paw.app.scales
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -64,5 +67,64 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
 
 @Composable
 private fun PluginControls(c: SongController,track: Track,index: Int,plugin: PluginInfo,fx: Effect) {
-    plugin.ports.forEachIndexed { i,port -> PortRow(c,track.id,index,i,port,fx.values.getOrNull(i) ?: port.def) }
+    val id=track.id
+    when(plugin.id) {
+        "builtin:nos_eq7" -> {
+            Equalizer(c,id,index,plugin,fx)
+            return
+        }
+        "builtin:paw_comp" -> ReductionMeter(c,id,index)
+        TUNE -> {
+            TuneReading(c,track)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val wide=maxWidth>=492.dp
+                val choices: @Composable () -> Unit = {
+                    Column(Modifier.widthIn(max=300.dp)) {
+                        for(i in listOf(1,0,6)) {
+                            if(i==0 && fx.values[1]==0f) continue
+                            val options=when(i) {
+                                0 -> notes
+                                1 -> scales
+                                else -> listOf("Off","Preserve")
+                            }
+                            Choice(plugin.ports[i].name,options,fx.values[i].toInt()) {
+                                c.beginGesture()
+                                c.setEffectValue(id,index,i,it.toFloat())
+                            }
+                        }
+                    }
+                }
+                val strength: @Composable () -> Unit = {
+                    PortRow(c,id,index,2,plugin.ports[2],fx.values[2],if(wide) 144.dp else 124.dp)
+                }
+                if(wide) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.SpaceEvenly) { strength(); choices() }
+                else Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
+                    strength()
+                    choices()
+                }
+            }
+        }
+    }
+    val ports=if(plugin.id==TUNE) listOf(3,4,5) else plugin.ports.indices.toList()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val available=maxWidth
+        val cols=(maxWidth/124.dp).toInt().coerceIn(1,6)
+        val diameter=if(maxWidth>=480.dp) 96.dp else 84.dp
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            ports.chunked(cols).forEach { group ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                    group.forEach { i ->
+                        key(i) {
+                            Box(Modifier.width(available/group.size.coerceAtLeast(1)).padding(horizontal=2.dp),
+                                contentAlignment=Alignment.Center) {
+                                val port=plugin.ports[i]
+                                PortRow(c,id,index,i,port,fx.values.getOrNull(i) ?: port.def,diameter)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

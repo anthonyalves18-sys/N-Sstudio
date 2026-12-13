@@ -1,4 +1,6 @@
 package org.paw.app.ui
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -29,8 +31,8 @@ internal fun ReductionMeter(controller: SongController, trackId: Int, index: Int
         }
     }
     Text("Gain reduction  %.1f dB".format(reduction), style = MonoStyle)
-    Box(Modifier.fillMaxWidth().height(5.dp).background(Colors.line)) {
-        Box(Modifier.fillMaxWidth((reduction / 24f).coerceIn(0f, 1f)).height(5.dp).background(Colors.accent))
+    Box(Modifier.fillMaxWidth().height(14.dp).background(Colors.line)) {
+        Box(Modifier.fillMaxWidth((reduction / 24f).coerceIn(0f, 1f)).height(14.dp).background(Ceramic.cyan))
     }
 }
 
@@ -48,7 +50,7 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
     fun x(hz: Float) = log10(hz/20f)/3f
     fun y(db: Float) = (.5f-db/36f).coerceIn(0f,1f)
     Text("Filter response  ±18 dB · drag selected band", style = DimStyle)
-    Canvas(Modifier.fillMaxWidth().height(150.dp).background(Colors.panel)
+    Canvas(Modifier.fillMaxWidth().height(204.dp).background(Colors.panel)
         .pointerInput(id, index, band, type, v[base]) {
             var started = false
             detectDragGestures(onDragStart = { started = false }) { change, _ ->
@@ -82,12 +84,12 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
                 Offset(x(v[b+2])*w, y(if (v[b+1]<3f) v[b+3] else 0f)*h))
         }
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {
         for (label in listOf("20 Hz","200","2k","20k")) Text(label, style = DimStyle)
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         repeat(7) { i ->
-            AppButton("${i+1}", { band=i }, Modifier.weight(1f), filled = i==band,
+            AppButton("${i+1}", { band=i }, Modifier.width(48.dp), filled = i==band,
                 accent = if (v[i*5]>0f) Colors.accent else Colors.dim, padding = 0.dp)
         }
     }

@@ -294,6 +294,15 @@ class ShadowEngine {
     }
 
     @Implementation
+    fun compression(gen: Long, trackId: Int, index: Int): Float = .46f
+
+    @Implementation
+    fun eqResponse(settings: FloatArray, rate: Int): FloatArray {
+        check((0..6).all { settings[it*5+3]==0f }) // flat screenshot fixture only
+        return FloatArray(181)
+    }
+
+    @Implementation
     fun setEffectParam(gen: Long, trackId: Int, unitIdx: Int, controlIdx: Int, value: Float) {
     }
 
@@ -354,6 +363,10 @@ private fun builtinCatalogJson(): String {
 
     return JSONArray(
         listOf(
+            plugin(
+                "nos_eq7","Parametric EQ",listOf(60f,150f,400f,1000f,2500f,6000f,12000f).flatMap { f -> listOf(
+                    port("On",1f,0f,1f),port("Type",0f,0f,4f),port("Frequency (Hz)",f,20f,20000f,true),
+                    port("Gain (dB)",0f,-18f,18f),port("Q",1f,.1f,12f,true)) }),
             plugin(
                 "paw_eq3", "PAW 3-Band EQ",
                 listOf(

@@ -42,4 +42,24 @@ class CeramicSnapshots : SnapshotBase() {
         snap("03-rack")
         c.stop()
     }
+    private fun editor(name:String,id:Int,pid:String,add:Boolean=false) {
+        val c=controller()
+        val ui=SongUi()
+        ui.open(SongPanel.Inspector(id,InspectorTab.Fx))
+        songWith(c,ui)
+        settle()
+        compose.runOnIdle {
+            if(add) c.addEffect(id,checkNotNull(c.plugin(pid)))
+            ui.plugin=OpenFx(id,0,pid)
+        }
+        snap(name)
+        check(ui.plugin!=null)
+        c.stop()
+    }
+    @Test @Config(qualifiers="w690dp-h810dp-240dpi")
+    fun tune() = editor("04-tune",4,org.paw.app.TUNE,true)
+    @Test @Config(qualifiers="w690dp-h810dp-240dpi")
+    fun eq() = editor("04-eq",4,"builtin:nos_eq7",true)
+    @Test @Config(qualifiers="w880dp-h490dp-240dpi")
+    fun comp() = editor("04-compressor",1,"builtin:paw_comp")
 }

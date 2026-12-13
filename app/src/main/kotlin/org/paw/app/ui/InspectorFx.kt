@@ -287,6 +287,7 @@ internal fun PortRow(
     portIndex: Int,
     port: PluginPort,
     value: Float,
+    dial: androidx.compose.ui.unit.Dp? = null,
 ) {
     var live by remember { mutableStateOf<Float?>(null) }
     val (label, unit) = splitPortName(port.name)
@@ -298,6 +299,27 @@ internal fun PortRow(
     }
     if (edit) FxDialog(port.name, value, port.min, port.max, port.integer, false,
         { edit = false }, { applyNumber(port.def) }, ::applyNumber)
+    if (dial!=null) {
+        if(port.toggled) {
+            Toggle(label,value!=0f,Colors.green,{applyNumber(if(value==0f) 1f else 0f)})
+            return
+        }
+        Column(horizontalAlignment=Alignment.CenterHorizontally) {
+            Text(label,style=NameStyle,textAlign=TextAlign.Center)
+            Dial(label,live ?: portToPos(port,value),dial,{ p ->
+                live=p
+                controller.previewEffectValue(trackId,index,portIndex,posToPort(port,p))
+            },{
+                live?.let { applyNumber(posToPort(port,it)) }
+                live=null
+            }, { live=null;applyNumber(port.def) })
+            Text(formatPortValue(port,live?.let { posToPort(port,it) } ?: value,unit),
+                modifier=Modifier.heightIn(min=48.dp).clickable(onClickLabel="Edit $label"){edit=true}
+                    .padding(vertical=10.dp,horizontal=4.dp),
+                style=MonoStyle.copy(color=Ceramic.ink),textAlign=TextAlign.Center)
+        }
+        return
+    }
     ControlRow(
         label = label,
         onEdit = if (port.toggled) null else ({ edit = true }),
