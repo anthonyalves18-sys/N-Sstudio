@@ -134,6 +134,7 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
             val first=maxOf(1,(origin/hop).toInt())
             val last=minOf(n-1,((origin+span)/hop).toInt()+1)
             val stride=maxOf(1,(last-first)/size.width.toInt().coerceAtLeast(1))
+            var lockIndex=0
             var run=0
             var previous=0f
             for(i in first..last step stride) {
@@ -141,7 +142,9 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
                 val b=x(i.toLong()*hop)
                 val hz=trace[1+i*2]
                 val prev=trace[1+(i-stride).coerceAtLeast(0)*2]
-                val goal=trace[2+i*2]
+                val frame=i.toLong()*hop
+                while(lockIndex<regions.size && frame>=regions[lockIndex].end) lockIndex++
+                val goal=regions.getOrNull(lockIndex)?.takeIf {frame>=it.start}?.midi ?: trace[2+i*2]
                 if(hz>0 && prev>0) {
                     val deviation=pitch(hz)-goal
                     run=if(abs(deviation)>.35f && deviation*previous>0 && abs(pitch(hz)-pitch(prev))<.09f) run+1 else 0

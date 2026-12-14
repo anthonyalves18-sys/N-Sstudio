@@ -1,5 +1,16 @@
 # NôS Studio development roadmap
 
+## 0.9.8 · Interactive Producer (17)
+
+Based on Antigravity 0.9.7 at 07565cf. Development and signing use producer-0.9.8. The project format, application ID, native audio engine, encryption and production certificate check are unchanged.
+
+* Open Tune and choose Vocal editor. Tap a phrase or use the note arrows. The signed readout is the requested shift from the median original pitch in the selected source interval. Tap it to type whole cents. Drag using Pitch then Lock. Center targets the closest chromatic center to the current target. Reset removes the lock, restoring automatic processing. Bypass Tune also disables global correction and persists until enabled again. Cyan is measured output when rendering finishes. A precise target does not guarantee identical measured cents.
+* AI opens in recommendation mode. Check the backing selection and loop, edit the direction and consent to sharing excerpts. Review waits after the selected range. Use Report to loop a phrase, open the editor or FX, or approve a supported action. Individual pitch approval requires the AI note permission and an active Tune render. Automatic modes remain separate. Existing manual locks and overlapping duplicate sources prevent direct producer cents proposals.
+* A phrase gain ride avoids cutting the clip. A separate track is available for interior Slice suggestions away from existing fades and stacked audio. It copies the track settings, automation, take offsets and pitch metadata. Audition boundaries after separation because time-dependent processors have separate histories. Undo reverses the operation. Clips sharing source frames on one track still share manual locks.
+* History retains ten session snapshots. Dismissals match by project, source, track, clip, topic and half-second boundary buckets. Recheck compares the latest cached original mix excerpt with a fresh print and includes context. Local rendering still processes the song. Identical mono review audio stops before sending. Changed clip layouts require a new loop review. Completion is the artist’s decision.
+* Discover Gemini models lists generateContent candidates with sufficient advertised limits. Test audio sends a synthetic tone using the producer schema. This verifies request acceptance only. Model pricing and quota depend on the account. For models without rates the estimate must explicitly be disabled. No fixed request ceiling applies. The automatic pass count remains user controlled. A failed subsequent producer call retains completed windows and reports the pause position.
+* Fold6 acceptance should cover update installation over code 16, existing songs and encrypted key, discovery and audio probe, recommendation review with no mixer changes, phrase navigation, one approved edit and undo, recheck, slice audition, recording and export. Test expressive vocals and real API responses separately from generated signals and provider fixtures.
+
 ## 0.9.3 · AI Engineer (12)
 
 [Phone setup and physical acceptance](docs/v093/README.md) · [Architecture, official Gemini references, cost model and limitations](docs/v093/engineering.md)

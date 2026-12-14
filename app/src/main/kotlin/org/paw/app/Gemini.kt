@@ -103,7 +103,7 @@ internal class Budget(val limits:Limits,val provider:Provider,val log:(Int,Int,D
     fun hasRoomForAnotherRequest(estimatedAudioBytes:Long=2_000_000L):Boolean {
         if(count>=limits.requests) return false
         val m=limits.model
-        val estimate=((20000+4096+estimatedAudioBytes/1000)*m.input+8192*m.output)/1e6
+        val estimate=((20000+4096+estimatedAudioBytes/1000)*m.input+(if(m.thinking==null) 8192 else 16384)*m.output)/1e6
         return cost+estimate<=limits.usd
     }
     fun summary():String {
@@ -116,7 +116,7 @@ internal class Budget(val limits:Limits,val provider:Provider,val log:(Int,Int,D
         val textBytes=prompt.toByteArray().size+schema.toString().toByteArray().size+sounds.sumOf {it.label.toByteArray().size+96}
         val audio=sounds.sumOf {it.bytes.size.toLong()}
         guard(textBytes<300000 && audio*4/3+textBytes*2+20000<19000000,"Request too large. Choose a shorter region.",ErrorKind.Payload)
-        val estimate=((textBytes+4096+audio/1000)*m.input+8192*m.output)/1e6
+        val estimate=((textBytes+4096+audio/1000)*m.input+(if(m.thinking==null) 8192 else 16384)*m.output)/1e6
         guard(count<limits.requests && cost+estimate<=limits.usd,"Session limit reached before next request. No changes applied.",ErrorKind.Budget)
         currentCoroutineContext().ensureActive()
         count++

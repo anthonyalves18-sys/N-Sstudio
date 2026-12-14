@@ -1244,6 +1244,43 @@ class EngineerTest {
         assertEquals(15,budget.count)
     }
 
+    @Test fun quotaAfterFirstWindowKeepsReviewedPhrase()=runBlocking {
+        val frames=111L*RATE
+        val track=song.tracks.single()
+        val late=track.clips.single().copy(id=8,start=frames-96000)
+        val project=song.withTrack(track.copy(clips=track.clips+late))
+        val renderer=Bounce {_,file,_->
+            tone(file)
+            java.io.RandomAccessFile(file,"rw").use {
+                it.write(wavHeader((frames*4).toInt(),RATE,2))
+                it.setLength(frames*4+44)
+            }
+        }
+        var calls=0
+        val provider=Provider {_,_,_->
+            if(++calls==2) throw EngineerError("Quota exhausted",ErrorKind.Quota)
+            response().also {it.json.getJSONArray("regions").put(obj("track" to 1,"clip" to 7,
+                "start" to .2,"end" to .5,"issue" to "Timing","category" to categories[3],
+                "severity" to "low","evidence" to "Late","solution" to "Retake","advice" to "Start earlier","confidence" to .6))}
+        }
+        val result=SessionRunner(project,catalog,Brief(Mission.Review,"",1,true,producer=true),
+            Budget(Limits(),provider),dir,renderer,{}).run()
+        assertEquals(2,calls)
+        assertEquals(project,result.versions.single().song)
+        assertEquals(7,result.regions.single().clip)
+        assertTrue(result.notes.any {it.startsWith("Paused at") && it.contains("Quota")})
+    }
+
+    @Test fun phraseRideReturnsToOriginalLevelWithoutSplitting() {
+        val issue=Advice(1,7,Span(12000,48000),1,"Quiet","Slice","ride",2.0)
+        val lane=previewChange(song,song,issue,catalog,null,false)!!.second.tracks.single()
+        assertEquals(song.tracks.first().clips,lane.clips)
+        val ride=lane.automation.single()
+        assertEquals(1f,ride.evaluate(10000)!!,0f)
+        assertEquals(1.2589254f,ride.evaluate(24000)!!,.0001f)
+        assertEquals(1f,ride.evaluate(48000)!!,0f)
+    }
+
     @Test fun producerWaitsAndComparesRealRenders()=runBlocking {
         var calls=0
         val review=Brief(Mission.Review,"intimate",null,true,Span(0,48000),producer=true)

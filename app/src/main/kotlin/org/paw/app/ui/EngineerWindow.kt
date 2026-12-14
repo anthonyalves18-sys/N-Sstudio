@@ -109,7 +109,7 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
         AppButton("Test audio connection",{d.test(true)},enabled=d.hasKey && d.limits()!=null)
         AppButton("Forget",{d.key("")},enabled=d.hasKey)
     }
-    Text("Test connection sends text only. Test audio connection sends a 0.5 s synthetic tone (never your recordings) with the full engineering schema. Both use your saved key.",style=DimStyle)
+    Text("Test connection sends text only. Test audio connection sends a 0.5 s synthetic tone (never your recordings) with the recommendation schema. Both use your saved key.",style=DimStyle)
     HorizontalDivider()
     AppButton("Discover Gemini models",{d.discover()},enabled=d.hasKey)
     Choice("Model",d.models,d.models.indexOf(d.code)) {d.chooseModel(d.models[it])}
@@ -220,8 +220,11 @@ private fun stamp(frames:Long):String {
             var confirm by remember { mutableStateOf<Pair<String,org.paw.app.model.Song>?>(null) }
             var checking by remember {mutableStateOf(false)}
             val preview=if(status in listOf("Pending","Still needs attention","Deferred")) d.preview(r) else null
-            if(preview!=null) AppButton("Review change · "+preview.first,{confirm=preview},filled=true)
-            if(r.topic=="Slice") Text("Proposed cuts %.3f – %.3f s. Listen first. Separate processing may change tails at cuts.".format(r.span.from.toDouble()/RATE,r.span.until.toDouble()/RATE),style=DimStyle)
+            if(preview!=null) {
+                Text(preview.first,style=MonoStyle)
+                AppButton("Review this change",{confirm=preview},filled=true)
+            } else if(status=="Pending" && r.topic!="Review") Text("Manual review · use the editor or mixer. No automatic action available.",style=DimStyle)
+            if(r.topic=="Slice" && r.action!="ride") Text("Proposed cuts %.3f – %.3f s. Listen first. Separate processing may change tails at cuts.".format(r.span.from.toDouble()/RATE,r.span.until.toDouble()/RATE),style=DimStyle)
             confirm?.let {proposal->
                 AlertDialog(onDismissRequest={confirm=null},title={Text("Apply this change only?")},
                     text={Text(proposal.first+" on "+t?.name+". Original audio stays intact. Undo is available.")},

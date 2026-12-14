@@ -175,7 +175,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         val result=mutableListOf<Sound>()
         val allowance=minOf(110L*RATE,270L*RATE/list.size)
         for((i,t) in list.withIndex()) {
-            val clean=t.copy(effects=emptyList(),gain=1f,pan=0f,mute=false,solo=false)
+            val clean=t.copy(effects=emptyList(),automation=emptyList(),gain=1f,pan=0f,mute=false,solo=false)
             val s=original.copy(tracks=listOf(clean),master=Track(MASTER_TRACK_ID,"Master"),patterns=emptyList())
             val role=trackRole(t)
             val label=if(compare) "Take "+(i+1)+" clip "+t.clips.single().id else if(role=="backing_instrumental") "Backing" else "Vocal"
@@ -224,7 +224,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         if(sourceClipping.isNotEmpty() || base.reading.clipped==0L) return
         val available=original.tracks.filter { it.kind==TRACK_AUDIO && it.clips.any { c->!c.isPattern && c.end>focus.from && c.start<focus.until } }
         for(t in available) {
-            val clean=t.copy(effects=emptyList(),gain=1f,pan=0f,mute=false,solo=false)
+            val clean=t.copy(effects=emptyList(),automation=emptyList(),gain=1f,pan=0f,mute=false,solo=false)
             val s=original.copy(tracks=listOf(clean),master=Track(MASTER_TRACK_ID,"Master"),patterns=emptyList())
             val role=trackRole(t)
             val v=render("Source check track "+t.id,s,true,false)
@@ -339,7 +339,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             appendLine("Current window "+mixSpans+" · "+roleSummary(s))
             appendLine("Compare dry vocals with Original (current mix). Global AutoPitch locked="+brief.locked)
             if(brief.comparePrint!=null) appendLine("Compare Earlier mix with current mix. Describe audible differences and uncertainty in assessment. Never infer improvement from settings.")
-            appendLine("Current configuration "+JSONArray(s.tracks.map {
+            appendLine("Current configuration "+JSONArray((s.tracks+s.master).map {
                 trackInfo(it,trackRole(it),false,brief.locked,catalog,false,original.track(it.id)?.pitchRegions.orEmpty())
             }))
             appendLine("Current full mix measurements "+base.reading.metrics)
@@ -891,7 +891,9 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         val base=render("Original",original)
         versions.add(base)
         if(brief.task==Mission.Review) {
-            val ranges=reviewRanges(focus,original.tracks.count {it.kind==TRACK_AUDIO && it.clips.isNotEmpty()})
+            val tracks=original.tracks.count {it.kind==TRACK_AUDIO && it.clips.isNotEmpty()}
+            val ranges=reviewRanges(focus,tracks+if(brief.comparePrint==null) 0 else 1)
+            guard(brief.comparePrint==null || ranges.size==1,"Choose a shorter comparison range.")
             guard(ranges.size<=budget.limits.requests,"Increase request limit or review a shorter loop.",ErrorKind.Budget)
             for((i,range) in ranges.withIndex()) {
                 val parts=sources(range,true)

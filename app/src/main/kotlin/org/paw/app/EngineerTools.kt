@@ -143,8 +143,10 @@ internal data class Advice(val track:Int,val clip:Int,val span:Span,val priority
 
 internal val producerSchema:JSONObject get() {
     val schema=decisionSchema
+    // The producer never requests executable commands. Keep its grammar small.
+    schema.getJSONObject("properties").getJSONObject("edits").put("items",field("string"))
     val item=schema.getJSONObject("properties").getJSONObject("regions").getJSONObject("items")
-    val extra=mapOf("topic" to choice(topics),"action" to choice(listOf("manual","cents","gain","set")),
+    val extra=mapOf("topic" to choice(topics),"action" to choice(listOf("manual","cents","ride","gain","set")),
         "amount" to field("number"),"slot" to field("integer"),"port" to field("integer"))
     extra.forEach { (key,value) ->
         item.getJSONObject("properties").put(key,value)

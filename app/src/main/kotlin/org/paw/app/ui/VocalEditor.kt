@@ -116,14 +116,17 @@ private fun ColumnScope.ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,
                 else detected.firstOrNull {it.first>=(r?.end ?: start)}
             AppButton(if(dir<0) "‹ Note" else "Note ›",{note?.let {choose((it.first+it.last)/2)}},enabled=note!=null,padding=5.dp)
         }
-        AppButton("Undo",{c.undo()},padding=5.dp)
-        AppButton("Redo",{c.redo()},padding=5.dp)
+        AppButton(if(fx.bypass) "Enable Tune" else "Bypass Tune",{
+            c.setEffectState(t.id,0,!fx.bypass,fx.mix)
+        },padding=5.dp)
+        AppButton("Undo",{c.undo()},enabled=c.canUndo,padding=5.dp)
+        AppButton("Redo",{c.redo()},enabled=c.canRedo,padding=5.dp)
         Toggle("Source",original,Colors.dim,{original=!original},size=28.dp)
         Toggle("Output",output,Colors.accent,{output=!output},size=28.dp)
         Text(when {
             fx.bypass || fx.mix==0f -> "Dry playback"
             data==null -> "Waiting for current output"
-            else -> "Cyan measured   ·   Dashed target"
+            else -> "Cyan measured · White target"
         },style=DimStyle)
         if(clipsShareTake(t,clip)) Text("Shared take edits",style=NameStyle)
     }

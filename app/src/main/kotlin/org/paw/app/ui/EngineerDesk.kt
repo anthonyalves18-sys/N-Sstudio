@@ -48,8 +48,8 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     var focus by mutableStateOf(false)
     private val backingKey="backing_"+java.security.MessageDigest.getInstance("SHA-256")
         .digest(c.projectDir.absolutePath.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
-    val tracks=c.song.tracks.filter {it.kind==TRACK_AUDIO && it.clips.isNotEmpty()}
-    val clips=tracks.flatMap {t-> t.clips.map {t.id to it.id}}
+    val tracks get()=c.song.tracks.filter {it.kind==TRACK_AUDIO && it.clips.isNotEmpty()}
+    val clips get()=tracks.flatMap {t-> t.clips.map {t.id to it.id}}
     var backing by mutableIntStateOf(run {
         val saved=prefs.getInt(backingKey,Int.MIN_VALUE)
         when {
@@ -102,7 +102,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         mark(r,"Applied")
         progress="One change applied · Undo available. Listen before deciding."
     }
-    fun totals()="Device · "+prefs.getInt("calls",0)+" attempts · "+prefs.getLong("tokens",0)+" tokens · est. USD %.4f".format(prefs.getFloat("usd",0f))
+    fun totals()="Device · "+prefs.getInt("calls",0)+" attempts · "+prefs.getLong("tokens",0)+" tokens · priced calls only · est. USD %.4f".format(prefs.getFloat("usd",0f))
     fun limits():Limits? {
         if(cap.isBlank()) return Limits(model,requests,passes,Double.POSITIVE_INFINITY)
         val d=cap.replace(',','.').toDoubleOrNull() ?: return null
@@ -167,7 +167,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                     guard(ok,"Unexpected connection response.")
                     progress="Connected · structured text verified. Run Test audio connection to verify WAV input and engineering schema."
                 } else {
-                    progress="Checking Gemini WAV audio & engineering schema…"
+                    progress="Checking Gemini WAV audio & producer schema…"
                     val answer=withContext(Dispatchers.IO) {
                         val sound=Sound("Synthetic 440 Hz test tone (0.5 s mono 16 kHz WAV)",testToneWav())
                         val prompt="Audio diagnostic check. Confirm you received this synthetic 440 Hz test tone. Return verdict keep, empty edits array, empty regions array, and concise assessment/strategy/remaining text."
@@ -180,7 +180,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                     val note=answer.optionalWords("assessment","").take(120)
                     checked=true
                     prefs.edit().putBoolean("audio:"+code+thinking,true).apply()
-                    progress="Audio connected · WAV input and engineering schema verified."+
+                    progress="Audio connected · WAV input and producer schema verified."+
                         if(note.isNotEmpty()) " ("+note+")" else ""
                 }
             } finally {
