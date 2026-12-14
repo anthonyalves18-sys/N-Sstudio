@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -175,15 +176,27 @@ private fun FloatingDesktopPluginWindow(
     val clampedX = if (graph) 4f else win.xDp.coerceIn(0f, (workspaceWidthDp - clampedW).coerceAtLeast(0f))
     val clampedY = if (graph) 4f else win.yDp.coerceIn(0f, (workspaceHeightDp - clampedH).coerceAtLeast(0f))
     val shape = RoundedCornerShape(Dimens.window)
+    val dark = StudioTheme.dark
+    val modelTag = pluginModelCode(pid)
+    val frameBorder = when {
+        focused && dark -> Colors.accent.copy(alpha = 0.52f)
+        focused -> Colors.accent
+        else -> Colors.lineHi.copy(alpha = 0.7f)
+    }
 
     Box(
         Modifier
             .offset { IntOffset((clampedX * density).roundToInt(), (clampedY * density).roundToInt()) }
             .size(clampedW.dp, clampedH.dp)
-            .shadow(if (focused) 14.dp else 8.dp, shape)
+            .shadow(if (focused) 18.dp else 10.dp, shape)
             .clip(shape)
-            .background(Colors.panel)
-            .border(if (focused) 1.5.dp else 1.dp, if (focused) Colors.accent else Colors.lineHi, shape)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    if (dark) listOf(Color(0xFF1A1E25), Color(0xFF111318))
+                    else listOf(Colors.panel, Colors.surface),
+                ),
+            )
+            .border(if (focused) 1.25.dp else 1.dp, frameBorder, shape)
             .pointerInput(ref) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -192,12 +205,17 @@ private fun FloatingDesktopPluginWindow(
             },
     ) {
         Column(Modifier.fillMaxSize()) {
-            // Compact 28 dp draggable desktop title bar
+            // Industrial monolithic 32 dp draggable window header with NôS model branding
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(28.dp)
-                    .background(Colors.surface)
+                    .height(32.dp)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            if (dark) listOf(Color(0xFF14171D), Color(0xFF0E1014))
+                            else listOf(Colors.raised, Colors.surface),
+                        ),
+                    )
                     .pointerInput(ref, workspaceWidthDp, workspaceHeightDp, density) {
                         detectDragGestures(
                             onDragStart = { ui.windows.focus(ref) },
@@ -211,15 +229,17 @@ private fun FloatingDesktopPluginWindow(
                                 .coerceIn(0f, (workspaceHeightDp - clampedH).coerceAtLeast(0f))
                         }
                     }
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                // Bypass LED switch
+                // Illuminated recessed power / bypass LED
                 Box(
                     Modifier
                         .size(16.dp)
                         .clip(CircleShape)
+                        .background(if (dark) Color(0xFF090B0E) else Colors.well)
+                        .border(1.dp, Colors.line, CircleShape)
                         .clickable {
                             ui.windows.focus(ref)
                             c.setEffectState(id, index, !fx.bypass, fx.mix)
@@ -228,24 +248,53 @@ private fun FloatingDesktopPluginWindow(
                 ) {
                     Box(
                         Modifier
-                            .size(8.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(if (!fx.bypass) Colors.green else Colors.muted),
                     )
                 }
                 Text(
-                    effectName(plugin.name),
-                    style = NameStyle.copy(fontSize = 11.sp, color = if (fx.bypass) Colors.dim else Colors.text),
+                    "NôS",
+                    style = NameStyle.copy(
+                        fontSize = 11.5.sp,
+                        letterSpacing = 1.8.sp,
+                        color = if (fx.bypass) Colors.muted else Colors.text,
+                    ),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
+                if (modelTag != null && clampedW >= 480f) {
+                    Text(
+                        modelTag,
+                        style = LabelStyle.copy(
+                            fontSize = 10.sp,
+                            letterSpacing = 1.2.sp,
+                            color = if (fx.bypass) Colors.muted else Colors.accent,
+                        ),
+                        maxLines = 1,
+                    )
+                }
                 Text(
-                    "${track.name} · Slot ${index + 1}",
-                    style = MonoDimStyle.copy(fontSize = 10.sp),
+                    effectName(plugin.name),
+                    style = DimStyle.copy(fontSize = 11.sp, color = if (fx.bypass) Colors.muted else Colors.dim),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                // Reserve space for window controls even with a long track name.
+                if (clampedW >= 420f) Box(
+                    Modifier.widthIn(max = (clampedW * .27f).dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (dark) Color(0xFF191D24) else Colors.well)
+                        .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        "${track.name} · Slot ${index + 1}",
+                        style = MonoDimStyle.copy(fontSize = 9.5.sp, color = Colors.dim),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (pid == TUNE) {
                     AppButton(
                         if (graph) "Auto" else "Vocal Editor",
@@ -268,20 +317,30 @@ private fun FloatingDesktopPluginWindow(
                     key(win.navigation) { VocalEditor(c, track, fx, win.focusFrame, win.focusClip) }
                 }
             } else {
-                val shallow = clampedH < 320f
+                val shallow = clampedH < 330f
+                // Keep fixed hardware decks reachable when resized below their design width.
+                val deckWidth = minOf(PluginWindowManager.defaultWindowSize(pid).first, 540f)
+                val bodyWidth = maxOf(clampedW, deckWidth).dp
                 Column(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .horizontalScroll(rememberScrollState())
+                        .width(bodyWidth)
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     PluginControls(c, track, index, plugin, fx, shallow)
                 }
                 HorizontalDivider(color = Colors.line, thickness = 1.dp)
-                Box(Modifier.fillMaxWidth().background(Colors.surface).padding(horizontal = 10.dp, vertical = 2.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(if (dark) Color(0xFF14171D) else Colors.surface)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
                     MixRow(c, id, index, fx.bypass, fx.mix)
                 }
             }
@@ -317,14 +376,31 @@ private fun WindowTitleButton(glyph: String, desc: String, onClick: () -> Unit) 
     Box(
         Modifier
             .size(20.dp)
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(3.dp))
             .background(Colors.raised)
-            .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+            .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
             .clickable(onClickLabel = desc, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(glyph, style = MonoStyle.copy(fontSize = 11.sp, color = Colors.dim))
     }
+}
+
+private fun pluginModelCode(pluginId: String): String? = when (pluginId) {
+    "builtin:paw_comp" -> "SERIES-C"
+    "builtin:nos_eq7" -> "EQ-7"
+    "builtin:nos_dyneq" -> "DYN-EQ"
+    "builtin:nos_soothe" -> "RES-1"
+    "builtin:nos_air" -> "AIR-1"
+    "builtin:nos_sat" -> "SAT-1"
+    "builtin:nos_formant" -> "FMT-1"
+    "builtin:nos_doubler" -> "DBL-2"
+    "builtin:nos_mbcomp" -> "MB-3"
+    "builtin:nos_ess" -> "ESS-1"
+    "builtin:paw_limiter" -> "LIM-1"
+    "builtin:paw_delay" -> "DLY-1"
+    "builtin:paw_reverb" -> "REV-1"
+    else -> null
 }
 
 @Composable

@@ -128,20 +128,20 @@ class PluginWindowManager {
 
     companion object {
         fun defaultWindowSize(pluginId: String): Pair<Float, Float> = when (pluginId) {
-            "builtin:nos_eq7" -> 540f to 475f
-            "builtin:nos_dyneq" -> 540f to 405f
-            "builtin:nos_soothe" -> 540f to 395f
-            "builtin:paw_comp" -> 530f to 340f
-            "builtin:nos_mbcomp" -> 560f to 390f
-            "builtin:nos_air" -> 500f to 350f
-            "builtin:nos_doubler" -> 500f to 350f
-            "builtin:nos_formant" -> 470f to 325f
-            "builtin:nos_sat" -> 420f to 290f
-            "builtin:nos_ess" -> 460f to 310f
-            "builtin:paw_limiter" -> 460f to 300f
-            "builtin:paw_delay", "builtin:paw_reverb" -> 460f to 315f
+            "builtin:nos_eq7" -> 580f to 450f
+            "builtin:nos_dyneq" -> 580f to 440f
+            "builtin:nos_soothe" -> 580f to 468f
+            "builtin:paw_comp" -> 590f to 424f
+            "builtin:nos_mbcomp" -> 600f to 435f
+            "builtin:nos_air" -> 540f to 386f
+            "builtin:nos_doubler" -> 540f to 388f
+            "builtin:nos_formant" -> 510f to 345f
+            "builtin:nos_sat" -> 460f to 335f
+            "builtin:nos_ess" -> 500f to 340f
+            "builtin:paw_limiter" -> 520f to 350f
+            "builtin:paw_delay", "builtin:paw_reverb" -> 510f to 350f
             TUNE -> 560f to 450f
-            else -> 460f to 330f
+            else -> 480f to 345f
         }
     }
 }

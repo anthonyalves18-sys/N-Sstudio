@@ -960,35 +960,34 @@ fun ClipLane(
 
             drawRoundRect(
                 if (isSel) Colors.accent else Colors.line,
-                cornerRadius=CornerRadius(4.dp.toPx()), topLeft = Offset(x0, top),
+                cornerRadius = CornerRadius(3.dp.toPx()),
+                topLeft = Offset(x0, top),
                 size = Size(x1 - x0, bot - top),
-                style = Stroke(if (isSel) 2.5f else 1.5f),
+                style = Stroke(if (isSel) 2.2f else 1.2f),
             )
             if (isSel) {
-                // Grip pills sit on the lower part of the clip, where the trim
-                // hit zone is.
-                val hw = 7.dp.toPx()
-                val hh = size.height * 0.2f
-                val cy = size.height * 0.68f
-                val gripInset = 2.5.dp.toPx()
-                for (x in floatArrayOf(x0, x1)) {
-                    drawRoundRect(
-                        Colors.accent,
-                        topLeft = Offset(x - hw, cy - hh),
-                        size = Size(2 * hw, 2 * hh),
-                        cornerRadius = CornerRadius(hw),
-                    )
-                    drawLine(Colors.bg, Offset(x - gripInset, cy - hh * 0.45f), Offset(x - gripInset, cy + hh * 0.45f), strokeWidth = 1.5.dp.toPx())
-                    drawLine(Colors.bg, Offset(x + gripInset, cy - hh * 0.45f), Offset(x + gripInset, cy + hh * 0.45f), strokeWidth = 1.5.dp.toPx())
-                }
-                // A ring at the top end of each ramp; drag it sideways to
-                // change the fade. Patterns have no fades.
-                val r = 8.dp.toPx()
-                val cyF = top + r + 3.dp.toPx()
-                for (x in if (clip.isPattern) floatArrayOf() else floatArrayOf(fxL, fxR)) {
-                    drawCircle(Colors.bg, r + 2.dp.toPx(), Offset(x, cyF))
-                    drawCircle(Colors.green, r, Offset(x, cyF))
-                    drawCircle(Colors.bg, r * 0.38f, Offset(x, cyF))
+                // Restrained desktop trim edge brackets (preserving full touch/mouse hit zones)
+                val barW = 3.dp.toPx()
+                val bh = (bot - top).coerceAtLeast(1f)
+                drawRect(Colors.accent, topLeft = Offset(x0, top), size = Size(barW, bh))
+                drawRect(Colors.accent, topLeft = Offset((x1 - barW).coerceAtLeast(x0), top), size = Size(barW, bh))
+                // Subtle precision corner fade flags (no oversized mobile circles)
+                if (!clip.isPattern) {
+                    val fSize = 8.dp.toPx()
+                    val leftFlag = Path().apply {
+                        moveTo(fxL, top)
+                        lineTo(fxL + fSize, top)
+                        lineTo(fxL, top + fSize)
+                        close()
+                    }
+                    val rightFlag = Path().apply {
+                        moveTo(fxR, top)
+                        lineTo(fxR - fSize, top)
+                        lineTo(fxR, top + fSize)
+                        close()
+                    }
+                    drawPath(leftFlag, Colors.accent.copy(alpha = 0.85f))
+                    drawPath(rightFlag, Colors.accent.copy(alpha = 0.85f))
                 }
             }
         }
@@ -1016,7 +1015,7 @@ fun ClipLane(
 
         val px = tl.pxOf(controller.playheadFrame)
         if (px in 0f..size.width) {
-            drawLine(Colors.accent, Offset(px, 0f), Offset(px, size.height), strokeWidth = 2f)
+            drawLine(Colors.text.copy(alpha = 0.90f), Offset(px, 0f), Offset(px, size.height), strokeWidth = 1.6f)
         }
     }
 }

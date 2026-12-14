@@ -56,6 +56,10 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     /** Collapsible bottom Console Mixer dock on wide / DeX / Fold unfolded screens. */
     var showBottomMixer: Boolean by mutableStateOf(false)
 
+    /** Resizable DeX / Fold workspace dimensions (in dp). */
+    var panelWidthDp: Float by mutableStateOf(286f)
+    var bottomMixerHeightDp: Float by mutableStateOf(308f)
+
     /** The beat track Beats mode shows; null until one is chosen. */
     var beatsTrack: Int? by mutableStateOf(null)
 
@@ -65,8 +69,8 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     /** What clip edits, loop edges and placement snap to. */
     var snap: SnapGrid by mutableStateOf(SnapGrid.Beat)
 
-    /** The clock and ruler read bars.beats, or minutes and seconds. */
-    var clockAsTime: Boolean by mutableStateOf(false)
+    /** The clock and ruler read minutes and seconds by default (vocal workflow), or bars.beats. */
+    var clockAsTime: Boolean by mutableStateOf(true)
 
     fun open(p: SongPanel) {
         if (p !is SongPanel.Inspector) windows.closeAll()

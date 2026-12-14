@@ -539,15 +539,21 @@ fun MiniSlider(
         val from = if (vertical) Offset(center.x, size.height - pad) else Offset(pad, center.y)
         val to = if (vertical) Offset(center.x, pad) else Offset(size.width - pad, center.y)
         val at = if (vertical) {
-            // Recessed vertical console fader well
+            // Milled recessed vertical console fader well + dark center track slot
             val slotW = 14.dp.toPx()
             val slotLeft = center.x - slotW / 2f
             val slotH = (size.height - 2f * pad).coerceAtLeast(1f)
-            val rad = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+            val rad = androidx.compose.ui.geometry.CornerRadius(2.5.dp.toPx())
             drawRoundRect(wellColor, Offset(slotLeft, pad), Size(slotW, slotH), rad)
+            // Subtle 0 dB unity reference tick (gainToPos(1.0) = 60/72 = 0.8333)
+            val unityY = from.y + (to.y - from.y) * (60f / 72f)
+            drawLine(fillAccent.copy(alpha = 0.55f), Offset(slotLeft - 3.dp.toPx(), unityY), Offset(slotLeft + slotW + 3.dp.toPx(), unityY), 1.2.dp.toPx())
+            // Narrow dark milled center fader slot
+            val innerW = 3.5.dp.toPx()
+            drawRoundRect(Color(0xFF050608), Offset(center.x - innerW / 2f, pad + 2.dp.toPx()), Size(innerW, (slotH - 4.dp.toPx()).coerceAtLeast(1f)), androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx()))
             val pos = from + (to - from) * v
             drawRoundRect(
-                fillAccent.copy(alpha = 0.24f),
+                fillAccent.copy(alpha = 0.22f),
                 Offset(slotLeft + 1f, pos.y),
                 Size((slotW - 2f).coerceAtLeast(1f), (from.y - pos.y).coerceAtLeast(0f)),
                 rad,
@@ -570,15 +576,17 @@ fun MiniSlider(
             drawLine(fillAccent, from, pos, rail, StrokeCap.Round)
             pos
         }
-        val cap = if (vertical) Size(22.dp.toPx(), 14.dp.toPx()) else Size(12.dp.toPx(), 18.dp.toPx())
+        val cap = if (vertical) Size(24.dp.toPx(), 18.dp.toPx()) else Size(13.dp.toPx(), 18.dp.toPx())
         val start = at - Offset(cap.width / 2f, cap.height / 2f)
-        val radius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
-        drawRoundRect(Color.Black.copy(alpha = 0.42f), start + Offset(0f, 1.5.dp.toPx()), cap, radius)
+        val radius = androidx.compose.ui.geometry.CornerRadius(2.5.dp.toPx())
+        // Deep directional cast shadow beneath machined fader cap
+        drawRoundRect(Color.Black.copy(alpha = 0.58f), start + Offset(1.dp.toPx(), 3.dp.toPx()), cap, radius)
         drawRoundRect(
             Brush.verticalGradient(
                 0f to capTop,
-                0.48f to capMidHi,
-                0.52f to capMidLo,
+                0.22f to capMidHi,
+                0.50f to capMidLo,
+                0.78f to capMidHi,
                 1f to capBot,
                 startY = start.y,
                 endY = start.y + cap.height,
@@ -588,8 +596,17 @@ fun MiniSlider(
             radius,
         )
         drawRoundRect(capStroke, start, cap, radius, style = Stroke(1.dp.toPx()))
-        val mark = if (vertical) Offset(cap.width * 0.36f, 0f) else Offset(0f, cap.height * 0.28f)
-        drawLine(centerMark, at - mark, at + mark, 1.4.dp.toPx())
+        if (vertical) {
+            // Top specular bevel + subtle grip ribs + crisp white/silver index line
+            drawLine(Color.White.copy(alpha = 0.25f), start + Offset(2.dp.toPx(), 1.dp.toPx()), start + Offset(cap.width - 2.dp.toPx(), 1.dp.toPx()), 1.dp.toPx())
+            val rib = cap.width * 0.34f
+            drawLine(Color.Black.copy(alpha = 0.45f), at + Offset(-rib, -3.5.dp.toPx()), at + Offset(rib, -3.5.dp.toPx()), 1.dp.toPx())
+            drawLine(Color.Black.copy(alpha = 0.45f), at + Offset(-rib, 3.5.dp.toPx()), at + Offset(rib, 3.5.dp.toPx()), 1.dp.toPx())
+            drawLine(Color(0xFFEAEFF5), at - Offset(cap.width * 0.40f, 0f), at + Offset(cap.width * 0.40f, 0f), 1.6.dp.toPx(), StrokeCap.Round)
+        } else {
+            val mark = Offset(0f, cap.height * 0.28f)
+            drawLine(centerMark, at - mark, at + mark, 1.4.dp.toPx())
+        }
     }
 }
 

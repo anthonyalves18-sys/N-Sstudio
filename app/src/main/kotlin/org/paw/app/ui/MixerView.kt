@@ -47,11 +47,17 @@ import org.paw.app.model.Track
 // single-channel peak meters + peak readout + clip latch, directly editable
 // gain/pan values, M/S/R/I switches, and a pinned Master bus strip.
 
-private val STRIP_GAP = 5.dp
-private val STRIP_MIN_W = 86.dp
-private val STRIP_MAX_W = 114.dp
+private val STRIP_GAP = 6.dp
+private val STRIP_MIN_W = 96.dp
+private val STRIP_MAX_W = 132.dp
 private val STRIP_SHORT_W = 132.dp
-private val StripShape = RoundedCornerShape(Dimens.corner)
+private val StripShape = RoundedCornerShape(5.dp)
+
+private enum class StripWidthMode(val label: String, val targetW: Dp) {
+    Compact("Compact", 96.dp),
+    Standard("Standard", 118.dp),
+    Wide("Wide", 138.dp),
+}
 
 @Composable
 fun MixerView(
@@ -72,8 +78,9 @@ internal fun ConsoleMixerContent(
     val tracks = controller.song.tracks
     val strips = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var showInserts by remember { mutableStateOf(!short) }
-    var showChannelPanel by remember { mutableStateOf(false) }
+    var showInserts by remember { mutableStateOf(!docked && !short) }
+    var channelPanelOverride by remember { mutableStateOf<Boolean?>(null) }
+    var widthMode by remember { mutableStateOf(StripWidthMode.Standard) }
 
     val openTrack: (Int) -> Unit = {
         selectTrack(controller, ui, it)
@@ -98,66 +105,77 @@ internal fun ConsoleMixerContent(
         Unit
     }
 
-    Column(Modifier.fillMaxSize().background(Colors.bg)) {
-        // Compact desktop console toolbar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(if (docked) 24.dp else 28.dp)
-                .background(Colors.surface)
-                .border(0.dp, Color.Transparent)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                if (docked) "Docked Console Mixer · ${tracks.size} Ch + Master" else "Console Mixer",
-                style = NameStyle.copy(fontSize = 11.sp),
-                maxLines = 1,
-            )
-            if (!docked) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Colors.bg)) {
+        val defaultInspector = !docked && !short && maxWidth >= 900.dp
+        val showChannelPanel = channelPanelOverride ?: defaultInspector
+        val sideInspector = !docked && !short && showChannelPanel && maxWidth >= 780.dp
+        val inspectorW = if (sideInspector) 236.dp else 0.dp
+        val availableForStrips = (maxWidth - inspectorW).coerceAtLeast(220.dp)
+        val stripW = computeStripWidth(availableForStrips, short, tracks.size, widthMode)
+        val insertCount = if (docked) 3 else 5
+
+        Column(Modifier.fillMaxSize()) {
+            // Industrial desktop console toolbar
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(if (docked) 26.dp else 30.dp)
+                    .background(Colors.surface)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    "${tracks.size} tracks + Master",
-                    style = MonoDimStyle,
+                    if (docked) "CONSOLE MIXER · ${tracks.size} CH + MASTER" else "CONSOLE MIXER",
+                    style = LabelStyle.copy(fontSize = 10.sp, letterSpacing = 1.2.sp, color = Colors.text),
                     maxLines = 1,
                 )
+                if (!docked) {
+                    Text(
+                        "${tracks.size} tracks + Master",
+                        style = MonoDimStyle,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (!short) {
+                    AppButton(
+                        if (showInserts) "Hide inserts" else "Show inserts",
+                        onClick = { showInserts = !showInserts },
+                        filled = showInserts,
+                        accent = if (showInserts) Colors.accent else Colors.dim,
+                        height = 22.dp,
+                        fontSize = 10.sp,
+                        padding = 8.dp,
+                    )
+                }
+                if (!docked && !short) {
+                    AppButton(
+                        "Channel",
+                        onClick = { channelPanelOverride = !showChannelPanel },
+                        filled = showChannelPanel,
+                        accent = if (showChannelPanel) Colors.accent else Colors.dim,
+                        height = 22.dp,
+                        fontSize = 10.sp,
+                        padding = 8.dp,
+                    )
+                    AppButton(
+                        "Width: ${widthMode.label}",
+                        onClick = {
+                            val vals = StripWidthMode.entries
+                            widthMode = vals[(widthMode.ordinal + 1) % vals.size]
+                        },
+                        height = 22.dp,
+                        fontSize = 10.sp,
+                        padding = 8.dp,
+                    )
+                    AppButton("+ Audio Track", onClick = addAudio, filled = true, accent = Colors.accent, height = 22.dp, fontSize = 10.sp, padding = 8.dp)
+                    AppButton("+ Beat", onClick = addBeat, height = 22.dp, fontSize = 10.sp, padding = 6.dp)
+                }
             }
-            Spacer(Modifier.weight(1f))
-            if (!short) {
-                AppButton(
-                    "Inserts",
-                    onClick = { showInserts = !showInserts },
-                    filled = showInserts,
-                    accent = if (showInserts) Colors.accent else Colors.dim,
-                    height = 20.dp,
-                    fontSize = 10.sp,
-                    padding = 7.dp,
-                )
-            }
-            if (!docked && !short) {
-                AppButton(
-                    "Channel",
-                    onClick = { showChannelPanel = !showChannelPanel },
-                    filled = showChannelPanel,
-                    accent = if (showChannelPanel) Colors.accent else Colors.dim,
-                    height = 20.dp,
-                    fontSize = 10.sp,
-                    padding = 7.dp,
-                )
-                AppButton("+ Audio", onClick = addAudio, height = 20.dp, fontSize = 10.sp, padding = 7.dp)
-                AppButton("+ Beat", onClick = addBeat, height = 20.dp, fontSize = 10.sp, padding = 7.dp)
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
 
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val sideInspector = !docked && !short && showChannelPanel && maxWidth >= 780.dp
-            val inspectorW = if (sideInspector) 220.dp else 0.dp
-            val availableForStrips = (maxWidth - inspectorW).coerceAtLeast(220.dp)
-            val stripW = computeStripWidth(availableForStrips, short, tracks.size)
-            val insertCount = if (docked) 3 else 5
-
-            Row(Modifier.fillMaxSize()) {
+            Row(Modifier.weight(1f).fillMaxWidth()) {
                 LazyRow(
                     state = strips,
                     modifier = Modifier
@@ -215,7 +233,7 @@ internal fun ConsoleMixerContent(
                         controller = controller,
                         short = short,
                         docked = docked,
-                        width = (stripW + 4.dp).coerceAtMost(122.dp),
+                        width = (stripW + 6.dp).coerceAtMost(142.dp),
                         selected = controller.selectedTrack == MASTER_TRACK_ID,
                         master = true,
                         showInserts = showInserts && !short,
@@ -243,11 +261,11 @@ internal fun ConsoleMixerContent(
     }
 }
 
-private fun computeStripWidth(width: Dp, short: Boolean, trackCount: Int): Dp {
+private fun computeStripWidth(width: Dp, short: Boolean, trackCount: Int, mode: StripWidthMode): Dp {
     if (short) return STRIP_SHORT_W
     val slots = (trackCount + 1).coerceAtLeast(2)
     val even = (width - STRIP_GAP * (slots + 2)) / slots
-    return even.coerceIn(STRIP_MIN_W, STRIP_MAX_W)
+    return maxOf(mode.targetW, even.coerceIn(STRIP_MIN_W, STRIP_MAX_W)).coerceAtMost(146.dp)
 }
 
 @Composable
@@ -275,16 +293,20 @@ private fun ConsoleStrip(
     val gain = liveGain ?: track.gain
     val pan = livePan ?: track.pan
     val accentColor = if (master) Colors.accent else controller.colors.read(track.id)
+    val dark = StudioTheme.dark
     val borderColor = when {
-        selected -> Colors.accent
-        master -> Colors.accent.copy(alpha = 0.65f)
+        selected -> Colors.accent.copy(alpha = 0.72f)
+        master -> Colors.lineHi
         else -> Colors.line
     }
-    val bgColor = when {
-        selected -> Colors.raised
-        master -> Colors.panel
-        else -> Colors.panel
-    }
+    val stripBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
+        when {
+            !dark -> listOf(Colors.raised, Colors.panel)
+            selected -> listOf(Color(0xFF292E37), Color(0xFF1E2229))
+            master -> listOf(Color(0xFF21252D), Color(0xFF171A20))
+            else -> listOf(Color(0xFF23272F), Color(0xFF191C22))
+        },
+    )
 
     if (editGain) {
         NumericEntryDialog(
@@ -331,28 +353,28 @@ private fun ConsoleStrip(
             .width(width)
             .fillMaxHeight()
             .clip(StripShape)
-            .background(bgColor)
+            .background(stripBrush)
             .border(1.dp, borderColor, StripShape)
             .clickable(onClick = onSelect)
-            .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        // 1. Track color bar + channel index & name
-        Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(1.dp)).background(accentColor))
+        // 1. Subtle track accent rail + channel index & readable name
+        Box(Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(1.dp)).background(accentColor))
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(18.dp)
+                .height(20.dp)
                 .clickable(onClick = onOpen),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(channelNum, style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted), maxLines = 1)
+            Text(channelNum, style = MonoDimStyle.copy(fontSize = 9.5.sp, color = Colors.muted), maxLines = 1)
             Text(
                 track.name,
                 style = NameStyle.copy(
-                    fontSize = 11.sp,
-                    color = if (selected || master) Colors.accent else Colors.text,
+                    fontSize = 11.5.sp,
+                    color = if (selected || master) Colors.text else Colors.text.copy(alpha = 0.92f),
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -360,12 +382,12 @@ private fun ConsoleStrip(
             )
         }
 
-        // 2. Inline FX Insert Rack
+        // 2. Inline FX Insert Rack with readable sans names
         if (showInserts) {
             val nonTune = track.effects.mapIndexedNotNull { idx, fx ->
                 if (fx.pluginId == TUNE) null else idx to fx
             }
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 for (row in 0 until insertSlots) {
                     val entry = nonTune.getOrNull(row)
                     if (entry != null) {
@@ -375,14 +397,14 @@ private fun ConsoleStrip(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .height(17.dp)
-                                .clip(RoundedCornerShape(2.dp))
+                                .height(19.dp)
+                                .clip(RoundedCornerShape(3.dp))
                                 .background(if (active) Colors.raised else Colors.surface)
-                                .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                                .border(1.dp, if (active) Colors.lineHi.copy(alpha = 0.65f) else Colors.line, RoundedCornerShape(3.dp))
                                 .clickable { onOpenPlugin(slotIdx, fx.pluginId) }
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Box(
                                 Modifier
@@ -393,8 +415,9 @@ private fun ConsoleStrip(
                             )
                             Text(
                                 pName,
-                                style = MonoStyle.copy(
-                                    fontSize = 9.sp,
+                                style = BodyStyle.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                                     color = if (active) Colors.text else Colors.muted,
                                 ),
                                 maxLines = 1,
@@ -406,14 +429,15 @@ private fun ConsoleStrip(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(16.dp)
-                                .clip(RoundedCornerShape(2.dp))
+                                .height(19.dp)
+                                .clip(RoundedCornerShape(3.dp))
                                 .background(Colors.well)
+                                .border(1.dp, Colors.line.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
                                 .clickable(onClick = onFx)
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 5.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text("—", style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted))
+                            Text("—", style = MonoDimStyle.copy(fontSize = 9.5.sp, color = Colors.muted))
                         }
                     }
                 }
@@ -424,10 +448,10 @@ private fun ConsoleStrip(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(21.dp)
+                    .clip(RoundedCornerShape(3.dp))
                     .background(if (count > 0) Colors.accentFill else Colors.well)
-                    .border(1.dp, if (count > 0) Colors.accent else Colors.line, RoundedCornerShape(2.dp))
+                    .border(1.dp, if (count > 0) Colors.accent else Colors.line, RoundedCornerShape(3.dp))
                     .clickable(onClick = onFx),
                 contentAlignment = Alignment.Center,
             ) {
@@ -438,26 +462,26 @@ private fun ConsoleStrip(
             }
         }
 
-        // 3. Pan Slider + Directly Editable Pan Readout
+        // 3. Recessed Pan Control + Directly Editable Pan Readout
         if (!master) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(3.dp))
                     .background(Colors.well)
-                    .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
-                    .padding(horizontal = 3.dp),
+                    .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 PanSlider(controller, track.id, track.pan, Modifier.weight(1f), onLive = { livePan = it })
                 Text(
                     formatPan(pan),
-                    style = MonoStyle.copy(fontSize = 9.sp, textAlign = TextAlign.End),
+                    style = MonoStyle.copy(fontSize = 9.5.sp, textAlign = TextAlign.End),
                     maxLines = 1,
                     modifier = Modifier
-                        .width(24.dp)
+                        .width(26.dp)
                         .pointerInput(track.id) {
                             detectTapGestures(
                                 onTap = { editPan = true },
@@ -470,14 +494,14 @@ private fun ConsoleStrip(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(3.dp))
                     .background(Colors.well)
-                    .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                    .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
                     .padding(horizontal = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("MAIN BUS", style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.accent))
+                Text("MAIN BUS", style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 1.sp, color = Colors.accent))
             }
         }
 
@@ -487,7 +511,7 @@ private fun ConsoleStrip(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FaderDbScale(Modifier.width(22.dp).fillMaxHeight())
+            FaderDbScale(Modifier.width(24.dp).fillMaxHeight())
             GainSlider(
                 controller = controller,
                 trackId = track.id,
@@ -496,7 +520,7 @@ private fun ConsoleStrip(
                 modifier = Modifier.fillMaxHeight(),
                 onLive = { liveGain = it },
             )
-            Spacer(Modifier.width(3.dp))
+            Spacer(Modifier.width(4.dp))
             ChannelPeakMeterColumn(controller, track.id, Modifier.fillMaxHeight())
         }
 
@@ -505,10 +529,10 @@ private fun ConsoleStrip(
             Box(
                 Modifier
                     .weight(1f)
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(21.dp)
+                    .clip(RoundedCornerShape(3.dp))
                     .background(Colors.well)
-                    .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                    .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
                     .pointerInput(track.id) {
                         detectTapGestures(
                             onTap = { editGain = true },
@@ -519,55 +543,66 @@ private fun ConsoleStrip(
             ) {
                 Text(
                     if (gain <= 0f) "-∞" else "%+.1f".format(20f * log10(gain)),
-                    style = MonoStyle.copy(fontSize = 10.sp),
+                    style = MonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                 )
             }
-            LivePeakReadout(controller, track.id, Modifier.width(30.dp).height(20.dp))
+            LivePeakReadout(controller, track.id, Modifier.width(34.dp).height(21.dp))
         }
 
-        // 6. M / S and R / I Switches
+        // 6. M / S and R / I Switches — consistent vertical height across Audio, Beat, and Master strips
         if (master) {
             Toggle(
-                "M", track.mute, Colors.warn,
-                modifier = Modifier.fillMaxWidth().height(20.dp),
-                size = 20.dp,
-                fontSize = 10.sp,
+                "MUTE MASTER", track.mute, Colors.warn,
+                modifier = Modifier.fillMaxWidth().height(21.dp),
+                size = 21.dp,
+                fontSize = 9.5.sp,
                 onClick = { controller.updateTrack(track.id) { it.copy(mute = !it.mute) } },
             )
+            if (!docked && !short) {
+                Box(Modifier.fillMaxWidth().height(19.dp), contentAlignment = Alignment.Center) {
+                    Text("STEREO OUT", style = MonoDimStyle.copy(fontSize = 8.5.sp, color = Colors.muted))
+                }
+            }
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Toggle(
                     "M", track.mute, Colors.warn,
-                    modifier = Modifier.weight(1f).height(20.dp),
-                    size = 20.dp,
+                    modifier = Modifier.weight(1f).height(21.dp),
+                    size = 21.dp,
                     fontSize = 10.sp,
                     onClick = { controller.updateTrack(track.id) { it.copy(mute = !it.mute) } },
                 )
                 Toggle(
                     "S", track.solo, Colors.green,
-                    modifier = Modifier.weight(1f).height(20.dp),
-                    size = 20.dp,
+                    modifier = Modifier.weight(1f).height(21.dp),
+                    size = 21.dp,
                     fontSize = 10.sp,
                     onClick = { controller.updateTrack(track.id) { it.copy(solo = !it.solo) } },
                 )
             }
-            if (!docked && !short && track.kind != TRACK_BEAT) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Toggle(
-                        "R", track.armed, Colors.red,
-                        modifier = Modifier.weight(1f).height(18.dp),
-                        size = 18.dp,
-                        fontSize = 10.sp,
-                        onClick = { controller.setArmed(track.id, !track.armed) },
-                    )
-                    Toggle(
-                        "I", track.monitor, Colors.accent,
-                        modifier = Modifier.weight(1f).height(18.dp),
-                        size = 18.dp,
-                        fontSize = 10.sp,
-                        onClick = { controller.setMonitor(track.id, !track.monitor) },
-                    )
+            if (!docked && !short) {
+                if (track.kind != TRACK_BEAT) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Toggle(
+                            "R", track.armed, Colors.red,
+                            modifier = Modifier.weight(1f).height(19.dp),
+                            size = 19.dp,
+                            fontSize = 10.sp,
+                            onClick = { controller.setArmed(track.id, !track.armed) },
+                        )
+                        Toggle(
+                            "I", track.monitor, Colors.accent,
+                            modifier = Modifier.weight(1f).height(19.dp),
+                            size = 19.dp,
+                            fontSize = 10.sp,
+                            onClick = { controller.setMonitor(track.id, !track.monitor) },
+                        )
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth().height(19.dp), contentAlignment = Alignment.Center) {
+                        Text("BEAT TRACK", style = MonoDimStyle.copy(fontSize = 8.5.sp, color = Colors.muted))
+                    }
                 }
             }
         }
@@ -672,24 +707,22 @@ private fun SelectedChannelSummary(
             AppButton("Edit", onClick = { onOpenInspector(track.id) }, height = 22.dp, fontSize = 10.sp, padding = 6.dp)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Gain", style = DimStyle)
-            Text(formatDb(track.gain), style = MonoStyle)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ChannelStatTile("GAIN", formatDb(track.gain), Modifier.weight(1f))
+            ChannelStatTile("PAN", if (isMaster) "MAIN" else formatPan(track.pan), Modifier.weight(1f))
         }
         if (!isMaster) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Pan", style = DimStyle)
-                Text(formatPan(track.pan), style = MonoStyle)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Input", style = DimStyle)
-                Text(inputBadge(track), style = MonoStyle)
+            val peak = controller.meters[track.id] ?: 0f
+            val peakTxt = if (peak <= 1e-4f) "-∞ dBFS" else "%.1f dBFS".format(20f * log10(peak))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChannelStatTile("INPUT", inputBadge(track), Modifier.weight(1f))
+                ChannelStatTile("PEAK", peakTxt, Modifier.weight(1f))
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("INSERTS", style = LabelStyle, modifier = Modifier.weight(1f))
-            AppButton("+ FX", onClick = { onOpenFx(track.id) }, height = 20.dp, fontSize = 10.sp, padding = 6.dp)
+            Text("INSERT CHAIN", style = LabelStyle, modifier = Modifier.weight(1f))
+            AppButton("+ Add", onClick = { onOpenFx(track.id) }, height = 21.dp, fontSize = 10.sp, padding = 7.dp)
         }
         val nonTune = track.effects.mapIndexedNotNull { i, fx -> if (fx.pluginId == TUNE) null else i to fx }
         if (nonTune.isEmpty()) {
@@ -701,19 +734,19 @@ private fun SelectedChannelSummary(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(24.dp)
-                            .clip(RoundedCornerShape(2.dp))
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(3.dp))
                             .background(if (!fx.bypass) Colors.raised else Colors.surface)
-                            .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                            .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
                             .clickable { onOpenPlugin(track.id, slot, fx.pluginId) }
-                            .padding(horizontal = 6.dp),
+                            .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(if (!fx.bypass) Colors.green else Colors.muted))
-                        Text("%02d".format(idx + 1), style = MonoDimStyle.copy(fontSize = 9.sp))
-                        Text(name, style = BodyStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text("${(fx.mix * 100f).roundToInt()}%", style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.accent))
+                        Text("%02d".format(idx + 1), style = MonoDimStyle.copy(fontSize = 9.5.sp))
+                        Text(name, style = BodyStyle.copy(fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("${(fx.mix * 100f).roundToInt()}%", style = MonoDimStyle.copy(fontSize = 9.5.sp, color = Colors.accent))
                     }
                 }
             }
@@ -721,19 +754,34 @@ private fun SelectedChannelSummary(
     }
 }
 
+@Composable
+private fun ChannelStatTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(Colors.well)
+            .border(1.dp, Colors.line, RoundedCornerShape(4.dp))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(label, style = LabelStyle.copy(fontSize = 8.5.sp, color = Colors.muted))
+        Text(value, style = MonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 private fun shortFxLabel(rawName: String): String = when (val n = effectName(rawName)) {
-    "7-band Parametric EQ" -> "EQ7"
-    "3-Band EQ" -> "EQ3"
-    "Dynamic EQ" -> "DynEQ"
-    "Resonance Suppressor" -> "Soothe"
-    "Harmonic Exciter" -> "Air"
+    "7-band Parametric EQ" -> "Parametric EQ"
+    "3-Band EQ" -> "3-Band EQ"
+    "Dynamic EQ" -> "Dynamic EQ"
+    "Resonance Suppressor" -> "Resonance"
+    "Harmonic Exciter" -> "Harmonic Air"
     "Vocal Doubler" -> "Doubler"
     "Formant Shifter" -> "Formant"
-    "Multiband Dynamics" -> "MBComp"
-    "Compressor" -> "Comp"
-    "Saturation" -> "Sat"
-    "Noise Gate" -> "Gate"
-    else -> n.take(9)
+    "Multiband Dynamics" -> "Multiband"
+    "Compressor" -> "Compressor"
+    "Saturation" -> "Saturation"
+    "Noise Gate" -> "Noise Gate"
+    else -> n.take(13)
 }
 
 @Composable

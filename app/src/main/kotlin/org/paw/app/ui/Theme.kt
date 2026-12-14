@@ -62,26 +62,32 @@ object Ceramic {
 }
 
 /** Semantic surface, border, text, and status tokens that dynamically switch
- *  between Graphite Console (dark default) and Ceramic Refined (light option). */
+ *  between Modern Industrial Obsidian (dark default) and Ceramic Refined (light option). */
 object Colors {
-    val well: Color get() = if (StudioTheme.dark) Color(0xFF0C0E13) else Color(0xFFD0D7DF)
-    val bg: Color get() = if (StudioTheme.dark) Color(0xFF12151B) else Color(0xFFDCE2E8)
-    val surface: Color get() = if (StudioTheme.dark) Color(0xFF181C24) else Color(0xFFE7ECF0)
-    val panel: Color get() = if (StudioTheme.dark) Color(0xFF1E232D) else Color(0xFFF2F5F8)
-    val raised: Color get() = if (StudioTheme.dark) Color(0xFF262D39) else Color(0xFFFFFFFF)
-    val hover: Color get() = if (StudioTheme.dark) Color(0xFF2E3645) else Color(0xFFEAF0F5)
-    val line: Color get() = if (StudioTheme.dark) Color(0xFF2D3544) else Color(0xFFC2CBD4)
-    val lineHi: Color get() = if (StudioTheme.dark) Color(0xFF414D63) else Color(0xFF9BA7B4)
-    val text: Color get() = if (StudioTheme.dark) Color(0xFFE5E9F0) else Color(0xFF1B212B)
-    val dim: Color get() = if (StudioTheme.dark) Color(0xFF92A0B5) else Color(0xFF4E5B6B)
-    val muted: Color get() = if (StudioTheme.dark) Color(0xFF616E82) else Color(0xFF768495)
-    val accent: Color get() = if (StudioTheme.dark) Color(0xFF3BC5D6) else Color(0xFF0A7C8E)
-    val accentFill: Color get() = if (StudioTheme.dark) Color(0x293BC5D6) else Color(0x240A7C8E)
-    val red: Color get() = if (StudioTheme.dark) Color(0xFFE05660) else Color(0xFFC43B46)
-    val green: Color get() = if (StudioTheme.dark) Color(0xFF42B883) else Color(0xFF1E7D57)
-    val warn: Color get() = if (StudioTheme.dark) Color(0xFFE0AA43) else Color(0xFFB77C12)
-    val clip: Color get() = if (StudioTheme.dark) Color(0xFF1E323B) else Color(0xFFBEE6EB)
-    val wave: Color get() = if (StudioTheme.dark) Color(0xFF56CEDB) else Color(0xFF235A69)
+    val well: Color get() = if (StudioTheme.dark) Color(0xFF0A0C0F) else Color(0xFFD0D7DF)
+    val bg: Color get() = if (StudioTheme.dark) Color(0xFF121418) else Color(0xFFDCE2E8)
+    val surface: Color get() = if (StudioTheme.dark) Color(0xFF1A1D23) else Color(0xFFE7ECF0)
+    val panel: Color get() = if (StudioTheme.dark) Color(0xFF21252C) else Color(0xFFF2F5F8)
+    val raised: Color get() = if (StudioTheme.dark) Color(0xFF2B3039) else Color(0xFFFFFFFF)
+    val hover: Color get() = if (StudioTheme.dark) Color(0xFF343A45) else Color(0xFFEAF0F5)
+    val line: Color get() = if (StudioTheme.dark) Color(0xFF2D323B) else Color(0xFFC2CBD4)
+    val lineHi: Color get() = if (StudioTheme.dark) Color(0xFF474F5D) else Color(0xFF9BA7B4)
+    val bevelTop: Color get() = if (StudioTheme.dark) Color(0x26FFFFFF) else Color(0xB0FFFFFF)
+    val bevelBot: Color get() = if (StudioTheme.dark) Color(0xCC060709) else Color(0x33000000)
+    val chassisTop: Color get() = if (StudioTheme.dark) Color(0xFF262A32) else Color(0xFFF6F8FA)
+    val chassisBot: Color get() = if (StudioTheme.dark) Color(0xFF15181E) else Color(0xFFDDE3EA)
+    val deckTop: Color get() = if (StudioTheme.dark) Color(0xFF2C313A) else Color(0xFFFFFFFF)
+    val deckBot: Color get() = if (StudioTheme.dark) Color(0xFF1D2027) else Color(0xFFE7ECF1)
+    val text: Color get() = if (StudioTheme.dark) Color(0xFFE4E8EE) else Color(0xFF1B212B)
+    val dim: Color get() = if (StudioTheme.dark) Color(0xFF98A1AE) else Color(0xFF4E5B6B)
+    val muted: Color get() = if (StudioTheme.dark) Color(0xFF666F7D) else Color(0xFF768495)
+    val accent: Color get() = if (StudioTheme.dark) Color(0xFF9AB7C9) else Color(0xFF3E6A82)
+    val accentFill: Color get() = if (StudioTheme.dark) Color(0x299AB7C9) else Color(0x243E6A82)
+    val red: Color get() = if (StudioTheme.dark) Color(0xFFC45B5F) else Color(0xFFC43B46)
+    val green: Color get() = if (StudioTheme.dark) Color(0xFF7AA38B) else Color(0xFF1E7D57)
+    val warn: Color get() = if (StudioTheme.dark) Color(0xFFD4A662) else Color(0xFFB77C12)
+    val clip: Color get() = if (StudioTheme.dark) Color(0xFF1E2229) else Color(0xFFD8E1E8)
+    val wave: Color get() = if (StudioTheme.dark) Color(0xFFAEC0CE) else Color(0xFF354B5C)
 }
 
 val StudioScheme: ColorScheme
@@ -117,11 +123,11 @@ object Dimens {
     val unit = 4.dp
     val touch: Dp = 28.dp
     val touchBig: Dp = 34.dp
-    val corner: Dp = 3.dp
+    val corner: Dp = 4.dp
     val gap: Dp = 6.dp
     val pad: Dp = 8.dp
     val section = 10.dp
-    val window = 4.dp
+    val window = 7.dp
 }
 
 // Sans for words, mono for numbers that change under the eye (clock, dB,
@@ -132,13 +138,14 @@ val TitleStyle: TextStyle
         fontFamily = Ceramic.type,
         fontSize = 15.sp,
         fontWeight = FontWeight.Bold,
+        letterSpacing = 0.4.sp,
         color = Colors.text,
     )
 
 val NameStyle: TextStyle
     get() = TextStyle(
         fontFamily = Ceramic.type,
-        fontSize = 12.sp,
+        fontSize = 12.5.sp,
         fontWeight = FontWeight.SemiBold,
         color = Colors.text,
     )
@@ -152,22 +159,22 @@ val BodyStyle: TextStyle
     )
 
 val DimStyle: TextStyle
-    get() = BodyStyle.copy(color = Colors.dim, fontSize = 11.sp)
+    get() = BodyStyle.copy(color = Colors.dim, fontSize = 11.5.sp)
 
 /** Section headings inside panels: small caps, tracked out. */
 val LabelStyle: TextStyle
     get() = TextStyle(
         fontFamily = Ceramic.type,
         fontSize = 10.sp,
-        letterSpacing = 1.0.sp,
-        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.2.sp,
+        fontWeight = FontWeight.Bold,
         color = Colors.dim,
     )
 
 val ButtonStyle: TextStyle
     get() = TextStyle(
         fontFamily = Ceramic.type,
-        fontSize = 11.sp,
+        fontSize = 11.5.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.2.sp,
     )
@@ -175,12 +182,12 @@ val ButtonStyle: TextStyle
 val MonoStyle: TextStyle
     get() = TextStyle(
         fontFamily = Ceramic.digits,
-        fontSize = 11.sp,
+        fontSize = 11.5.sp,
         color = Colors.text,
     )
 
 val MonoDimStyle: TextStyle
-    get() = MonoStyle.copy(color = Colors.dim, fontSize = 10.sp)
+    get() = MonoStyle.copy(color = Colors.dim, fontSize = 10.5.sp)
 
 val ClockStyle: TextStyle
     get() = TextStyle(

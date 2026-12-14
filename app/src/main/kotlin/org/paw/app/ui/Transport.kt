@@ -127,15 +127,15 @@ private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) 
 
     Row(
         Modifier
-            .height(26.dp)
+            .height(28.dp)
             .clip(shape)
             .background(Colors.well)
-            .border(1.dp, Colors.line, shape)
-            .padding(horizontal = 8.dp),
+            .border(1.dp, Colors.lineHi.copy(alpha = 0.65f), shape)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        // Primary clock (clickable to toggle bars.beats vs mm:ss)
+        // Primary clock (clickable to toggle mm:ss vs bars.beats)
         Row(
             Modifier.clickable { ui.clockAsTime = !ui.clockAsTime },
             verticalAlignment = Alignment.Bottom,
@@ -143,12 +143,12 @@ private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) 
             if (status.countdown > 0 && status.transport == TRANSPORT_RECORDING) {
                 val fpb = controller.framesPerBeat
                 val beatsLeft = ((status.countdown + fpb - 1) / fpb).toInt()
-                Text("· $beatsLeft ·", style = ClockStyle.copy(color = Colors.red, fontSize = 14.sp))
+                Text("· $beatsLeft ·", style = ClockStyle.copy(color = Colors.red, fontSize = 15.sp))
             } else if (ui.clockAsTime) {
-                Text(formatTime(controller.playheadFrame, song.sampleRate), style = ClockStyle.copy(color = clockColor, fontSize = 14.sp))
+                Text(formatTime(controller.playheadFrame, song.sampleRate), style = ClockStyle.copy(color = clockColor, fontSize = 15.sp))
             } else {
                 val bb = song.barBeatAt(controller.playheadFrame)
-                Text("%03d.%02d".format(bb.bar, bb.beat), style = ClockStyle.copy(color = clockColor, fontSize = 14.sp))
+                Text("%03d.%02d".format(bb.bar, bb.beat), style = ClockStyle.copy(color = clockColor, fontSize = 15.sp))
                 Text(".%02d".format(bb.sub), style = MonoDimStyle.copy(color = Colors.muted, fontSize = 11.sp))
             }
         }
@@ -157,7 +157,7 @@ private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) 
             Box(Modifier.width(1.dp).height(14.dp).background(Colors.line))
             val secondary = if (ui.clockAsTime) {
                 val bb = song.barBeatAt(controller.playheadFrame)
-                "%03d.%02d".format(bb.bar, bb.beat)
+                "Bar %d.%d".format(bb.bar, bb.beat)
             } else {
                 formatTime(controller.playheadFrame, song.sampleRate)
             }
@@ -179,7 +179,7 @@ private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) 
             )
             Text(
                 "BPM · ${song.beatsPerBar}/${song.beatUnit}" + if (wide) " · $keyName $scaleShort" else "",
-                style = MonoDimStyle.copy(fontSize = 10.sp),
+                style = MonoDimStyle.copy(fontSize = 10.5.sp),
                 maxLines = 1,
             )
         }

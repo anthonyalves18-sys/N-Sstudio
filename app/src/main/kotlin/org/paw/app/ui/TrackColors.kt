@@ -31,9 +31,14 @@ class TrackColors(context: Context, private val song: String) {
 
     fun read(id: Int, wave: Boolean = false): Color {
         val key = "$song/$id/$wave"
-        val default = if (wave) Color(0xFF254559) else
-            listOf(Ceramic.amber,Ceramic.cyan,Ceramic.green,Color(0xFF789CC9),Ceramic.red)[id.mod(5)]
-        return Color(changes[key] ?: prefs.getInt(key,default.toArgb()))
+        val default = if (wave) Color(0xFFA8BAC8) else listOf(
+            Color(0xFF9AB7C9), // brushed steel
+            Color(0xFF8392A0), // cool slate
+            Color(0xFF9299A3), // pewter gray
+            Color(0xFF849D91), // muted sage-slate
+            Color(0xFFA6998B), // warm titanium
+        )[id.mod(5)]
+        return Color(changes[key] ?: prefs.getInt(key, default.toArgb()))
     }
     fun write(id: Int, wave: Boolean, color: Color) {
         val key = "$song/$id/$wave"

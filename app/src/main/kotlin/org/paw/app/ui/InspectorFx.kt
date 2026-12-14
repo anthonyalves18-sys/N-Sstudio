@@ -281,27 +281,38 @@ internal fun MixRow(controller: SongController, trackId: Int, index: Int, bypass
     }) {
         controller.setEffectState(trackId, index, bypassed, it)
     }
-    ControlRow(
-        label = "Wet mix",
-        value = shown,
-        readout = "%.1f".format(shown*100f) + "%",
-        onEdit = { edit = true },
-        accent = Colors.accent,
-        // The drag only previews; the song takes the value on release, as
-        // one undo step, and only when it moved.
-        onChange = { pos ->
-            live = pos
-            controller.previewEffectMix(trackId, index, bypassed, pos)
-        },
-        onCommit = {
-            live?.let { if (it != mix) controller.setEffectState(trackId, index, bypassed, it) }
-            live = null
-        },
-        onReset = {
-            live = null
-            if (mix != 1f) controller.setEffectState(trackId, index, bypassed, 1f)
-        },
-    )
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("PARALLEL MIX", style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 1.1.sp, color = Colors.dim))
+        MilledHorizontalFader(
+            value = shown,
+            onMove = { pos ->
+                live = pos
+                controller.previewEffectMix(trackId, index, bypassed, pos)
+            },
+            onCommit = {
+                live?.let { if (it != mix) controller.setEffectState(trackId, index, bypassed, it) }
+                live = null
+            },
+            reset = {
+                live = null
+                if (mix != 1f) controller.setEffectState(trackId, index, bypassed, 1f)
+            },
+            modifier = Modifier.weight(1f),
+            labelLeft = "DRY",
+            labelRight = "WET",
+            valueText = null,
+            accent = Colors.accent,
+        )
+        InsetReadoutBox(
+            text = "%.0f%%".format(shown * 100f),
+            modifier = Modifier.widthIn(min = 46.dp),
+            onClick = { edit = true },
+        )
+    }
 }
 
 @Composable
@@ -314,6 +325,7 @@ internal fun PortRow(
     value: Float,
     dial: androidx.compose.ui.unit.Dp? = null,
     accent: androidx.compose.ui.graphics.Color = Colors.accent,
+    knobStyle: KnobStyle = KnobStyle.SculptedIndustrial,
 ) {
     var live by remember { mutableStateOf<Float?>(null) }
     val (label, unit) = splitPortName(port.name)
@@ -336,7 +348,7 @@ internal fun PortRow(
         ) {
             Text(
                 label.uppercase(),
-                style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.4.sp, color = Colors.dim),
+                style = LabelStyle.copy(fontSize = 10.5.sp, letterSpacing = 0.5.sp, color = Colors.dim),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -356,24 +368,13 @@ internal fun PortRow(
                 reset = { live = null; applyNumber(port.def) },
                 accent = accent,
                 defaultFrac = portToPos(port, port.def),
+                style = knobStyle,
             )
-            androidx.compose.foundation.layout.Box(
-                Modifier
-                    .widthIn(min = 52.dp)
-                    .height(20.dp)
-                    .background(Colors.well, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
-                    .border(1.dp, Colors.line, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
-                    .clickable(onClickLabel = "Edit $label") { edit = true }
-                    .padding(horizontal = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    formatPortValue(port, live?.let { posToPort(port, it) } ?: value, unit),
-                    style = MonoStyle.copy(fontSize = 10.sp, color = Colors.text),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                )
-            }
+            InsetReadoutBox(
+                text = formatPortValue(port, live?.let { posToPort(port, it) } ?: value, unit),
+                modifier = Modifier.widthIn(min = 56.dp),
+                onClick = { edit = true },
+            )
         }
         return
     }

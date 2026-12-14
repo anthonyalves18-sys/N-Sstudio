@@ -256,7 +256,7 @@ internal fun DesktopMenu(
                                     item("Close all FX windows") { ui.windows.closeAll() }
                                 }
                                 HorizontalDivider(color = Colors.line)
-                                item(if (StudioTheme.dark) "Theme: Switch to Ceramic Refined" else "Theme: Switch to Graphite Console") {
+                                item(if (StudioTheme.dark) "Theme: Switch to Ceramic Refined" else "Theme: Switch to Modern Industrial") {
                                     prefs.updateDarkTheme(!StudioTheme.dark)
                                 }
                                 item("AI Producer") { engineer = true }

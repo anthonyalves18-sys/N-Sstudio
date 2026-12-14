@@ -1,5 +1,7 @@
 package org.paw.app.snap
 
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -141,6 +143,7 @@ class DesktopUiSnapshots : SnapshotBase() {
         settle()
         compose.runOnIdle {
             val slot = ensureEffect(c, 1, pid)
+            check(slot >= 0) { "Missing fixture plugin $pid" }
             if (slot >= 0) {
                 ui.windows.open(OpenFx(1, slot, pid))
                 ui.windows.windows.last().apply { xDp = 16f; yDp = 10f; widthDp = w; heightDp = h }
@@ -150,17 +153,17 @@ class DesktopUiSnapshots : SnapshotBase() {
         c.stop()
     }
 
-    @Test @Config(qualifiers = "w620dp-h540dp-160dpi")
-    fun real04_pluginEq() = snapPlugin("real-04-plugin-eq", "builtin:nos_eq7", 560f, 440f)
+    @Test @Config(qualifiers = "w640dp-h560dp-160dpi")
+    fun real04_pluginEq() = snapPlugin("real-04-plugin-eq", "builtin:nos_eq7", 580f, 450f)
 
-    @Test @Config(qualifiers = "w620dp-h540dp-160dpi")
-    fun real05_pluginSoothe() = snapPlugin("real-05-plugin-soothe", "builtin:nos_soothe", 560f, 440f)
+    @Test @Config(qualifiers = "w640dp-h580dp-160dpi")
+    fun real05_pluginSoothe() = snapPlugin("real-05-plugin-soothe", "builtin:nos_soothe", 580f, 468f)
 
-    @Test @Config(qualifiers = "w620dp-h450dp-160dpi")
-    fun real06_pluginComp() = snapPlugin("real-06-plugin-comp", "builtin:paw_comp", 560f, 345f)
+    @Test @Config(qualifiers = "w640dp-h540dp-160dpi")
+    fun real06_pluginComp() = snapPlugin("real-06-plugin-comp", "builtin:paw_comp", 590f, 424f)
 
-    @Test @Config(qualifiers = "w580dp-h460dp-160dpi")
-    fun real07_pluginAir() = snapPlugin("real-07-plugin-air", "builtin:nos_air", 520f, 360f)
+    @Test @Config(qualifiers = "w600dp-h500dp-160dpi")
+    fun real07_pluginAir() = snapPlugin("real-07-plugin-air", "builtin:nos_air", 540f, 392f)
 
     @Test
     @Config(qualifiers = "w906dp-h1088dp-160dpi")
@@ -175,6 +178,9 @@ class DesktopUiSnapshots : SnapshotBase() {
             ensureEffect(c, 1, "builtin:nos_soothe")
         }
         snap("real-08-fold-unfolded")
+        compose.onNodeWithText("Show inserts").performClick()
+        snap("real-08-fold-inserts")
+        compose.onNodeWithText("Hide inserts").performClick()
         c.stop()
     }
 
@@ -193,11 +199,11 @@ class DesktopUiSnapshots : SnapshotBase() {
             val compSlot = ensureEffect(c, 1, "builtin:paw_comp")
             if (eqSlot >= 0) {
                 ui.windows.open(OpenFx(1, eqSlot, "builtin:nos_eq7"))
-                ui.windows.windows.last().apply { xDp = 230f; yDp = 36f; widthDp = 560f; heightDp = 435f }
+                ui.windows.windows.last().apply { xDp = 230f; yDp = 26f; widthDp = 580f; heightDp = 450f }
             }
             if (compSlot >= 0) {
                 ui.windows.open(OpenFx(1, compSlot, "builtin:paw_comp"))
-                ui.windows.windows.last().apply { xDp = 830f; yDp = 110f; widthDp = 540f; heightDp = 345f }
+                ui.windows.windows.last().apply { xDp = 835f; yDp = 64f; widthDp = 590f; heightDp = 424f }
             }
         }
         snap("real-09-dex-1920x1080")
@@ -207,13 +213,28 @@ class DesktopUiSnapshots : SnapshotBase() {
     @Test
     @Config(qualifiers = "w1280dp-h760dp-160dpi")
     fun real10_ceramicRefinedLightTheme() {
-        StudioTheme.dark = false
+        org.paw.app.AppPrefs.of(app).updateDarkTheme(false)
         val c = richController()
         val ui = SongUi(SongMode.Mix)
         c.selectedTrack = 1
         songWith(c, ui)
         snap("real-10-ceramic-light")
+        assertFalse(StudioTheme.dark)
+        org.paw.app.AppPrefs.of(app).updateDarkTheme(true)
         c.stop()
         StudioTheme.dark = true
     }
+
+    @Test @Config(qualifiers = "w800dp-h380dp-160dpi")
+    fun smallLandscape() {
+        val c=controller()
+        c.selectedTrack=2
+        c.selectedClip=2 to 3
+        songWith(c)
+        snap("real-11-landscape")
+        c.stop()
+    }
+
+    @Test @Config(qualifiers = "w800dp-h380dp-160dpi")
+    fun smallConsole() = snapPlugin("real-12-small-compressor", "builtin:paw_comp", 400f, 260f)
 }

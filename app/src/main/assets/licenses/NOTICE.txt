@@ -1,5 +1,5 @@
 NôS Studio 0.9.3 derives from PAW, under GNU GPL version 3.
-Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/desktop-producer-0.9.9
+Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/studio-0.10.0
 YIN detector adapted from aubio src/pitch/pitchyin.c (ad5cf975aed08cc4562dd008cf9f83b12b82ffb8)
 Copyright (C) 2003-2009 Paul Brossier <piem@aubio.org>, GPL-3.0-or-later.
 Signalsmith Stretch 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da and

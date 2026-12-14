@@ -57,7 +57,7 @@ fun OptionsScreen(
             Section("Screen") {
                 SettingRow("Theme") {
                     Segmented(
-                        listOf("Graphite Console", "Ceramic Refined"),
+                        listOf("Modern Industrial", "Ceramic Refined"),
                         selected = if (prefs.darkTheme) 0 else 1,
                         onSelect = { prefs.updateDarkTheme(it == 0) },
                         modifier = Modifier.weight(1f),

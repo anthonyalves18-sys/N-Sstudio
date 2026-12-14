@@ -2,7 +2,7 @@ name: Studio checks
 
 on:
   push:
-    branches: [studio-signing, desktop-producer-0.9.9]
+    branches: [studio-signing, studio-0.10.0]
 
 permissions:
   contents: read

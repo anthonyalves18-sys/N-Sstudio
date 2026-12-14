@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -177,8 +179,10 @@ fun SongScreen(
     BackHandler(enabled = canStepBack, onBack = stepBack)
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Colors.bg)) {
-        val compact = maxWidth < COMPACT_WIDTH
-        val short = maxHeight < SHORT_HEIGHT && maxWidth >= 640.dp
+        val screenW = maxWidth
+        val screenH = maxHeight
+        val compact = screenW < COMPACT_WIDTH
+        val short = screenH < SHORT_HEIGHT && screenW >= 640.dp
         val panel = ui.panel
 
         Column(Modifier.fillMaxSize().then(desktopKeys(controller, onBack, ui, tl)).background(Colors.well).safeDrawingPadding()) {
@@ -205,15 +209,49 @@ fun SongScreen(
                             )
                         }
                         if (panel != null && !compact) {
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
-                            PanelHost(controller, ui, tl, compact, Modifier.width(276.dp).fillMaxHeight())
+                            val dens = LocalDensity.current.density
+                            val clampedPanelW = ui.panelWidthDp.coerceIn(220f, (screenW.value * 0.45f).coerceAtLeast(240f))
+                            // Draggable vertical workspace splitter
+                            Box(
+                                Modifier
+                                    .width(5.dp)
+                                    .fillMaxHeight()
+                                    .background(Colors.well)
+                                    .pointerInput(dens) {
+                                        detectHorizontalDragGestures { change, dx ->
+                                            change.consume()
+                                            ui.panelWidthDp = (ui.panelWidthDp - dx / dens).coerceIn(220f, 440f)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.lineHi))
+                            }
+                            PanelHost(controller, ui, tl, compact, Modifier.width(clampedPanelW.dp).fillMaxHeight())
                         }
                     }
 
-                    // Optional collapsible bottom Console Mixer dock on wide / DeX / Fold unfolded screens
+                    // Optional collapsible bottom Console Mixer dock with draggable horizontal splitter
                     if (ui.showBottomMixer && ui.mode == SongMode.Tracks && !compact && !short) {
-                        Box(Modifier.fillMaxWidth().height(2.dp).background(Colors.lineHi))
-                        Box(Modifier.fillMaxWidth().height(300.dp)) {
+                        val dens = LocalDensity.current.density
+                        val maxDockH = (screenH.value * 0.56f).coerceAtLeast(200f)
+                        val clampedDockH = ui.bottomMixerHeightDp.coerceIn(190f, maxDockH)
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .background(Colors.well)
+                                .pointerInput(dens, maxDockH) {
+                                    detectVerticalDragGestures { change, dy ->
+                                        change.consume()
+                                        ui.bottomMixerHeightDp = (ui.bottomMixerHeightDp - dy / dens).coerceIn(190f, maxDockH)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.width(34.dp).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Colors.lineHi))
+                        }
+                        Box(Modifier.fillMaxWidth().height(clampedDockH.dp)) {
                             ConsoleMixerContent(controller = controller, ui = ui, short = false, docked = true)
                         }
                     }

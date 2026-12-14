@@ -425,9 +425,9 @@ private fun TrackHeader(
 private fun LaneLink(name:String, active:Boolean?, action:()->Unit) {
     Box(Modifier.width(if(name=="FX") 28.dp else 40.dp).height(26.dp).clickable(onClick=action),contentAlignment=Alignment.Center) {
         Column(horizontalAlignment=Alignment.CenterHorizontally) {
-            Text(name,style=ButtonStyle.copy(fontSize=11.sp,color=if(active==true) Ceramic.ink else Colors.dim))
+            Text(name,style=ButtonStyle.copy(fontSize=11.sp,color=if(active==true) Colors.accent else Colors.dim))
             Box(Modifier.padding(top=1.dp).width(18.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
-                .background(when(active){true->Ceramic.cyan;false->Ceramic.amber;null->Ceramic.silver}))
+                .background(when(active){true->Colors.accent;false->Colors.warn;null->Colors.lineHi}))
         }
     }
 }

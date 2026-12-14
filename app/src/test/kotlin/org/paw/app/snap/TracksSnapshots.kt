@@ -1,4 +1,5 @@
 package org.paw.app.snap
+import androidx.compose.ui.test.onNodeWithContentDescription
 
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -146,7 +147,7 @@ class TracksSnapshots : SnapshotBase() {
     @Test fun song_zoomed_in_portrait() {
         val c = demoController(app) { ShadowEngine.playheadFrame = (48000L * 2.2).toLong() }
         songWith(c)
-        repeat(4) { compose.onNodeWithText("+").performClick() }
+        repeat(4) { compose.onNodeWithContentDescription("Zoom in").performClick() }
         snap("song-zoomed-in-portrait")
     }
 
