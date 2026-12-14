@@ -1,8 +1,11 @@
 package org.paw.app.ui
 
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.isShiftPressed
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -83,22 +86,34 @@ fun AppButton(
     accent: Color = Colors.text,
     filled: Boolean = false,
     height: Dp = Dimens.touch,
-    fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
-    padding: Dp = 14.dp,
+    fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
+    padding: Dp = 10.dp,
 ) {
     val touch = remember { MutableInteractionSource() }
     val pressed = touch.collectIsPressedAsState().value
-    val scale = androidx.compose.animation.core.animateFloatAsState(if(pressed) .96f else 1f,label="Press")
-    val face = if(filled && enabled) listOf(Color(0xFF78D9E1),Ceramic.cyan) else listOf(Color.White,Ceramic.ceramic)
-    val tint = if (!enabled) Colors.dim.copy(alpha=.55f) else if (filled) Colors.text else accent
+    val hovered = touch.collectIsHoveredAsState().value
+    val fill = when {
+        !enabled -> Colors.surface
+        filled -> if (pressed) accent.copy(alpha = 0.28f) else if (hovered) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.16f)
+        pressed -> Colors.well
+        hovered -> Colors.hover
+        else -> Colors.raised
+    }
+    val borderColor = when {
+        !enabled -> Colors.line.copy(alpha = 0.55f)
+        filled -> accent
+        hovered -> Colors.lineHi
+        else -> Colors.line
+    }
+    val tint = if (!enabled) Colors.muted else if (filled) accent else accent
     Box(
         modifier
-            .heightIn(min = maxOf(height, Dimens.touch))
-            .graphicsLayer { scaleX=scale.value;scaleY=scale.value }
-            .shadow(if(pressed) 0.dp else 2.dp, ButtonShape)
+            .heightIn(min = maxOf(height, 24.dp))
             .clip(ButtonShape)
-            .background(Brush.verticalGradient(if(pressed) face.reversed() else face))
-            .clickable(interactionSource=touch,indication=null,enabled=enabled,onClick=onClick)
+            .background(fill)
+            .border(1.dp, borderColor, ButtonShape)
+            .hoverable(touch)
+            .clickable(interactionSource = touch, indication = null, enabled = enabled, onClick = onClick)
             .padding(horizontal = padding),
         contentAlignment = Alignment.Center,
     ) {
@@ -112,9 +127,8 @@ fun AppButton(
 }
 
 /**
- * A state button: lit when [on] (tinted fill, colored border and label),
- * quiet otherwise. Arm, mute, solo, click, loop, monitor, bypass. An [icon]
- * replaces the label where a glyph reads better than a letter.
+ * A state button: lit when [on] (solid semantic fill, high-contrast ink),
+ * quiet dark recessed switch otherwise. Arm, mute, solo, click, loop, monitor, bypass.
  */
 @Composable
 fun Toggle(
@@ -124,29 +138,39 @@ fun Toggle(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = Dimens.touch,
-    fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
+    fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
     icon: (DrawScope.(Color) -> Unit)? = null,
 ) {
-    val tint = if (on) Colors.text else Colors.dim
-    val light = when (color) {
-        Colors.dim -> Ceramic.silver
-        Colors.red -> Ceramic.red
-        Colors.warn -> Ceramic.amber
-        Colors.green -> Ceramic.green
-        else -> Ceramic.cyan
+    val interaction = remember { MutableInteractionSource() }
+    val hovered = interaction.collectIsHoveredAsState().value
+    val activeFill = when (color) {
+        Colors.dim -> Colors.lineHi
+        Colors.red -> Colors.red
+        Colors.warn -> Colors.warn
+        Colors.green -> Colors.green
+        else -> Colors.accent
     }
+    val onInk = if (color == Colors.red) Color.White else Color(0xFF12151B)
+    val tint = if (on) onInk else Colors.dim
+    val bg = when {
+        on -> activeFill
+        hovered -> Colors.hover
+        else -> Colors.surface
+    }
+    val border = if (on) activeFill else if (hovered) Colors.lineHi else Colors.line
     Box(
         modifier
             .defaultMinSize(minWidth = size, minHeight = size)
             .clip(ButtonShape)
-            .background(Brush.verticalGradient(if(on) listOf(light,light.copy(alpha=.74f))
-                else listOf(Ceramic.silver.copy(alpha=.62f),Ceramic.ceramic)))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .background(bg)
+            .border(1.dp, border, ButtonShape)
+            .hoverable(interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) {
-            Canvas(Modifier.size(16.dp)) { icon(tint) }
+            Canvas(Modifier.size(14.dp)) { icon(tint) }
         } else {
             Text(
                 label,
@@ -319,10 +343,11 @@ fun BackButton(label: String, onClick: () -> Unit) {
     }
 }
 
-/** Panel surface: the flat card every settings list sits on. */
+/** Panel surface: crisp flat bordered container. */
 fun Modifier.panel(): Modifier = this
-    .shadow(4.dp,RoundedCornerShape(Dimens.section))
-    .background(Brush.linearGradient(listOf(Color.White,Colors.panel)))
+    .clip(RoundedCornerShape(Dimens.corner))
+    .background(Colors.panel)
+    .border(1.dp, Colors.line, RoundedCornerShape(Dimens.corner))
 
 /** Inline confirmation that replaces the control that asked for it. */
 @Composable
@@ -457,15 +482,32 @@ fun MiniSlider(
     val moved = androidx.compose.runtime.rememberUpdatedState(onChange)
     val start = androidx.compose.runtime.rememberUpdatedState(onStart)
     val commit = androidx.compose.runtime.rememberUpdatedState(onCommit)
+    var fineMode by remember { mutableStateOf(false) }
+    val dark = StudioTheme.dark
+    val wellColor = Colors.well
+    val borderColor = Colors.line
+    val capTop = if (dark) Color(0xFF525D70) else Color(0xFFFFFFFF)
+    val capMidHi = if (dark) Color(0xFF333B4A) else Color(0xFFE1E6EC)
+    val capMidLo = if (dark) Color(0xFF232934) else Color(0xFFCBD2DC)
+    val capBot = if (dark) Color(0xFF404A5C) else Color(0xFFE8EDF2)
+    val capStroke = if (dark) Color(0xFF6F7D96) else Colors.lineHi
+    val centerMark = if (dark) Colors.accent else Colors.text
+    val fillAccent = if (accent == Colors.accent) Colors.accent else accent
     Canvas(
         modifier
-            .then(if (vertical) Modifier.width(Dimens.touch) else Modifier.height(Dimens.touch))
+            .then(if (vertical) Modifier.width(26.dp) else Modifier.height(26.dp))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        fineMode = ev.keyboardModifiers.isShiftPressed
+                    }
+                }
+            }
             .pointerInput(vertical, onReset != null) {
                 if (onReset != null) detectTapGestures(onDoubleTap = { reset.value?.invoke() })
             }
             .pointerInput(vertical) {
-                // A cross-axis drag that starts on a slider belongs to the
-                // container under it. A cancelled drag still ends the gesture.
                 var pos = 0f
                 if (vertical) {
                     detectVerticalDragGestures(
@@ -474,7 +516,8 @@ fun MiniSlider(
                         onDragCancel = { commit.value?.invoke() },
                     ) { change, dy ->
                         change.consume()
-                        pos = (pos - dy / size.height).coerceIn(0f, 1f)
+                        val mult = if (fineMode) 0.2f else 1f
+                        pos = (pos - (dy * mult) / size.height).coerceIn(0f, 1f)
                         moved.value(pos)
                     }
                 } else {
@@ -484,57 +527,69 @@ fun MiniSlider(
                         onDragCancel = { commit.value?.invoke() },
                     ) { change, dx ->
                         change.consume()
-                        pos = (pos + dx / size.width).coerceIn(0f, 1f)
+                        val mult = if (fineMode) 0.2f else 1f
+                        pos = (pos + (dx * mult) / size.width).coerceIn(0f, 1f)
                         moved.value(pos)
                     }
                 }
             },
     ) {
         val v = value.coerceIn(0f, 1f)
-        val rail = 6.dp.toPx()
-        val pad = minOf(12.dp.toPx(),size.minDimension/3)
-        val light = if (accent == Colors.accent) Ceramic.cyan else accent
-        val from = if (vertical) Offset(center.x,size.height-pad) else Offset(pad,center.y)
-        val to = if (vertical) Offset(center.x,pad) else Offset(size.width-pad,center.y)
-        // Pan follows a shallow arc with illumination from the center detent.
-        // The gesture still uses horizontal distance only.
-        val at = if (centerTick && !vertical) {
-            val bow = minOf(6.dp.toPx(), size.height / 8)
-            fun point(t: Float) = from + (to-from)*t + Offset(0f, bow*(8*t*(t-1)+1))
-            fun arc(a: Float,b: Float,color: Color) {
-                val path=androidx.compose.ui.graphics.Path()
-                val start=point(a)
-                path.moveTo(start.x,start.y)
-                for (i in 1..24) {
-                    val pt=point(a+(b-a)*i/24f)
-                    path.lineTo(pt.x,pt.y)
-                }
-                drawPath(path,color,style=Stroke(width=rail,cap=StrokeCap.Round))
-            }
-            arc(0f,1f,Ceramic.slate)
-            arc(.5f,v,light)
-            val mid=point(.5f)
-            drawLine(Colors.dim,mid-Offset(0f,pad*.7f),mid+Offset(0f,pad*.7f),2f)
-            point(v)
+        val pad = if (vertical) 8.dp.toPx() else minOf(10.dp.toPx(), size.minDimension / 3f)
+        val from = if (vertical) Offset(center.x, size.height - pad) else Offset(pad, center.y)
+        val to = if (vertical) Offset(center.x, pad) else Offset(size.width - pad, center.y)
+        val at = if (vertical) {
+            // Recessed vertical console fader well
+            val slotW = 14.dp.toPx()
+            val slotLeft = center.x - slotW / 2f
+            val slotH = (size.height - 2f * pad).coerceAtLeast(1f)
+            val rad = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+            drawRoundRect(wellColor, Offset(slotLeft, pad), Size(slotW, slotH), rad)
+            val pos = from + (to - from) * v
+            drawRoundRect(
+                fillAccent.copy(alpha = 0.24f),
+                Offset(slotLeft + 1f, pos.y),
+                Size((slotW - 2f).coerceAtLeast(1f), (from.y - pos.y).coerceAtLeast(0f)),
+                rad,
+            )
+            drawRoundRect(borderColor, Offset(slotLeft, pad), Size(slotW, slotH), rad, style = Stroke(1.dp.toPx()))
+            pos
+        } else if (centerTick) {
+            val rail = 4.dp.toPx()
+            drawLine(wellColor, from, to, rail + 2.dp.toPx(), StrokeCap.Round)
+            val mid = Offset((from.x + to.x) / 2f, center.y)
+            val pos = from + (to - from) * v
+            drawLine(fillAccent, mid, pos, rail, StrokeCap.Round)
+            drawLine(Colors.dim, mid - Offset(0f, 5.dp.toPx()), mid + Offset(0f, 5.dp.toPx()), 1.5.dp.toPx())
+            pos
         } else {
-            val position=from+(to-from)*v
-            drawLine(Ceramic.slate,from,to,rail,StrokeCap.Round)
-            drawLine(light,from,position,rail,StrokeCap.Round)
-            position
+            val rail = 4.dp.toPx()
+            val pos = from + (to - from) * v
+            drawLine(wellColor, from, to, rail + 2.dp.toPx(), StrokeCap.Round)
+            drawLine(borderColor, from, to, rail, StrokeCap.Round)
+            drawLine(fillAccent, from, pos, rail, StrokeCap.Round)
+            pos
         }
-        if (vertical) {
-            for (i in 0..20) {
-                val y = pad+(size.height-2*pad)*i/20f
-                drawLine(Ceramic.slate,Offset(0f,y),Offset(if(i%5==0) pad*.8f else pad*.4f,y),1.dp.toPx())
-            }
-        }
-        val cap = if (vertical) Size(32.dp.toPx(),22.dp.toPx()) else Size(18.dp.toPx(),22.dp.toPx())
-        val start = at - Offset(cap.width/2,cap.height/2)
-        val radius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx())
-        drawRoundRect(Colors.text.copy(alpha=.2f),start+Offset(0f,2.dp.toPx()),cap,radius)
-        drawRoundRect(Brush.verticalGradient(listOf(Color.White,Colors.bg,Ceramic.silver),start.y,start.y+cap.height),start,cap,radius)
-        val mark = if (vertical) Offset(cap.width*.4f,0f) else Offset(0f,cap.height*.3f)
-        drawLine(Colors.text,at-mark,at+mark,1.5.dp.toPx())
+        val cap = if (vertical) Size(22.dp.toPx(), 14.dp.toPx()) else Size(12.dp.toPx(), 18.dp.toPx())
+        val start = at - Offset(cap.width / 2f, cap.height / 2f)
+        val radius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+        drawRoundRect(Color.Black.copy(alpha = 0.42f), start + Offset(0f, 1.5.dp.toPx()), cap, radius)
+        drawRoundRect(
+            Brush.verticalGradient(
+                0f to capTop,
+                0.48f to capMidHi,
+                0.52f to capMidLo,
+                1f to capBot,
+                startY = start.y,
+                endY = start.y + cap.height,
+            ),
+            start,
+            cap,
+            radius,
+        )
+        drawRoundRect(capStroke, start, cap, radius, style = Stroke(1.dp.toPx()))
+        val mark = if (vertical) Offset(cap.width * 0.36f, 0f) else Offset(0f, cap.height * 0.28f)
+        drawLine(centerMark, at - mark, at + mark, 1.4.dp.toPx())
     }
 }
 
@@ -637,44 +692,45 @@ fun MeterBar(
             fun yOf(frac: Float) = size.height - frac * size.height
             val clipY = yOf(meterFrac(0f))
             val warnY = yOf(meterFrac(METER_DB_WARN))
-            drawRect(
-                Colors.line.copy(alpha = 0.5f),
-                topLeft = Offset(0f, clipY),
-                size = Size(size.width, size.height - clipY),
-            )
-            drawRect(Colors.red.copy(alpha = 0.16f), size = Size(size.width, clipY))
+            drawRect(Colors.well, topLeft = Offset.Zero, size = size)
+            drawRect(Colors.red.copy(alpha = 0.14f), size = Size(size.width, clipY))
             val y = yOf(levelFrac(shown))
             drawRect(
                 Colors.green,
-                topLeft = Offset(0f, maxOf(y, warnY)),
-                size = Size(size.width, size.height - maxOf(y, warnY)),
+                topLeft = Offset(1f, maxOf(y, warnY)),
+                size = Size((size.width - 2f).coerceAtLeast(1f), (size.height - maxOf(y, warnY)).coerceAtLeast(0f)),
             )
             if (y < warnY) {
                 drawRect(
                     Colors.warn,
-                    topLeft = Offset(0f, maxOf(y, clipY)),
-                    size = Size(size.width, warnY - maxOf(y, clipY)),
+                    topLeft = Offset(1f, maxOf(y, clipY)),
+                    size = Size((size.width - 2f).coerceAtLeast(1f), (warnY - maxOf(y, clipY)).coerceAtLeast(0f)),
                 )
             }
             if (y < clipY) {
-                drawRect(Colors.red, topLeft = Offset(0f, y), size = Size(size.width, clipY - y))
+                drawRect(
+                    Colors.red,
+                    topLeft = Offset(1f, y),
+                    size = Size((size.width - 2f).coerceAtLeast(1f), (clipY - y).coerceAtLeast(0f)),
+                )
             }
-            drawLine(Colors.red, Offset(0f, clipY), Offset(size.width, clipY), strokeWidth = 2f)
+            drawLine(Colors.red, Offset(0f, clipY), Offset(size.width, clipY), strokeWidth = 1.5f)
             if (hold != null && held > 0f) {
                 val hy = yOf(levelFrac(held))
                 drawLine(
                     if (held >= 1f) Colors.red else Colors.text,
-                    start = Offset(0f, hy),
-                    end = Offset(size.width, hy),
-                    strokeWidth = 3f,
+                    start = Offset(1f, hy),
+                    end = Offset(size.width - 1f, hy),
+                    strokeWidth = 2.5f,
                 )
             }
+            drawRect(Colors.line, Offset.Zero, size, style = Stroke(1f))
         } else {
             val clipX = meterFrac(0f) * size.width
             val warnX = meterFrac(METER_DB_WARN) * size.width
-            drawRect(Colors.line.copy(alpha = 0.5f), size = size.copy(width = clipX))
+            drawRect(Colors.well, size = size)
             drawRect(
-                Colors.red.copy(alpha = 0.16f),
+                Colors.red.copy(alpha = 0.14f),
                 topLeft = Offset(clipX, 0f),
                 size = Size(size.width - clipX, size.height),
             )
@@ -690,16 +746,17 @@ fun MeterBar(
             if (x > clipX) {
                 drawRect(Colors.red, topLeft = Offset(clipX, 0f), size = Size(x - clipX, size.height))
             }
-            drawLine(Colors.red, start = Offset(clipX, 0f), end = Offset(clipX, size.height), strokeWidth = 2f)
+            drawLine(Colors.red, start = Offset(clipX, 0f), end = Offset(clipX, size.height), strokeWidth = 1.5f)
             if (hold != null && held > 0f) {
                 val hx = levelFrac(held) * size.width
                 drawLine(
                     if (held >= 1f) Colors.red else Colors.text,
                     start = Offset(hx, 0f),
                     end = Offset(hx, size.height),
-                    strokeWidth = 3f,
+                    strokeWidth = 2.5f,
                 )
             }
+            drawRect(Colors.line, Offset.Zero, size, style = Stroke(1f))
         }
     }
 }

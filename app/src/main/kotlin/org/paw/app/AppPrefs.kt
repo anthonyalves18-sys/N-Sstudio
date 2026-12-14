@@ -134,6 +134,19 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         ).apply()
     }
 
+    var darkTheme: Boolean by mutableStateOf(prefs.getBoolean(KEY_DARK_THEME, true))
+        private set
+
+    fun updateDarkTheme(dark: Boolean) {
+        darkTheme = dark
+        org.paw.app.ui.StudioTheme.dark = dark
+        prefs.edit().putBoolean(KEY_DARK_THEME, dark).apply()
+    }
+
+    init {
+        org.paw.app.ui.StudioTheme.dark = darkTheme
+    }
+
     companion object {
         private const val FILE = "paw"
 
@@ -148,6 +161,7 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         private const val KEY_FOLLOW_SMOOTH = "followSmooth"
         private const val KEY_ZOOM = "zoom"
         private const val KEY_LATENCY_FRAMES = "latencyFrames"
+        private const val KEY_DARK_THEME = "darkTheme"
 
         /** Measured on the reference rig (Pixel 9a + M-Track Duo, ~10 ms @48k). */
         private const val DEFAULT_LATENCY_FRAMES = 480
