@@ -34,13 +34,13 @@ internal fun noteLabel(m:Float):String {
 }
 
 @Composable
-internal fun ColumnScope.VocalEditor(c:SongController,t:Track,fx:Effect,focus:Long?=null) {
+internal fun ColumnScope.VocalEditor(c:SongController,t:Track,fx:Effect,focus:Long?=null,focusClip:Int?=null) {
     val clips=t.clips.filterNot { it.isPattern }.sortedBy { it.start }
     if(clips.isEmpty()) {
         Text("Record or import a vocal on this track first.",style=BodyStyle)
         return
     }
-    var clipId by remember(t.id) { mutableStateOf(c.selectedClip?.takeIf { it.first==t.id }?.second
+    var clipId by remember(t.id) { mutableStateOf(focusClip ?: c.selectedClip?.takeIf { it.first==t.id }?.second
         ?: clips.firstOrNull { c.playheadFrame in it.start until it.end }?.id) }
     val clip=clips.find { it.id==clipId } ?: clips.first()
     val sr=c.song.sampleRate
@@ -48,7 +48,7 @@ internal fun ColumnScope.VocalEditor(c:SongController,t:Track,fx:Effect,focus:Lo
         clipId=clips[it].id
     }
     key(t.id,clip.id,clip.srcStart,clip.length) {
-        ClipEditor(c,t,fx,clip,sr,focus)
+        ClipEditor(c,t,fx,clip,sr,focus.takeIf {clip.id==focusClip})
     }
 }
 

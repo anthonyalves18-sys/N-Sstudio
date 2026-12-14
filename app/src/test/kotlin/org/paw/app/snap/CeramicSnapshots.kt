@@ -156,7 +156,7 @@ class CeramicSnapshots : SnapshotBase() {
         }
         compose.mainClock.advanceTimeBy(500)
         settle()
-        compose.onNodeWithText("Vocal editor").performClick()
+        compose.onNodeWithText("Vocal Editor").performClick()
         settle()
         compose.onNodeWithTag("pitch-plot").performTouchInput { click(androidx.compose.ui.geometry.Offset(center.x*.8f,center.y)) }
         snap("10-editor")

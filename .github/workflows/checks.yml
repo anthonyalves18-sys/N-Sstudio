@@ -2,7 +2,7 @@ name: Studio checks
 
 on:
   push:
-    branches: [studio-signing, producer-0.9.8]
+    branches: [studio-signing, desktop-producer-0.9.9]
 
 permissions:
   contents: read
@@ -76,7 +76,7 @@ jobs:
           g++ -std=c++17 -O2 -Iapp/src/main/cpp tools/tune_sanity.cpp app/src/main/cpp/WavFile.cpp -o /tmp/pitch-test
           /tmp/pitch-test
           test -s /tmp/nos-curve.txt
-      - run: bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.CeramicSnapshots*' --tests 'org.paw.app.snap.ListSnapshots.projects_portrait'
+      - run: bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.*'
       - if: failure()
         run: grep -h -A20 "<failure" app/build/test-results/testDebugUnitTest/*.xml | head -80
       - run: |
@@ -85,5 +85,5 @@ jobs:
           /tmp/pics/bin/python tools/screenshot-review.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Ceramic-screens
+          name: Studio-screens
           path: app/snapshots/*.png

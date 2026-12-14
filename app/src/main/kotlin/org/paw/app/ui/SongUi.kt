@@ -6,9 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.paw.app.model.SnapGrid
 
-// What the song screen is showing: one mode, and at most one panel over it.
-// Everything a musician does inside a song happens here, so the transport,
-// the playhead and the meters never leave the screen.
+// What the song screen is showing: one mode, an optional docked panel, and
+// zero or more non-modal floating plugin windows managed by [windows].
 
 enum class SongMode { Tracks, Mix, Beats }
 
@@ -40,10 +39,22 @@ sealed interface SongPanel {
 
 @Stable
 class SongUi(initialMode: SongMode = SongMode.Tracks) {
-    var plugin by mutableStateOf<OpenFx?>(null)
+    val windows = PluginWindowManager()
+
+    /** Backward-compatible accessor for the focused floating plugin window. */
+    var plugin: OpenFx?
+        get() = windows.activeTop
+        set(value) {
+            if (value == null) windows.closeAll()
+            else windows.open(value)
+        }
+
     var laneSize by mutableStateOf(1)
     var mode: SongMode by mutableStateOf(initialMode)
     var panel: SongPanel? by mutableStateOf(null)
+
+    /** Collapsible bottom Console Mixer dock on wide / DeX / Fold unfolded screens. */
+    var showBottomMixer: Boolean by mutableStateOf(false)
 
     /** The beat track Beats mode shows; null until one is chosen. */
     var beatsTrack: Int? by mutableStateOf(null)
@@ -58,12 +69,12 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     var clockAsTime: Boolean by mutableStateOf(false)
 
     fun open(p: SongPanel) {
-        plugin = null
+        if (p !is SongPanel.Inspector) windows.closeAll()
         panel = p
     }
 
     fun close() {
-        plugin = null
+        windows.closeAll()
         panel = null
     }
 
@@ -71,7 +82,7 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     fun openBeats(trackId: Int?, patternId: Int? = null) {
         if (trackId != null) beatsTrack = trackId
         if (patternId != null) beatsPattern = patternId
-        plugin = null
+        windows.closeAll()
         panel = null
         mode = SongMode.Beats
     }

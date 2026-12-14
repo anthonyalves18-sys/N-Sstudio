@@ -55,6 +55,14 @@ fun OptionsScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Section("Screen") {
+                SettingRow("Theme") {
+                    Segmented(
+                        listOf("Graphite Console", "Ceramic Refined"),
+                        selected = if (prefs.darkTheme) 0 else 1,
+                        onSelect = { prefs.updateDarkTheme(it == 0) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 SettingRow("Keep awake") {
                     Segmented(
                         listOf("Off", "5 min", "On"),

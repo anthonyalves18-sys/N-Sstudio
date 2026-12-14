@@ -1,94 +1,117 @@
 package org.paw.app.ui
-import org.paw.app.TUNE
-import org.paw.app.notes
-import org.paw.app.scales
 
-import androidx.compose.foundation.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import org.paw.app.SongController
-import org.paw.app.model.*
+import org.paw.app.TUNE
+import org.paw.app.model.Effect
+import org.paw.app.model.PluginInfo
+import org.paw.app.model.Track
+import org.paw.app.notes
+import org.paw.app.scales
 
-data class OpenFx(val trackId: Int, val slot: Int, val id: String,val focusFrame:Long?=null)
+data class OpenFx(val trackId: Int, val slot: Int, val id: String)
 
+/**
+ * Non-modal floating desktop plugin window layer.
+ * Clicks outside any open window pass straight through to the Arrangement,
+ * Mixer, Transport, and FX Rack. Multiple plugin windows can stay open,
+ * dragged, resized, focused, minimized to a bottom dock, and closed independently.
+ */
 @Composable
-internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
-    val (id,index,pid) = ref
-    var graph by remember(ref) { mutableStateOf(pid==TUNE && ref.focusFrame!=null) }
-    val track = c.song.track(id)
-    if(pid==TUNE && track!=null && track.effects.none { it.pluginId==TUNE }) {
-        Box(Modifier.fillMaxSize().background(Ceramic.graphite.copy(alpha=.7f)).clickable { ui.close() },
-            contentAlignment=Alignment.Center) {
-            Surface(shape=RoundedCornerShape(24.dp),color=Ceramic.porcelain,modifier=Modifier.fillMaxWidth(.92f).widthIn(max=480.dp)) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Text("Vocal Tune",style=TitleStyle)
-                    Text(track.name+"   /   Off",style=MonoStyle)
-                    Text("Enable pitch correction to analyze this track. Your recordings stay untouched.",style=BodyStyle)
-                    AppButton("Enable Tune",{c.enableTune(id)},filled=true)
-                    AppButton("Close",{ui.close()})
-                }
+internal fun PluginWindowLayer(c: SongController, ui: SongUi) {
+    val allWindows = ui.windows.windows
+    if (allWindows.isEmpty()) return
+
+    val visible = allWindows.filterNot { it.minimized }.sortedBy { it.zIndex }
+    val minimized = allWindows.filter { it.minimized }
+    val focusedRef = visible.lastOrNull()?.ref
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wsW = maxWidth.value
+        val wsH = maxHeight.value
+        val density = LocalDensity.current
+
+        for (win in visible) {
+            key(win.ref) {
+                FloatingDesktopPluginWindow(
+                    c = c,
+                    ui = ui,
+                    win = win,
+                    focused = win.ref == focusedRef,
+                    workspaceWidthDp = wsW,
+                    workspaceHeightDp = wsH,
+                    density = density.density,
+                )
             }
         }
-        return
-    }
-    val fx = track?.effects?.getOrNull(index)
-    val plugin = c.plugin(pid)
-    if (track==null || fx==null || fx.pluginId!=pid || plugin==null) {
-        LaunchedEffect(ref,fx,plugin) { ui.plugin=null }
-        return
-    }
-    BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
-        Box(Modifier.fillMaxSize().background(Ceramic.graphite.copy(alpha=.65f))
-            .clickable(onClickLabel="Minimize effect") { ui.plugin=null })
-        val slim = maxWidth<580.dp
-        val tiny = maxHeight<292.dp
-        val shallow = maxHeight<410.dp
-        val desired=when(pid) {
-            "builtin:nos_eq7" -> 550.dp
-            TUNE -> if(slim) 676.dp else 472.dp
-            "builtin:paw_comp" -> if(slim) 584.dp else if(maxWidth>=752.dp) 298.dp else 458.dp
-            else -> if(slim) 460.dp else if(plugin.ports.size<=4) 274.dp else 420.dp
-        }
-        Surface(modifier=Modifier.widthIn(max=if(graph) maxWidth else 980.dp)
-            .fillMaxWidth(if(slim || graph) .99f else .9f)
-            .height(if(graph) maxHeight else minOf(maxHeight*.98f,desired)),
-            shape=RoundedCornerShape(if(graph) 6.dp else 16.dp),color=Ceramic.porcelain,shadowElevation=12.dp) {
-            Column(Modifier.padding(horizontal=if(slim) 8.dp else 16.dp)) {
-                Row(Modifier.height(42.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Toggle(if(fx.bypass) "Off" else "On",!fx.bypass,Colors.green,{
-                        c.setEffectState(id,index,!fx.bypass,fx.mix)
-                    },Modifier.width(46.dp),size=30.dp)
-                    HSpace(8.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(effectName(plugin.name),style=NameStyle,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text(track.name,style=DimStyle,maxLines=1)
+
+        // Compact bottom-right minimized window dock
+        if (minimized.isNotEmpty()) {
+            Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (win in minimized) {
+                    val trackName = c.song.track(win.ref.trackId)?.name ?: "Track"
+                    val pluginName = c.plugin(win.ref.id)?.let { effectName(it.name) } ?: win.ref.id
+                    val bypassed = c.song.track(win.ref.trackId)?.effects?.getOrNull(win.ref.slot)?.bypass == true
+                    Row(
+                        Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Colors.surface)
+                            .border(1.dp, Colors.lineHi, RoundedCornerShape(3.dp))
+                            .clickable { ui.windows.restore(win.ref) }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (!bypassed) Colors.green else Colors.muted),
+                        )
+                        Text(pluginName, style = NameStyle.copy(fontSize = 11.sp), maxLines = 1)
+                        Text(trackName, style = MonoDimStyle.copy(fontSize = 10.sp), maxLines = 1)
+                        Text(
+                            "×",
+                            style = MonoDimStyle.copy(fontSize = 12.sp),
+                            modifier = Modifier
+                                .clickable { ui.windows.close(win.ref) }
+                                .padding(start = 2.dp),
+                        )
                     }
-                    if(pid==TUNE) {
-                        Text(if(graph) "Automatic" else "Vocal editor",
-                            Modifier.clickable { graph=!graph }.padding(8.dp),style=NameStyle)
-                    }
-                    Tool(org.paw.app.R.drawable.lc_minus,"Minimize",ink=Ceramic.ink) {ui.plugin=null}
-                    Tool(org.paw.app.R.drawable.lc_x,"Close",ink=Ceramic.ink) {ui.close()}
-                }
-                HorizontalDivider(color=Ceramic.silver)
-                if(graph) {
-                    Column(Modifier.fillMaxWidth().weight(1f)) { VocalEditor(c,track,fx,ref.focusFrame) }
-                } else {
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical=8.dp),
-                    verticalArrangement=Arrangement.spacedBy(8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                    PluginControls(c,track,index,plugin,fx,shallow)
-                    if(tiny) MixRow(c,id,index,fx.bypass,fx.mix)
-                }
-                }
-                if(!tiny && !graph) {
-                    HorizontalDivider(color=Ceramic.silver)
-                    MixRow(c,id,index,fx.bypass,fx.mix)
                 }
             }
         }
@@ -96,67 +119,287 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
 }
 
 @Composable
-private fun PluginControls(c: SongController,track: Track,index: Int,plugin: PluginInfo,fx: Effect,shallow: Boolean) {
-    val id=track.id
-    when(plugin.id) {
-        "builtin:nos_eq7" -> {
-            Equalizer(c,id,index,plugin,fx)
-            return
+private fun FloatingDesktopPluginWindow(
+    c: SongController,
+    ui: SongUi,
+    win: PluginWindowState,
+    focused: Boolean,
+    workspaceWidthDp: Float,
+    workspaceHeightDp: Float,
+    density: Float,
+) {
+    val ref = win.ref
+    val (id, index, pid) = ref
+    val graph = win.graph
+    val track = c.song.track(id)
+
+    // Preserve Vocal Tune enable prompt without altering VocalEditor/Tuning behavior
+    if (pid == TUNE && track != null && track.effects.none { it.pluginId == TUNE }) {
+        val w = minOf(380f, workspaceWidthDp - 16f).coerceAtLeast(260f)
+        val x = ((workspaceWidthDp - w) / 2f).coerceAtLeast(8f)
+        Column(
+            Modifier
+                .offset { IntOffset((x * density).roundToInt(), (24f * density).roundToInt()) }
+                .width(w.dp)
+                .shadow(12.dp, RoundedCornerShape(Dimens.window))
+                .clip(RoundedCornerShape(Dimens.window))
+                .background(Colors.panel)
+                .border(1.5.dp, Colors.accent, RoundedCornerShape(Dimens.window))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Vocal Tune", style = TitleStyle)
+            Text("${track.name} · Off", style = MonoDimStyle)
+            Text("Enable pitch correction to analyze this track. Your recordings stay untouched.", style = BodyStyle)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppButton("Enable Tune", { c.enableTune(id) }, filled = true, accent = Colors.accent)
+                AppButton("Close", { ui.windows.close(ref) })
+            }
         }
-        "builtin:paw_comp" -> ReductionMeter(c,id,index)
-        TUNE -> {
-            TuneReading(c,track)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val wide=maxWidth>=492.dp
-                val choices: @Composable () -> Unit = {
-                    Column(Modifier.widthIn(max=300.dp)) {
-                        Choice("Key source",listOf("This track","Project"),if(track.followKey) 1 else 0) {
-                            c.setHarmony(id,it==1)
-                        }
-                        for(i in listOf(1,0,6)) {
-                            if(i==0 && fx.values[1]==0f) continue
-                            val options=when(i) {
-                                0 -> notes
-                                1 -> scales
-                                else -> listOf("Off","Preserve")
-                            }
-                            Choice((if(track.followKey && i<2) "Project " else "")+plugin.ports[i].name,options,fx.values[i].toInt()) {
-                                if(track.followKey && i<2) {
-                                    c.setHarmony(id,true,if(i==0) it else c.song.projectKey,if(i==1) it else c.song.projectScale)
-                                    return@Choice
-                                }
-                                c.beginGesture()
-                                c.setEffectValue(id,index,i,it.toFloat())
-                            }
+        return
+    }
+
+    val fx = track?.effects?.getOrNull(index)
+    val plugin = c.plugin(pid)
+    if (track == null || fx == null || fx.pluginId != pid || plugin == null) {
+        LaunchedEffect(ref, fx, plugin) { ui.windows.close(ref) }
+        return
+    }
+
+    val maxW = (workspaceWidthDp - 8f).coerceAtLeast(1f)
+    val maxH = (workspaceHeightDp - 8f).coerceAtLeast(1f)
+    val minW = minOf(300f, maxW)
+    val minH = minOf(210f, maxH)
+    val clampedW = if (graph) maxW else win.widthDp.coerceIn(minW, maxW)
+    val clampedH = if (graph) maxH else win.heightDp.coerceIn(minH, maxH)
+    val clampedX = if (graph) 4f else win.xDp.coerceIn(0f, (workspaceWidthDp - clampedW).coerceAtLeast(0f))
+    val clampedY = if (graph) 4f else win.yDp.coerceIn(0f, (workspaceHeightDp - clampedH).coerceAtLeast(0f))
+    val shape = RoundedCornerShape(Dimens.window)
+
+    Box(
+        Modifier
+            .offset { IntOffset((clampedX * density).roundToInt(), (clampedY * density).roundToInt()) }
+            .size(clampedW.dp, clampedH.dp)
+            .shadow(if (focused) 14.dp else 8.dp, shape)
+            .clip(shape)
+            .background(Colors.panel)
+            .border(if (focused) 1.5.dp else 1.dp, if (focused) Colors.accent else Colors.lineHi, shape)
+            .pointerInput(ref) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (ui.plugin != ref) ui.windows.focus(ref)
+                }
+            },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            // Compact 28 dp draggable desktop title bar
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(Colors.surface)
+                    .pointerInput(ref, workspaceWidthDp, workspaceHeightDp, density) {
+                        detectDragGestures(
+                            onDragStart = { ui.windows.focus(ref) },
+                            onDragEnd = { ui.windows.rememberBounds(win) },
+                            onDragCancel = { ui.windows.rememberBounds(win) },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            win.xDp = (win.xDp + dragAmount.x / density)
+                                .coerceIn(0f, (workspaceWidthDp - clampedW).coerceAtLeast(0f))
+                            win.yDp = (win.yDp + dragAmount.y / density)
+                                .coerceIn(0f, (workspaceHeightDp - clampedH).coerceAtLeast(0f))
                         }
                     }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Bypass LED switch
+                Box(
+                    Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            ui.windows.focus(ref)
+                            c.setEffectState(id, index, !fx.bypass, fx.mix)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (!fx.bypass) Colors.green else Colors.muted),
+                    )
                 }
-                val strength: @Composable () -> Unit = {
-                    PortRow(c,id,index,2,plugin.ports[2],fx.values[2],if(wide) 118.dp else 108.dp)
+                Text(
+                    effectName(plugin.name),
+                    style = NameStyle.copy(fontSize = 11.sp, color = if (fx.bypass) Colors.dim else Colors.text),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${track.name} · Slot ${index + 1}",
+                    style = MonoDimStyle.copy(fontSize = 10.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (pid == TUNE) {
+                    AppButton(
+                        if (graph) "Auto" else "Vocal Editor",
+                        onClick = { win.graph = !graph },
+                        filled = graph,
+                        accent = Colors.accent,
+                        height = 20.dp,
+                        fontSize = 10.sp,
+                        padding = 6.dp,
+                    )
                 }
-                if(wide) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.SpaceEvenly) { strength(); choices() }
-                else Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
-                    strength()
-                    choices()
+                WindowTitleButton("—", "Minimize") { ui.windows.minimize(ref) }
+                WindowTitleButton("×", "Close") { ui.windows.close(ref) }
+            }
+            HorizontalDivider(color = Colors.line, thickness = 1.dp)
+
+            // Window body
+            if (graph && pid == TUNE) {
+                Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)) {
+                    key(win.navigation) { VocalEditor(c, track, fx, win.focusFrame, win.focusClip) }
+                }
+            } else {
+                val shallow = clampedH < 320f
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    PluginControls(c, track, index, plugin, fx, shallow)
+                }
+                HorizontalDivider(color = Colors.line, thickness = 1.dp)
+                Box(Modifier.fillMaxWidth().background(Colors.surface).padding(horizontal = 10.dp, vertical = 2.dp)) {
+                    MixRow(c, id, index, fx.bypass, fx.mix)
                 }
             }
         }
+
+        // Bottom-right resize handle (non-VocalEditor mode)
+        if (!graph) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .pointerInput(ref, workspaceWidthDp, workspaceHeightDp, density) {
+                        detectDragGestures(
+                            onDragStart = { ui.windows.focus(ref) },
+                            onDragEnd = { ui.windows.rememberBounds(win) },
+                            onDragCancel = { ui.windows.rememberBounds(win) },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            win.widthDp = (win.widthDp + dragAmount.x / density).coerceIn(minW, maxW)
+                            win.heightDp = (win.heightDp + dragAmount.y / density).coerceIn(minH, maxH)
+                        }
+                    },
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                Text("◢", style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted), modifier = Modifier.padding(1.dp))
+            }
+        }
     }
-    val ports=if(plugin.id==TUNE) listOf(3,4,5,7).filter { it<plugin.ports.size } else plugin.ports.indices.toList()
+}
+
+@Composable
+private fun WindowTitleButton(glyph: String, desc: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(20.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(Colors.raised)
+            .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+            .clickable(onClickLabel = desc, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(glyph, style = MonoStyle.copy(fontSize = 11.sp, color = Colors.dim))
+    }
+}
+
+@Composable
+internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
+    LaunchedEffect(ref) { ui.windows.open(ref) }
+    PluginWindowLayer(c, ui)
+}
+
+@Composable
+private fun PluginControls(c: SongController, track: Track, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val id = track.id
+    if (plugin.id == "builtin:nos_eq7") {
+        Equalizer(c, id, index, plugin, fx)
+        return
+    }
+    if (plugin.id == TUNE) {
+        TuneReading(c, track)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 460.dp
+            val choices: @Composable () -> Unit = {
+                Column(Modifier.widthIn(max = 280.dp)) {
+                    Choice("Key source", listOf("This track", "Project"), if (track.followKey) 1 else 0) {
+                        c.setHarmony(id, it == 1)
+                    }
+                    for (i in listOf(1, 0, 6)) {
+                        if (i == 0 && fx.values[1] == 0f) continue
+                        val options = when (i) {
+                            0 -> notes
+                            1 -> scales
+                            else -> listOf("Off", "Preserve")
+                        }
+                        Choice((if (track.followKey && i < 2) "Project " else "") + plugin.ports[i].name, options, fx.values[i].toInt()) {
+                            if (track.followKey && i < 2) {
+                                c.setHarmony(id, true, if (i == 0) it else c.song.projectKey, if (i == 1) it else c.song.projectScale)
+                                return@Choice
+                            }
+                            c.beginGesture()
+                            c.setEffectValue(id, index, i, it.toFloat())
+                        }
+                    }
+                }
+            }
+            val strength: @Composable () -> Unit = {
+                PortRow(c, id, index, 2, plugin.ports[2], fx.values[2], 78.dp)
+            }
+            if (wide) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) { strength(); choices() }
+            else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { strength(); choices() }
+        }
+        val tunePorts = listOf(3, 4, 5, 7).filter { it < plugin.ports.size }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            tunePorts.forEach { i ->
+                key(i) {
+                    val port = plugin.ports[i]
+                    PortRow(c, id, index, i, port, fx.values.getOrNull(i) ?: port.def, 56.dp)
+                }
+            }
+        }
+        return
+    }
+    if (PurposeBuiltPluginView(c, track, index, plugin, fx, shallow)) {
+        return
+    }
+    val ports = plugin.ports.indices.toList()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val available=maxWidth
-        val cols=(maxWidth/124.dp).toInt().coerceIn(1,6)
-        val diameter=if(shallow) 68.dp else if(plugin.id==TUNE) 78.dp else if(maxWidth>=480.dp) 96.dp else 84.dp
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        val available = maxWidth
+        val cols = (maxWidth / 92.dp).toInt().coerceIn(2, 6)
+        val diameter = if (shallow) 48.dp else 54.dp
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ports.chunked(cols).forEach { group ->
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     group.forEach { i ->
                         key(i) {
-                            Box(Modifier.width(available/group.size.coerceAtLeast(1)).padding(horizontal=2.dp),
-                                contentAlignment=Alignment.Center) {
-                                val port=plugin.ports[i]
-                                PortRow(c,id,index,i,port,fx.values.getOrNull(i) ?: port.def,diameter)
+                            Box(Modifier.width(available / group.size.coerceAtLeast(1)).padding(horizontal = 2.dp), contentAlignment = Alignment.Center) {
+                                val port = plugin.ports[i]
+                                PortRow(c, id, index, i, port, fx.values.getOrNull(i) ?: port.def, diameter)
                             }
                         }
                     }

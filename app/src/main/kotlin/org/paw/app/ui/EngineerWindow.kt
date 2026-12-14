@@ -40,7 +40,7 @@ internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()
             if(clip==null || clip!=saved || !c.engineerIdle()) d.progress="Clip changed or transport busy."
             else {
                 d.stop()
-                ui.close()
+                ui.panel=null
                 ui.mode=SongMode.Tracks
                 selectTrack(c,ui,r.track)
                 c.selectedClip=r.track to r.clip
@@ -53,7 +53,7 @@ internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()
                 }
                 if(action=="Pitch" || action=="FX") {
                     ui.open(SongPanel.Inspector(r.track,InspectorTab.Fx))
-                    if(action=="Pitch") ui.plugin=OpenFx(r.track,0,TUNE,(r.span.from+r.span.until)/2)
+                    if(action=="Pitch") ui.windows.openNote(r.track,r.clip,(r.span.from+r.span.until)/2)
                     else if(r.action=="set") c.song.track(r.track)?.effects?.getOrNull(r.slot)?.let {
                         ui.plugin=OpenFx(r.track,r.slot,it.pluginId)
                     }
@@ -67,19 +67,19 @@ internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()
 @Composable
 internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)->Unit) {
     Column(Modifier.widthIn(max=920.dp).fillMaxWidth(.98f).fillMaxHeight(.96f)
-        .background(Ceramic.porcelain).imePadding()) {
-        Row(Modifier.fillMaxWidth().background(Ceramic.graphite).padding(8.dp),
+        .background(Colors.panel).imePadding()) {
+        Row(Modifier.fillMaxWidth().background(Colors.well).padding(8.dp),
             verticalAlignment=Alignment.CenterVertically) {
-            Text("AI PRODUCER",style=MonoStyle.copy(color=Ceramic.cyan),modifier=Modifier.weight(1f))
+            Text("AI PRODUCER",style=MonoStyle.copy(color=Colors.accent),modifier=Modifier.weight(1f))
             if(d.busy) AppButton("Cancel",{d.cancel()})
             else Tool(R.drawable.lc_x,"Close",action=close)
         }
-        if(d.progress.isNotEmpty() || d.usage.isNotEmpty()) Column(Modifier.fillMaxWidth().background(Ceramic.ceramic).padding(8.dp)) {
+        if(d.progress.isNotEmpty() || d.usage.isNotEmpty()) Column(Modifier.fillMaxWidth().background(Colors.surface).padding(8.dp)) {
             Text(d.progress,style=NameStyle)
             if(d.usage.isNotEmpty()) Text(d.usage,style=MonoDimStyle)
         }
         if(d.busy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth(),color=Ceramic.cyan)
+            LinearProgressIndicator(Modifier.fillMaxWidth(),color=Colors.accent)
             Text("The project stays unchanged until the final review. Cancellation may wait for a local render.",Modifier.padding(16.dp),style=BodyStyle)
         } else {
             Segmented(listOf("Session","Report","Settings"),d.page,{d.stop();d.page=it},Modifier.fillMaxWidth())
