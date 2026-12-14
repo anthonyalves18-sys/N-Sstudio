@@ -1,70 +1,57 @@
 package org.paw.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import org.paw.app.SongController
+import org.paw.app.TUNE
 import org.paw.app.model.MASTER_TRACK_ID
+import org.paw.app.model.TRACK_BEAT
 import org.paw.app.model.Track
 
-// MIX mode: a channel strip per track, master pinned on the right, and a
-// narrow column after the last strip that adds tracks. Every strip, master
-// included, gets the same width. When everything fits, a whole number of
-// strips fills the row exactly; when it does not, the width leaves about a
-// third of the next strip showing at the edge, so the row reads as one that
-// goes on. The strips scroll and snap a strip at a time. Tall windows put a
-// row of track chips on top to jump along a long song. Short ones (phone
-// landscape) spend all the height on the fader: mute and solo sit beside it.
+// Desktop Console Mixer: dense vertical channel strips with inline FX insert
+// slots, calibrated dB fader scales matching gainToPos/posToGain, honest
+// single-channel peak meters + peak readout + clip latch, directly editable
+// gain/pan values, M/S/R/I switches, and a pinned Master bus strip.
 
-private val GAP = 6.dp
-private val STRIP_PAD = 4.dp
-private val STRIP_MIN_TALL = 94.dp
-private val STRIP_MIN_SHORT = 140.dp
-private val INDEX_ROW_H = 38.dp
-private val READOUT_H = 28.dp
-private val ADD_COLUMN_W = 76.dp
-private val ControlShape = RoundedCornerShape(Dimens.corner)
+private val STRIP_GAP = 5.dp
+private val STRIP_MIN_W = 86.dp
+private val STRIP_MAX_W = 114.dp
+private val STRIP_SHORT_W = 132.dp
+private val StripShape = RoundedCornerShape(Dimens.corner)
 
 @Composable
 fun MixerView(
@@ -72,9 +59,22 @@ fun MixerView(
     ui: SongUi,
     short: Boolean,
 ) {
+    ConsoleMixerContent(controller = controller, ui = ui, short = short, docked = false)
+}
+
+@Composable
+internal fun ConsoleMixerContent(
+    controller: SongController,
+    ui: SongUi,
+    short: Boolean,
+    docked: Boolean = false,
+) {
     val tracks = controller.song.tracks
     val strips = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    var showInserts by remember { mutableStateOf(!short) }
+    var showChannelPanel by remember { mutableStateOf(false) }
+
     val openTrack: (Int) -> Unit = {
         selectTrack(controller, ui, it)
         ui.open(SongPanel.Inspector(it))
@@ -83,7 +83,10 @@ fun MixerView(
         selectTrack(controller, ui, it)
         ui.open(SongPanel.Inspector(it, InspectorTab.Fx))
     }
-    // A new track lands at the end of the row; bring it on screen.
+    val openPluginSlot: (Int, Int, String) -> Unit = { tid, slot, pid ->
+        selectTrack(controller, ui, tid)
+        ui.plugin = OpenFx(tid, slot, pid)
+    }
     val addAudio = {
         controller.addTrack()
         scope.launch { strips.animateScrollToItem(controller.song.tracks.lastIndex) }
@@ -96,40 +99,143 @@ fun MixerView(
     }
 
     Column(Modifier.fillMaxSize().background(Colors.bg)) {
-        if (!short) {
-            StripIndex(tracks, strips, controller.selectedTrack) { i ->
-                scope.launch { strips.animateScrollToItem(i) }
+        // Compact desktop console toolbar
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(if (docked) 24.dp else 28.dp)
+                .background(Colors.surface)
+                .border(0.dp, Color.Transparent)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                if (docked) "Docked Console Mixer · ${tracks.size} Ch + Master" else "Console Mixer",
+                style = NameStyle.copy(fontSize = 11.sp),
+                maxLines = 1,
+            )
+            if (!docked) {
+                Text(
+                    "${tracks.size} tracks + Master",
+                    style = MonoDimStyle,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (!short) {
+                AppButton(
+                    "Inserts",
+                    onClick = { showInserts = !showInserts },
+                    filled = showInserts,
+                    accent = if (showInserts) Colors.accent else Colors.dim,
+                    height = 20.dp,
+                    fontSize = 10.sp,
+                    padding = 7.dp,
+                )
+            }
+            if (!docked && !short) {
+                AppButton(
+                    "Channel",
+                    onClick = { showChannelPanel = !showChannelPanel },
+                    filled = showChannelPanel,
+                    accent = if (showChannelPanel) Colors.accent else Colors.dim,
+                    height = 20.dp,
+                    fontSize = 10.sp,
+                    padding = 7.dp,
+                )
+                AppButton("+ Audio", onClick = addAudio, height = 20.dp, fontSize = 10.sp, padding = 7.dp)
+                AppButton("+ Beat", onClick = addBeat, height = 20.dp, fontSize = 10.sp, padding = 7.dp)
             }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // n track strips and the master share the width, with a gap
-            // before, between and after them all.
-            val minW = if (short) STRIP_MIN_SHORT else STRIP_MIN_TALL
-            val stripW = stripWidth(maxWidth, minW, tracks.size)
+            val sideInspector = !docked && !short && showChannelPanel && maxWidth >= 780.dp
+            val inspectorW = if (sideInspector) 220.dp else 0.dp
+            val availableForStrips = (maxWidth - inspectorW).coerceAtLeast(220.dp)
+            val stripW = computeStripWidth(availableForStrips, short, tracks.size)
+            val insertCount = if (docked) 3 else 5
+
             Row(Modifier.fillMaxSize()) {
                 LazyRow(
                     state = strips,
-                    flingBehavior = rememberSnapFlingBehavior(strips),
-                    modifier = Modifier.weight(1f).fillMaxHeight().scrollCues(strips, vertical = false),
-                    contentPadding = PaddingValues(start = GAP, top = GAP, bottom = GAP, end = GAP),
-                    horizontalArrangement = Arrangement.spacedBy(GAP),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(strips) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    if (ev.type == PointerEventType.Scroll) {
+                                        val delta = ev.changes.firstOrNull()?.scrollDelta ?: Offset.Zero
+                                        val dx = if (delta.x != 0f) delta.x else delta.y
+                                        if (dx != 0f) {
+                                            scope.launch { strips.scrollBy(dx * 48f) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .scrollCues(strips, vertical = false),
+                    contentPadding = PaddingValues(STRIP_GAP),
+                    horizontalArrangement = Arrangement.spacedBy(STRIP_GAP),
                 ) {
-                    itemsIndexed(tracks, key = { _, t -> t.id }) { _, track ->
-                        ChannelStrip(
-                            track, controller, short, stripW,
+                    itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+                        ConsoleStrip(
+                            track = track,
+                            channelNum = "%02d".format(index + 1),
+                            controller = controller,
+                            short = short,
+                            docked = docked,
+                            width = stripW,
                             selected = controller.selectedTrack == track.id,
+                            master = false,
+                            showInserts = showInserts && !short,
+                            insertSlots = insertCount,
+                            onSelect = { selectTrack(controller, ui, track.id) },
                             onOpen = { openTrack(track.id) },
                             onFx = { openFx(track.id) },
+                            onOpenPlugin = { slot, pid -> openPluginSlot(track.id, slot, pid) },
                         )
                     }
-                    item(key = "add") { AddColumn(addAudio, addBeat) }
                 }
-                Box(Modifier.padding(top = GAP, bottom = GAP, end = GAP)) {
-                    MasterStrip(
-                        controller, short, stripW,
+
+                // Pinned Master Bus Strip
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.lineHi))
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .background(Colors.surface)
+                        .padding(STRIP_GAP),
+                ) {
+                    ConsoleStrip(
+                        track = controller.song.master,
+                        channelNum = "MST",
+                        controller = controller,
+                        short = short,
+                        docked = docked,
+                        width = (stripW + 4.dp).coerceAtMost(122.dp),
                         selected = controller.selectedTrack == MASTER_TRACK_ID,
+                        master = true,
+                        showInserts = showInserts && !short,
+                        insertSlots = insertCount,
+                        onSelect = { selectTrack(controller, ui, MASTER_TRACK_ID) },
                         onOpen = { openTrack(MASTER_TRACK_ID) },
                         onFx = { openFx(MASTER_TRACK_ID) },
+                        onOpenPlugin = { slot, pid -> openPluginSlot(MASTER_TRACK_ID, slot, pid) },
+                    )
+                }
+
+                // Optional Selected-Channel Inspector utilizing unused horizontal space
+                if (sideInspector) {
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
+                    SelectedChannelSummary(
+                        controller = controller,
+                        onOpenInspector = openTrack,
+                        onOpenFx = openFx,
+                        onOpenPlugin = openPluginSlot,
+                        modifier = Modifier.width(inspectorW).fillMaxHeight(),
                     )
                 }
             }
@@ -137,361 +243,527 @@ fun MixerView(
     }
 }
 
-/**
- * The width of every strip. A whole number of them and the master fill
- * [width] when the track strips and the add column fit beside the master;
- * otherwise the width is picked so the last strip on screen shows about a
- * third of itself.
- */
-private fun stripWidth(width: Dp, minW: Dp, tracks: Int): Dp {
-    val slots = ((width - GAP) / (minW + GAP)).toInt().coerceAtLeast(2)
-    val whole = (width - GAP * (slots + 1)) / slots
-    val viewport = width - whole - GAP
-    val content = GAP + (whole + GAP) * tracks + ADD_COLUMN_W + GAP
-    if (content <= viewport) return whole
-    // k whole track strips, a third of the next, then the master.
-    var k = slots - 1
-    while (k > 1 && (width - GAP * (k + 2)) / (k + 1.35f) < minW) k--
-    return (width - GAP * (k + 2)) / (k + 1.35f)
+private fun computeStripWidth(width: Dp, short: Boolean, trackCount: Int): Dp {
+    if (short) return STRIP_SHORT_W
+    val slots = (trackCount + 1).coerceAtLeast(2)
+    val even = (width - STRIP_GAP * (slots + 2)) / slots
+    return even.coerceIn(STRIP_MIN_W, STRIP_MAX_W)
 }
 
-// ------------------------------------------------------------- strip index --
-
-/**
- * Every track as a chip; the ones whose strips are on screen are outlined.
- * A tap scrolls the strips there.
- */
 @Composable
-private fun StripIndex(
-    tracks: List<Track>,
-    strips: LazyListState,
-    selected: Int?,
-    onJump: (Int) -> Unit,
+private fun ConsoleStrip(
+    track: Track,
+    channelNum: String,
+    controller: SongController,
+    short: Boolean,
+    docked: Boolean,
+    width: Dp,
+    selected: Boolean,
+    master: Boolean,
+    showInserts: Boolean,
+    insertSlots: Int,
+    onSelect: () -> Unit,
+    onOpen: () -> Unit,
+    onFx: () -> Unit,
+    onOpenPlugin: (Int, String) -> Unit,
 ) {
-    val chips = rememberLazyListState()
-    // A strip counts as shown when most of it is inside the row.
-    val shown by remember(strips) {
-        derivedStateOf {
-            val info = strips.layoutInfo
-            info.visibleItemsInfo
-                .filter { it.key is Int }
-                .filter {
-                    val left = maxOf(it.offset, info.viewportStartOffset)
-                    val right = minOf(it.offset + it.size, info.viewportEndOffset)
-                    right - left > it.size / 2
+    var liveGain by remember { mutableStateOf<Float?>(null) }
+    var livePan by remember { mutableStateOf<Float?>(null) }
+    var editGain by remember(track.id) { mutableStateOf(false) }
+    var editPan by remember(track.id) { mutableStateOf(false) }
+
+    val gain = liveGain ?: track.gain
+    val pan = livePan ?: track.pan
+    val accentColor = if (master) Colors.accent else controller.colors.read(track.id)
+    val borderColor = when {
+        selected -> Colors.accent
+        master -> Colors.accent.copy(alpha = 0.65f)
+        else -> Colors.line
+    }
+    val bgColor = when {
+        selected -> Colors.raised
+        master -> Colors.panel
+        else -> Colors.panel
+    }
+
+    if (editGain) {
+        NumericEntryDialog(
+            title = "${track.name} · Gain (dB)",
+            initial = if (track.gain <= 0f) "-60.0" else "%.1f".format(20f * log10(track.gain)),
+            hint = "-60.0 to +12.0 dB",
+            onDismiss = { editGain = false },
+            onReset = {
+                controller.updateTrack(track.id) { it.copy(gain = 1f) }
+                editGain = false
+            },
+            onApply = { raw ->
+                raw.toFloatOrNull()?.let { db ->
+                    val clamped = db.coerceIn(-60f, 12f)
+                    val g = if (clamped <= -59.9f) 0f else 10f.pow(clamped / 20f)
+                    controller.updateTrack(track.id) { it.copy(gain = g) }
                 }
-                .map { it.index }
-                .toSet()
+                editGain = false
+            },
+        )
+    }
+
+    if (editPan && !master) {
+        NumericEntryDialog(
+            title = "${track.name} · Pan (-100..+100)",
+            initial = "${(track.pan * 100f).roundToInt()}",
+            hint = "-100 (L) to +100 (R), 0 = Center",
+            onDismiss = { editPan = false },
+            onReset = {
+                controller.updateTrack(track.id) { it.copy(pan = 0f) }
+                editPan = false
+            },
+            onApply = { raw ->
+                raw.toFloatOrNull()?.let { p ->
+                    controller.updateTrack(track.id) { it.copy(pan = (p / 100f).coerceIn(-1f, 1f)) }
+                }
+                editPan = false
+            },
+        )
+    }
+
+    Column(
+        Modifier
+            .width(width)
+            .fillMaxHeight()
+            .clip(StripShape)
+            .background(bgColor)
+            .border(1.dp, borderColor, StripShape)
+            .clickable(onClick = onSelect)
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // 1. Track color bar + channel index & name
+        Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(1.dp)).background(accentColor))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+                .clickable(onClick = onOpen),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(channelNum, style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted), maxLines = 1)
+            Text(
+                track.name,
+                style = NameStyle.copy(
+                    fontSize = 11.sp,
+                    color = if (selected || master) Colors.accent else Colors.text,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        // 2. Inline FX Insert Rack
+        if (showInserts) {
+            val nonTune = track.effects.mapIndexedNotNull { idx, fx ->
+                if (fx.pluginId == TUNE) null else idx to fx
+            }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (row in 0 until insertSlots) {
+                    val entry = nonTune.getOrNull(row)
+                    if (entry != null) {
+                        val (slotIdx, fx) = entry
+                        val pName = controller.plugin(fx.pluginId)?.let { shortFxLabel(it.name) } ?: "FX"
+                        val active = !fx.bypass && fx.mix > 0f
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(17.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (active) Colors.raised else Colors.surface)
+                                .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                                .clickable { onOpenPlugin(slotIdx, fx.pluginId) }
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (active) Colors.green else Colors.muted)
+                                    .clickable { controller.setEffectState(track.id, slotIdx, !fx.bypass, fx.mix) },
+                            )
+                            Text(
+                                pName,
+                                style = MonoStyle.copy(
+                                    fontSize = 9.sp,
+                                    color = if (active) Colors.text else Colors.muted,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Colors.well)
+                                .clickable(onClick = onFx)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text("—", style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted))
+                        }
+                    }
+                }
+            }
+        } else {
+            // Compact FX pill in short landscape
+            val count = track.effects.count { it.pluginId != TUNE }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (count > 0) Colors.accentFill else Colors.well)
+                    .border(1.dp, if (count > 0) Colors.accent else Colors.line, RoundedCornerShape(2.dp))
+                    .clickable(onClick = onFx),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (count > 0) "FX $count" else "+ FX",
+                    style = MonoStyle.copy(fontSize = 10.sp, color = if (count > 0) Colors.accent else Colors.dim),
+                )
+            }
+        }
+
+        // 3. Pan Slider + Directly Editable Pan Readout
+        if (!master) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Colors.well)
+                    .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                    .padding(horizontal = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                PanSlider(controller, track.id, track.pan, Modifier.weight(1f), onLive = { livePan = it })
+                Text(
+                    formatPan(pan),
+                    style = MonoStyle.copy(fontSize = 9.sp, textAlign = TextAlign.End),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .width(24.dp)
+                        .pointerInput(track.id) {
+                            detectTapGestures(
+                                onTap = { editPan = true },
+                                onDoubleTap = { controller.updateTrack(track.id) { it.copy(pan = 0f) } },
+                            )
+                        },
+                )
+            }
+        } else if (!short) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Colors.well)
+                    .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("MAIN BUS", style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.accent))
+            }
+        }
+
+        // 4. Calibrated Fader + Exact dB Scale + Single-Channel Peak Meter + Clip Latch
+        Row(
+            Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FaderDbScale(Modifier.width(22.dp).fillMaxHeight())
+            GainSlider(
+                controller = controller,
+                trackId = track.id,
+                gain = track.gain,
+                vertical = true,
+                modifier = Modifier.fillMaxHeight(),
+                onLive = { liveGain = it },
+            )
+            Spacer(Modifier.width(3.dp))
+            ChannelPeakMeterColumn(controller, track.id, Modifier.fillMaxHeight())
+        }
+
+        // 5. Directly Editable Gain dB Readout + Live Single-Channel Peak dB Readout
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(20.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Colors.well)
+                    .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                    .pointerInput(track.id) {
+                        detectTapGestures(
+                            onTap = { editGain = true },
+                            onDoubleTap = { controller.updateTrack(track.id) { it.copy(gain = 1f) } },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (gain <= 0f) "-∞" else "%+.1f".format(20f * log10(gain)),
+                    style = MonoStyle.copy(fontSize = 10.sp),
+                    maxLines = 1,
+                )
+            }
+            LivePeakReadout(controller, track.id, Modifier.width(30.dp).height(20.dp))
+        }
+
+        // 6. M / S and R / I Switches
+        if (master) {
+            Toggle(
+                "M", track.mute, Colors.warn,
+                modifier = Modifier.fillMaxWidth().height(20.dp),
+                size = 20.dp,
+                fontSize = 10.sp,
+                onClick = { controller.updateTrack(track.id) { it.copy(mute = !it.mute) } },
+            )
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Toggle(
+                    "M", track.mute, Colors.warn,
+                    modifier = Modifier.weight(1f).height(20.dp),
+                    size = 20.dp,
+                    fontSize = 10.sp,
+                    onClick = { controller.updateTrack(track.id) { it.copy(mute = !it.mute) } },
+                )
+                Toggle(
+                    "S", track.solo, Colors.green,
+                    modifier = Modifier.weight(1f).height(20.dp),
+                    size = 20.dp,
+                    fontSize = 10.sp,
+                    onClick = { controller.updateTrack(track.id) { it.copy(solo = !it.solo) } },
+                )
+            }
+            if (!docked && !short && track.kind != TRACK_BEAT) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Toggle(
+                        "R", track.armed, Colors.red,
+                        modifier = Modifier.weight(1f).height(18.dp),
+                        size = 18.dp,
+                        fontSize = 10.sp,
+                        onClick = { controller.setArmed(track.id, !track.armed) },
+                    )
+                    Toggle(
+                        "I", track.monitor, Colors.accent,
+                        modifier = Modifier.weight(1f).height(18.dp),
+                        size = 18.dp,
+                        fontSize = 10.sp,
+                        onClick = { controller.setMonitor(track.id, !track.monitor) },
+                    )
+                }
+            }
         }
     }
-    // Keep the outlined chips in view while the strips scroll.
-    val first = shown.minOrNull()
-    LaunchedEffect(first) {
-        if (first == null) return@LaunchedEffect
-        val seen = chips.layoutInfo.visibleItemsInfo
-        val firstSeen = seen.firstOrNull()?.index ?: 0
-        val lastSeen = seen.lastOrNull()?.index ?: 0
-        val lastShown = shown.maxOrNull() ?: first
-        if (first < firstSeen || lastShown >= lastSeen) chips.animateScrollToItem(first)
-    }
-    LazyRow(
-        state = chips,
-        modifier = Modifier.fillMaxWidth().height(INDEX_ROW_H).background(Colors.panel)
-            .scrollCues(chips, vertical = false, color = Colors.panel),
-        contentPadding = PaddingValues(horizontal = GAP),
-        horizontalArrangement = Arrangement.spacedBy(GAP),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        itemsIndexed(tracks, key = { _, t -> t.id }) { i, track ->
-            IndexChip(
-                track.name,
-                outlined = i in shown,
-                selected = track.id == selected,
-                onClick = { onJump(i) },
+}
+
+/** Exact dB ticks aligned to gainToPos / posToGain (-60..+12 dB, 0 dB at 0.833). */
+@Composable
+private fun FaderDbScale(modifier: Modifier = Modifier) {
+    val marks = listOf(12f to "+12", 0f to "0", -6f to "-6", -12f to "-12", -24f to "-24", -48f to "-48")
+    BoxWithConstraints(modifier) {
+        val h = maxHeight
+        val pad = 8.dp
+        val travel = (h - pad * 2).coerceAtLeast(1.dp)
+        for ((db, label) in marks) {
+            val pos = ((db + 60f) / 72f).coerceIn(0f, 1f)
+            val y = pad + travel * (1f - pos) - 6.dp
+            Text(
+                label,
+                style = MonoDimStyle.copy(
+                    fontSize = 8.sp,
+                    color = if (db == 0f) Colors.accent else Colors.muted,
+                    textAlign = TextAlign.End,
+                ),
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(y = y.coerceIn(0.dp, (h - 11.dp).coerceAtLeast(0.dp)))
+                    .padding(end = 2.dp),
             )
         }
     }
 }
 
 @Composable
-private fun IndexChip(name: String, outlined: Boolean, selected: Boolean, onClick: () -> Unit) {
+private fun ChannelPeakMeterColumn(controller: SongController, trackId: Int, modifier: Modifier = Modifier) {
+    val peak = if (trackId == MASTER_TRACK_ID) controller.masterPeak else controller.meters[trackId] ?: 0f
+    var clipped by remember(trackId) { mutableStateOf(false) }
+    if (peak >= 1f) clipped = true
+    Column(modifier.width(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(if (clipped) Colors.red else Colors.well)
+                .border(1.dp, Colors.line, RoundedCornerShape(1.dp))
+                .clickable { clipped = false },
+        )
+        LiveMeter(controller, trackId, Modifier.weight(1f).fillMaxWidth(), vertical = true, thickness = 10.dp)
+    }
+}
+
+@Composable
+private fun LivePeakReadout(controller: SongController, trackId: Int, modifier: Modifier = Modifier) {
+    val peak = if (trackId == MASTER_TRACK_ID) controller.masterPeak else controller.meters[trackId] ?: 0f
+    val label = if (peak <= 1e-4f) "-∞" else "%.0f".format(20f * log10(peak))
     Box(
-        Modifier
-            .height(Dimens.touch)
-            .widthIn(min = 48.dp, max = 108.dp)
-            .clip(ControlShape)
-            .background(if (outlined) Colors.raised else Colors.bg)
-            .border(1.dp, if (outlined) Colors.accent.copy(alpha = 0.7f) else Colors.line, ControlShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+        modifier
+            .clip(RoundedCornerShape(2.dp))
+            .background(Colors.well)
+            .border(1.dp, Colors.line, RoundedCornerShape(2.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            name,
-            style = ButtonStyle.copy(
-                color = if (selected) Colors.accent else if (outlined) Colors.text else Colors.dim,
-                fontSize = 13.sp,
-                letterSpacing = 0.2.sp,
+            label,
+            style = MonoDimStyle.copy(
+                fontSize = 9.sp,
+                color = if (peak >= 1f) Colors.red else Colors.dim,
             ),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-// ------------------------------------------------------------------ strips --
+@Composable
+private fun SelectedChannelSummary(
+    controller: SongController,
+    onOpenInspector: (Int) -> Unit,
+    onOpenFx: (Int) -> Unit,
+    onOpenPlugin: (Int, Int, String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tid = controller.selectedTrack ?: controller.song.tracks.firstOrNull()?.id ?: MASTER_TRACK_ID
+    val track = controller.song.track(tid) ?: controller.song.master
+    val isMaster = track.id == MASTER_TRACK_ID
+    Column(
+        modifier
+            .background(Colors.panel)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (isMaster) Colors.accent else controller.colors.read(track.id)),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(track.name, style = NameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            AppButton("Edit", onClick = { onOpenInspector(track.id) }, height = 22.dp, fontSize = 10.sp, padding = 6.dp)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Gain", style = DimStyle)
+            Text(formatDb(track.gain), style = MonoStyle)
+        }
+        if (!isMaster) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Pan", style = DimStyle)
+                Text(formatPan(track.pan), style = MonoStyle)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Input", style = DimStyle)
+                Text(inputBadge(track), style = MonoStyle)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("INSERTS", style = LabelStyle, modifier = Modifier.weight(1f))
+            AppButton("+ FX", onClick = { onOpenFx(track.id) }, height = 20.dp, fontSize = 10.sp, padding = 6.dp)
+        }
+        val nonTune = track.effects.mapIndexedNotNull { i, fx -> if (fx.pluginId == TUNE) null else i to fx }
+        if (nonTune.isEmpty()) {
+            Text("No effects inserted.", style = DimStyle)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                nonTune.forEachIndexed { idx, (slot, fx) ->
+                    val name = controller.plugin(fx.pluginId)?.let { effectName(it.name) } ?: fx.pluginId
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(24.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (!fx.bypass) Colors.raised else Colors.surface)
+                            .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                            .clickable { onOpenPlugin(track.id, slot, fx.pluginId) }
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(if (!fx.bypass) Colors.green else Colors.muted))
+                        Text("%02d".format(idx + 1), style = MonoDimStyle.copy(fontSize = 9.sp))
+                        Text(name, style = BodyStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("${(fx.mix * 100f).roundToInt()}%", style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.accent))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun shortFxLabel(rawName: String): String = when (val n = effectName(rawName)) {
+    "7-band Parametric EQ" -> "EQ7"
+    "3-Band EQ" -> "EQ3"
+    "Dynamic EQ" -> "DynEQ"
+    "Resonance Suppressor" -> "Soothe"
+    "Harmonic Exciter" -> "Air"
+    "Vocal Doubler" -> "Doubler"
+    "Formant Shifter" -> "Formant"
+    "Multiband Dynamics" -> "MBComp"
+    "Compressor" -> "Comp"
+    "Saturation" -> "Sat"
+    "Noise Gate" -> "Gate"
+    else -> n.take(9)
+}
 
 @Composable
-private fun StripFrame(
-    width: Dp,
-    selected: Boolean,
-    master: Boolean = false,
-    content: @Composable ColumnScope.() -> Unit,
+private fun NumericEntryDialog(
+    title: String,
+    initial: String,
+    hint: String,
+    onDismiss: () -> Unit,
+    onReset: () -> Unit,
+    onApply: (String) -> Unit,
 ) {
-    val border = when {
-        selected -> Colors.accent
-        master -> Colors.accent.copy(alpha = 0.4f)
-        else -> Colors.line
-    }
-    Column(
-        Modifier
-            .width(width)
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(12.dp)).background(if(master) Colors.raised else Colors.panel)
-            .border(if (selected) 2.dp else 1.dp, border,RoundedCornerShape(12.dp))
-            .padding(STRIP_PAD),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        content = content,
+    var text by remember(title, initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = NameStyle) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                label = { Text(hint, style = DimStyle) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        },
+        confirmButton = { TextButton(onClick = { onApply(text.trim()) }) { Text("Apply") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onReset) { Text("Reset") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
     )
-}
-
-/** The name, in up to [lines] lines: opens the track's inspector. */
-@Composable
-private fun StripName(
-    name: String,
-    color: Color,
-    lines: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier
-            .height(Dimens.touch)
-            .clip(ControlShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            name,
-            style = NameStyle.copy(color = color, fontSize = 13.sp, lineHeight = 15.sp),
-            maxLines = lines,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/** Opens the FX tab. Shows how many effects are on the track, or offers one. */
-@Composable
-private fun FxButton(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val on = count > 0
-    Box(
-        modifier
-            .height(Dimens.touch)
-            .clip(ControlShape)
-            .background(if (on) Colors.accent.copy(alpha = 0.14f) else Color.Transparent)
-            .border(1.dp, if (on) Colors.accent.copy(alpha = 0.7f) else Colors.line, ControlShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            if (on) "FX $count" else "+ FX",
-            style = LabelStyle.copy(color = if (on) Colors.accent else Colors.dim, fontSize = 12.sp, letterSpacing = 1.sp),
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-/** Fader and meter side by side; the drag reports its live gain to [onLive]. */
-@Composable
-private fun Fader(
-    controller: SongController,
-    trackId: Int,
-    gain: Float,
-    onLive: (Float?) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        GainSlider(controller, trackId, gain, vertical = true, modifier = Modifier.fillMaxHeight(), onLive = onLive)
-        LiveMeter(controller, trackId, Modifier.fillMaxHeight(), vertical = true, thickness = 8.dp)
-    }
-}
-
-private fun dbNumber(gain: Float): String =
-    if (gain <= 0f) "-inf" else "%+.1f".format(20f * log10(gain))
-
-/**
- * The fader's value; a double tap puts it back to 0 dB. [stacked] sets the
- * unit under the number for a narrow column.
- */
-@Composable
-private fun DbReadout(
-    controller: SongController,
-    trackId: Int,
-    gain: Float,
-    stacked: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val reset = { controller.updateTrack(trackId) { it.copy(gain = 1f) } }
-    if (stacked) {
-        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-            ValueReadout(dbNumber(gain), style = MonoStyle.copy(fontSize = 12.sp), onReset = reset)
-            Text("dB", style = LabelStyle.copy(fontSize = 10.sp, letterSpacing = 1.sp))
-        }
-    } else {
-        Box(modifier.height(READOUT_H), contentAlignment = Alignment.Center) {
-            ValueReadout(formatDb(gain), style = MonoStyle.copy(fontSize = 12.sp), onReset = reset)
-        }
-    }
-}
-
-/** Pan slider with its value beside it; a double tap on either centres it. */
-@Composable
-private fun PanRow(track: Track, controller: SongController, modifier: Modifier = Modifier) {
-    var livePan by remember { mutableStateOf<Float?>(null) }
-    Row(modifier.height(Dimens.touch), verticalAlignment = Alignment.CenterVertically) {
-        PanSlider(controller, track.id, track.pan, Modifier.weight(1f), onLive = { livePan = it })
-        ValueReadout(
-            formatPan(livePan ?: track.pan),
-            style = MonoDimStyle.copy(fontSize = 11.sp, textAlign = TextAlign.End),
-            modifier = Modifier.width(26.dp),
-            onReset = { controller.updateTrack(track.id) { it.copy(pan = 0f) } },
-        )
-    }
-}
-
-@Composable
-private fun MuteToggle(track: Track, controller: SongController, modifier: Modifier = Modifier) {
-    Toggle("M", track.mute, Colors.warn, modifier = modifier, onClick = {
-        controller.updateTrack(track.id) { it.copy(mute = !it.mute) }
-    })
-}
-
-@Composable
-private fun SoloToggle(track: Track, controller: SongController, modifier: Modifier = Modifier) {
-    Toggle("S", track.solo, Colors.green, modifier = modifier, onClick = {
-        controller.updateTrack(track.id) { it.copy(solo = !it.solo) }
-    })
-}
-
-@Composable
-private fun ChannelStrip(
-    track: Track,
-    controller: SongController,
-    short: Boolean,
-    width: Dp,
-    selected: Boolean,
-    onOpen: () -> Unit,
-    onFx: () -> Unit,
-) {
-    var liveGain by remember { mutableStateOf<Float?>(null) }
-    val gain = liveGain ?: track.gain
-    val nameColor = if (selected) Colors.accent else Colors.text
-    StripFrame(width, selected) {
-        Box(Modifier.fillMaxWidth().height(5.dp).background(controller.colors.read(track.id)))
-        if (short) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                StripName(track.name, nameColor, 2, onOpen, Modifier.weight(1f))
-                FxButton(track.effects.count { it.pluginId!=org.paw.app.TUNE }, onFx)
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Fader(controller, track.id, track.gain, { liveGain = it }, Modifier.fillMaxHeight())
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MuteToggle(track, controller, Modifier.fillMaxWidth())
-                    SoloToggle(track, controller, Modifier.fillMaxWidth())
-                    Spacer(Modifier.weight(1f))
-                    DbReadout(controller, track.id, gain, stacked = true, modifier = Modifier.fillMaxWidth())
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            PanRow(track, controller, Modifier.fillMaxWidth())
-        } else {
-            StripName(track.name, nameColor, 2, onOpen, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(4.dp))
-            FxButton(track.effects.count { it.pluginId!=org.paw.app.TUNE }, onFx, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
-            Fader(controller, track.id, track.gain, { liveGain = it }, Modifier.weight(1f))
-            DbReadout(controller, track.id, gain, stacked = false, modifier = Modifier.fillMaxWidth())
-            PanRow(track, controller, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                MuteToggle(track, controller, Modifier.weight(1f))
-                SoloToggle(track, controller, Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-/**
- * The master: the same shape as a track strip so the faders line up, with
- * no pan and no solo.
- */
-@Composable
-private fun MasterStrip(
-    controller: SongController,
-    short: Boolean,
-    width: Dp,
-    selected: Boolean,
-    onOpen: () -> Unit,
-    onFx: () -> Unit,
-) {
-    val master = controller.song.master
-    var liveGain by remember { mutableStateOf<Float?>(null) }
-    val gain = liveGain ?: master.gain
-    StripFrame(width, selected, master = true) {
-        Box(Modifier.fillMaxWidth().height(5.dp).background(Ceramic.graphite))
-        if (short) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                StripName("Master", Colors.accent, 1, onOpen, Modifier.weight(1f))
-                FxButton(master.effects.size, onFx)
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Fader(controller, MASTER_TRACK_ID, master.gain, { liveGain = it }, Modifier.fillMaxHeight())
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    MuteToggle(master, controller, Modifier.fillMaxWidth())
-                    Spacer(Modifier.weight(1f))
-                    DbReadout(controller, MASTER_TRACK_ID, gain, stacked = true, modifier = Modifier.fillMaxWidth())
-                }
-            }
-            Spacer(Modifier.height(4.dp + Dimens.touch))
-        } else {
-            StripName("Master", Colors.accent, 2, onOpen, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(4.dp))
-            FxButton(master.effects.size, onFx, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
-            Fader(controller, MASTER_TRACK_ID, master.gain, { liveGain = it }, Modifier.weight(1f))
-            DbReadout(controller, MASTER_TRACK_ID, gain, stacked = false, modifier = Modifier.fillMaxWidth())
-            // The track strips' pan row, so the faders end level.
-            Spacer(Modifier.height(Dimens.touch + 4.dp))
-            MuteToggle(master, controller, Modifier.fillMaxWidth())
-        }
-    }
-}
-
-/** After the last strip in a short window: a new audio or beat track, in
- *  less width than a strip, since the chip row that adds them in a tall
- *  window is not there. */
-@Composable
-private fun AddColumn(onAddAudio: () -> Unit, onAddBeat: () -> Unit) {
-    Column(
-        Modifier.width(ADD_COLUMN_W).fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-    ) {
-        AppButton("+ Audio", accent = Colors.accent, onClick = onAddAudio, padding = 4.dp, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
-        AppButton("+ Beat", accent = Colors.accent, onClick = onAddBeat, padding = 4.dp, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
-    }
 }
