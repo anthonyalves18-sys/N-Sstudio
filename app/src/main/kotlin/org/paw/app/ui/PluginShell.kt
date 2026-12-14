@@ -313,8 +313,11 @@ private fun FloatingDesktopPluginWindow(
 
             // Window body
             if (graph && pid == TUNE) {
-                Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)) {
-                    key(win.navigation) { VocalEditor(c, track, fx, win.focusFrame, win.focusClip) }
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)) {
+                    val editorHeight = maxOf(304.dp, maxHeight)
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(editorHeight)) {
+                        key(win.navigation) { VocalEditor(c, track, fx, win.focusFrame, win.focusClip) }
+                    }
                 }
             } else {
                 val shallow = clampedH < 330f

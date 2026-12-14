@@ -4,6 +4,9 @@ from PIL import Image
 files = sorted(pathlib.Path("app/snapshots").glob("*.png"))
 assert files
 for file in files:
+    # Full-resolution images stay in the artifact. Keep Actions logs reviewable.
+    if not file.stem.startswith(("real-", "producer-", "10-editor", "11-engineer", "12-engineer", "02-cover")):
+        continue
     image = Image.open(file).convert("RGB")
     image.thumbnail((1152,1200))
     stream = io.BytesIO()

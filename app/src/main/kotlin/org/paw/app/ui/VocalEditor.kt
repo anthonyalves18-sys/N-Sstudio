@@ -153,14 +153,15 @@ private fun ColumnScope.ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,
     }
     Row(Modifier.horizontalScroll(rememberScrollState()).height(32.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        Text("Original "+(raw?.let {noteLabel(it)} ?: "—"),style=MonoDimStyle)
+        InsetReadoutBox("Original "+(raw?.let {noteLabel(it)} ?: "—"))
         for(step in listOf(-10,-1,0,1,10)) {
             val target=if(raw!=null && offset!=null) relativeTarget(raw,offset+step) else null
             AppButton(if(step==0) offset?.let {"%+d ct".format(it)} ?: "—" else "%+d".format(step),{
                 if(step==0) entry=offset.toString() else if(target!=null) lock(r.copy(midi=target))
             },enabled=if(step==0) raw!=null else target!=null,filled=step==0,padding=5.dp)
         }
-        Text("Target "+noteLabel(r.midi)+"   Rendered "+(measured?.let {noteLabel(it)} ?: "—"),style=MonoStyle)
+        InsetReadoutBox("Target "+noteLabel(r.midi))
+        InsetReadoutBox("Rendered "+(measured?.let {noteLabel(it)} ?: "—"),accentColor=Colors.accent)
         AppButton("Center note",{lock(r.copy(midi=round(r.midi)))},padding=6.dp)
     }
     Row(Modifier.horizontalScroll(rememberScrollState()).height(36.dp),verticalAlignment=Alignment.CenterVertically,

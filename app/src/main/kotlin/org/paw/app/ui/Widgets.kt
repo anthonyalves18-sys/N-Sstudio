@@ -1,4 +1,5 @@
 package org.paw.app.ui
+import androidx.compose.ui.graphics.luminance
 
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -150,7 +151,7 @@ fun Toggle(
         Colors.green -> Colors.green
         else -> Colors.accent
     }
-    val onInk = if (color == Colors.red) Color.White else Color(0xFF12151B)
+    val onInk = if (activeFill.luminance() < .19f) Color.White else Color(0xFF080A0C)
     val tint = if (on) onInk else Colors.dim
     val bg = when {
         on -> activeFill

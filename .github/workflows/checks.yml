@@ -59,6 +59,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash tools/check-audio.sh
+      - name: Measure host pitch rendering on a ten-second fixture
+        run: |
+          g++ -std=c++17 -O2 -Iapp/src/main/cpp tools/pitch_benchmark.cpp app/src/main/cpp/WavFile.cpp -o /tmp/pitch-benchmark
+          /tmp/pitch-benchmark
 
   previews:
     runs-on: ubuntu-latest
@@ -79,11 +83,14 @@ jobs:
       - run: bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.*'
       - if: failure()
         run: grep -h -A20 "<failure" app/build/test-results/testDebugUnitTest/*.xml | head -80
-      - run: |
+      - if: always()
+        run: |
+          grep -h '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml | cut -c1-177 || true
           python3 -m venv /tmp/pics
           /tmp/pics/bin/pip install pillow
           /tmp/pics/bin/python tools/screenshot-review.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: Studio-screens
           path: app/snapshots/*.png

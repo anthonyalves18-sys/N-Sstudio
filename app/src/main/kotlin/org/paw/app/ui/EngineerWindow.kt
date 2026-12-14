@@ -34,34 +34,46 @@ internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()
         }
         LaunchedEffect(d) {if(d.sessions.isNotEmpty()) d.load(0)}
         EngineerSurface(d,close) { r,action->
-            val loop=action=="Loop"
-            val clip=c.song.track(r.track)?.clips?.find {it.id==r.clip}
-            val saved=d.report?.versions?.first()?.song?.track(r.track)?.clips?.find {it.id==r.clip}
-            if(clip==null || clip!=saved || !c.engineerIdle()) d.progress="Clip changed or transport busy."
-            else {
-                d.stop()
-                ui.panel=null
-                ui.mode=SongMode.Tracks
-                selectTrack(c,ui,r.track)
-                c.selectedClip=r.track to r.clip
-                val a=if(loop) maxOf(0L,r.span.from-RATE/2) else r.span.from
-                c.seek(a)
-                tl.showFrame(a)
-                if(loop) {
-                    c.setLoopRegion(a,maxOf(a+RATE,r.span.until+RATE/2))
-                    c.playPause()
-                }
-                if(action=="Pitch" || action=="FX") {
-                    ui.open(SongPanel.Inspector(r.track,InspectorTab.Fx))
-                    if(action=="Pitch") ui.windows.openNote(r.track,r.clip,(r.span.from+r.span.until)/2)
-                    else if(r.action=="set") c.song.track(r.track)?.effects?.getOrNull(r.slot)?.let {
-                        ui.plugin=OpenFx(r.track,r.slot,it.pluginId)
-                    }
-                }
-                close()
-            }
+            if(d.navigate(ui,tl,r,action)) close()
         }
     }
+}
+
+internal fun EngineerDesk.navigate(ui:SongUi,tl:TimelineState,r:Advice,action:String):Boolean {
+    val reviewed=report?.versions?.firstOrNull()?.song?.track(r.track)
+    val current=c.song.track(r.track)
+    val clip=current?.clips?.find {it.id==r.clip}
+    if(clip==null || clip!=reviewed?.clips?.find {it.id==r.clip} ||
+        r.span.from<clip.start || r.span.until>clip.end || !c.engineerIdle()) {
+        progress="Clip changed or transport busy."
+        return false
+    }
+    stop()
+    ui.panel=null
+    ui.mode=SongMode.Tracks
+    selectTrack(c,ui,r.track)
+    c.selectedClip=r.track to r.clip
+    val loop=action=="Loop"
+    val a=if(loop) maxOf(0L,r.span.from-RATE/2) else r.span.from
+    c.seek(a)
+    tl.showFrame(a)
+    if(loop) {
+        c.setLoopRegion(a,maxOf(a+RATE,r.span.until+RATE/2))
+        c.playPause()
+    }
+    if(action=="Pitch" || action=="FX") {
+        ui.open(SongPanel.Inspector(r.track,InspectorTab.Fx))
+        if(action=="Pitch") ui.windows.openNote(r.track,r.clip,(r.span.from+r.span.until)/2)
+        else if(r.action=="set") {
+            // A previously reviewed insert can move when Tune is enabled.
+            val pid=reviewed?.effects?.getOrNull(r.slot)?.pluginId
+            val chain=current?.effects.orEmpty()
+            val slot=if(chain.getOrNull(r.slot)?.pluginId==pid) r.slot
+                else chain.indices.singleOrNull {chain[it].pluginId==pid}
+            if(pid!=null && slot!=null) ui.windows.open(OpenFx(r.track,slot,pid))
+        }
+    }
+    return true
 }
 
 @Composable
@@ -146,8 +158,12 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
         Mission.Mix,Mission.Master,Mission.Refine->1+d.passes
         else->1
     }
-    Text(c.song.name,style=TitleStyle)
-    Text(d.code+"   /   planned calls · "+required,style=MonoDimStyle)
+    IndustrialDeck(Modifier.fillMaxWidth(),recessed=true) {
+        Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            Text(c.song.name,style=TitleStyle)
+            Text(d.code+"   /   planned calls · "+required,style=MonoStyle)
+        }
+    }
     Choice("Operation",Mission.entries.map {it.label},d.task.ordinal) {d.task=Mission.entries[it]}
     Text(when(d.task) {
         Mission.Review -> "Recommendations only · nothing applied without approval"
@@ -209,7 +225,10 @@ private fun stamp(frames:Long):String {
         Text(stamp(r.span.from)+" – "+stamp(r.span.until)+" · "+t?.name+" #"+r.track+" / clip "+r.clip,style=MonoStyle)
         key(r) {
             val status=d.state(r)
-            Text(r.topic+"   /   "+status,style=NameStyle)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                Text(r.topic,style=NameStyle)
+                InsetReadoutBox(status,accentColor=Colors.accent)
+            }
             Text(r.text,style=BodyStyle)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 AppButton("Go to clip",{jump(r,"Go")})

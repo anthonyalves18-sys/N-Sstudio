@@ -2,6 +2,7 @@ package org.paw.app.ui
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,7 +32,7 @@ class TrackColors(context: Context, private val song: String) {
 
     fun read(id: Int, wave: Boolean = false): Color {
         val key = "$song/$id/$wave"
-        val default = if (wave) Color(0xFFA8BAC8) else listOf(
+        val default = if (wave) (if (StudioTheme.dark) Color(0xFFCDDBE4) else Color(0xFF263F50)) else listOf(
             Color(0xFF9AB7C9), // brushed steel
             Color(0xFF8392A0), // cool slate
             Color(0xFF9299A3), // pewter gray
@@ -61,6 +62,12 @@ internal fun ColorEditor(colors: TrackColors,id: Int) {
     }.toTypedArray()) }
     AlertDialog(onDismissRequest={open=false},title={Text("Colors · RGB hex")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                listOf("89949E","839FAF","829D8A","A89383","988AA6").forEach { hex ->
+                    Box(Modifier.size(30.dp).background(Color(hex.toInt(16) or -16777216))
+                        .clickable(onClickLabel="Track #$hex") { fields[0]=hex })
+                }
+            }
             fields.forEachIndexed { i, field ->
                 OutlinedTextField(field,{ if(it.removePrefix("#").matches(Regex("[a-fA-F0-9]{0,6}"))) fields[i]=it.removePrefix("#") },
                     label={ Text(if(i==0) "Track" else "Waveform") }, singleLine=true,
