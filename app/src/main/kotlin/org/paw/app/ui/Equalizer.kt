@@ -63,7 +63,7 @@ internal fun ReductionMeter(controller: SongController, trackId: Int, index: Int
     }
 }
 
-/** Calibrated vertical gain-reduction meter (0 to -24 dB) driven by live Engine.compression(). */
+/** Calibrated vertical segmented LED gain-reduction meter (0 to -24 dB) driven by live Engine.compression(). */
 @Composable
 internal fun VerticalGainReductionMeter(
     controller: SongController,
@@ -82,18 +82,15 @@ internal fun VerticalGainReductionMeter(
     }
     Column(
         modifier
-            .width(44.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(Colors.well)
-            .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
-            .padding(4.dp),
+            .width(50.dp)
+            .padding(start = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text("GR", style = MonoStyle.copy(fontSize = 9.sp, color = Colors.warn))
+        Text("GR", style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 1.sp, color = Colors.warn))
         Row(
             Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Column(
                 Modifier.fillMaxHeight(),
@@ -104,22 +101,19 @@ internal fun VerticalGainReductionMeter(
                     Text(mark, style = MonoDimStyle.copy(fontSize = 8.sp, color = Colors.muted))
                 }
             }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Colors.surface),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight((reduction / 24f).coerceIn(0f, 1f))
-                        .background(Brush.verticalGradient(listOf(Colors.warn, Colors.red))),
-                )
-            }
+            SegmentedLedBar(
+                fraction = (reduction / 24f).coerceIn(0f, 1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                segments = 16,
+                horizontal = false,
+                isGainReduction = true,
+            )
         }
-        Text("-%.1f".format(reduction), style = MonoStyle.copy(fontSize = 9.sp, color = Colors.warn), maxLines = 1)
+        InsetReadoutBox(
+            text = "-%.1f".format(reduction),
+            modifier = Modifier.fillMaxWidth(),
+            accentColor = Colors.warn,
+        )
     }
 }
 
@@ -138,97 +132,115 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
     fun x(hz: Float) = log10(hz.coerceIn(20f, 20000f) / 20f) / 3f
     fun y(db: Float) = (0.5f - db / 36f).coerceIn(0f, 1f)
 
-    val gridLine = Colors.line.copy(alpha = 0.55f)
-    val zeroLine = Colors.lineHi
+    val gridLine = Colors.line.copy(alpha = 0.45f)
+    val zeroLine = Colors.lineHi.copy(alpha = 0.85f)
     val curveColor = Colors.accent
-    val fillColor = Colors.accent.copy(alpha = 0.16f)
+    val fillColor = Colors.accent.copy(alpha = 0.17f)
     val wellBg = Colors.well
     val inactiveNode = Colors.muted
     val activeOtherNode = Colors.text
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("Filter response (±18 dB) · drag active node", style = DimStyle)
-        Text("${rate / 1000} kHz", style = MonoDimStyle.copy(color = Colors.accent))
-    }
+    // Concept B: Hero recessed optical frequency-response cavity
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("FREQUENCY RESPONSE · ±18 dB", style = LabelStyle.copy(fontSize = 9.5.sp, color = Colors.dim))
+                Text("${rate / 1000} kHz · DRAG ACTIVE NODE", style = MonoDimStyle.copy(fontSize = 9.5.sp, color = Colors.accent))
+            }
 
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(172.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(wellBg)
-            .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
-            .pointerInput(id, index, band, type, v[base]) {
-                var started = false
-                detectDragGestures(onDragStart = { started = false }) { change, _ ->
-                    if (v[base] == 0f) return@detectDragGestures
-                    change.consume()
-                    if (!started) {
-                        c.beginGesture()
-                        started = true
+            Box(Modifier.fillMaxWidth().height(176.dp)) {
+                Canvas(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(id, index, band, type, v[base]) {
+                            var started = false
+                            detectDragGestures(onDragStart = { started = false }) { change, _ ->
+                                if (v[base] == 0f) return@detectDragGestures
+                                change.consume()
+                                if (!started) {
+                                    c.beginGesture()
+                                    started = true
+                                }
+                                val hz = 20f * 1000f.pow((change.position.x / size.width).coerceIn(0f, 1f))
+                                c.setEffectValue(id, index, base + 2, hz)
+                                if (type < 3) {
+                                    val gain = (18f - 36f * change.position.y / size.height).coerceIn(-18f, 18f)
+                                    c.setEffectValue(id, index, base + 3, gain)
+                                }
+                            }
+                        },
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    for (db in -12..12 step 6) {
+                        val yy = y(db.toFloat()) * h
+                        drawLine(if (db == 0) zeroLine else gridLine, Offset(0f, yy), Offset(w, yy), if (db == 0) 1.2.dp.toPx() else 0.9.dp.toPx())
                     }
-                    val hz = 20f * 1000f.pow((change.position.x / size.width).coerceIn(0f, 1f))
-                    c.setEffectValue(id, index, base + 2, hz)
-                    if (type < 3) {
-                        val gain = (18f - 36f * change.position.y / size.height).coerceIn(-18f, 18f)
-                        c.setEffectValue(id, index, base + 3, gain)
+                    for (hz in listOf(50f, 100f, 200f, 500f, 1000f, 2000f, 4000f, 10000f)) {
+                        val xx = x(hz) * w
+                        drawLine(gridLine, Offset(xx, 0f), Offset(xx, h), 0.9.dp.toPx())
+                    }
+                    if (curve.size > 1) {
+                        val fillPath = Path().apply {
+                            moveTo(0f, y(0f) * h)
+                            for (i in curve.indices) {
+                                lineTo(i * w / curve.lastIndex, y(curve[i]) * h)
+                            }
+                            lineTo(w, y(0f) * h)
+                            close()
+                        }
+                        drawPath(fillPath, fillColor)
+                        val strokePath = Path().apply {
+                            moveTo(0f, y(curve[0]) * h)
+                            for (i in 1..curve.lastIndex) {
+                                lineTo(i * w / curve.lastIndex, y(curve[i]) * h)
+                            }
+                        }
+                        drawPath(strokePath, curveColor.copy(alpha = 0.30f), style = Stroke(4.5.dp.toPx()))
+                        drawPath(strokePath, curveColor, style = Stroke(2.dp.toPx()))
+                    }
+                    for (i in 0..6) {
+                        val b = i * 5
+                        val enabled = v[b] > 0f
+                        val pt = Offset(x(v[b + 2]) * w, y(if (v[b + 1] < 3f) v[b + 3] else 0f) * h)
+                        val col = when {
+                            i == band -> curveColor
+                            enabled -> activeOtherNode
+                            else -> inactiveNode
+                        }
+                        val rad = (if (i == band) 6.5f else 3.8f).dp.toPx()
+                        drawCircle(wellBg, rad + 1.8.dp.toPx(), pt)
+                        drawCircle(col, rad, pt)
                     }
                 }
-            },
-    ) {
-        val w = size.width
-        val h = size.height
-        for (db in -12..12 step 6) {
-            val yy = y(db.toFloat()) * h
-            drawLine(if (db == 0) zeroLine else gridLine, Offset(0f, yy), Offset(w, yy), if (db == 0) 1.2.dp.toPx() else 1f)
-        }
-        for (hz in listOf(50f, 100f, 200f, 500f, 1000f, 2000f, 4000f, 10000f)) {
-            val xx = x(hz) * w
-            drawLine(gridLine, Offset(xx, 0f), Offset(xx, h), 1f)
-        }
-        if (curve.size > 1) {
-            val fillPath = Path().apply {
-                moveTo(0f, y(0f) * h)
-                for (i in curve.indices) {
-                    lineTo(i * w / curve.lastIndex, y(curve[i]) * h)
-                }
-                lineTo(w, y(0f) * h)
-                close()
-            }
-            drawPath(fillPath, fillColor)
-            val strokePath = Path().apply {
-                moveTo(0f, y(curve[0]) * h)
-                for (i in 1..curve.lastIndex) {
-                    lineTo(i * w / curve.lastIndex, y(curve[i]) * h)
+                // Calibrated dB axis labels inside optical bay
+                Column(
+                    Modifier.fillMaxHeight().padding(vertical = 4.dp, horizontal = 4.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("+12 dB", style = MonoDimStyle.copy(fontSize = 8.5.sp, color = Colors.muted))
+                    Text("0 dB", style = MonoDimStyle.copy(fontSize = 8.5.sp, color = Colors.dim))
+                    Text("-12 dB", style = MonoDimStyle.copy(fontSize = 8.5.sp, color = Colors.muted))
                 }
             }
-            drawPath(strokePath, curveColor, style = Stroke(2.dp.toPx()))
-        }
-        for (i in 0..6) {
-            val b = i * 5
-            val enabled = v[b] > 0f
-            val pt = Offset(x(v[b + 2]) * w, y(if (v[b + 1] < 3f) v[b + 3] else 0f) * h)
-            val col = when {
-                i == band -> curveColor
-                enabled -> activeOtherNode
-                else -> inactiveNode
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                for (label in listOf("20 Hz", "100", "500", "1k", "4k", "10k", "20k")) {
+                    Text(label, style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted))
+                }
             }
-            val rad = (if (i == band) 6.5f else 3.8f).dp.toPx()
-            drawCircle(wellBg, rad + 1.5.dp.toPx(), pt)
-            drawCircle(col, rad, pt)
         }
     }
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        for (label in listOf("20 Hz", "100", "500", "1k", "4k", "10k", "20k")) {
-            Text(label, style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted))
-        }
+    // Band selector bar + active band filter switch on one compact row
+    fun set(port: Int, value: Int) {
+        c.beginGesture()
+        c.setEffectValue(id, index, port, value.toFloat())
     }
 
-    // Band selector bar
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(7) { i ->
@@ -241,21 +253,10 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
                 accent = if (i == band) Colors.accent else if (on) Colors.text else Colors.muted,
                 height = 24.dp,
                 fontSize = 10.sp,
-                padding = 6.dp,
+                padding = 7.dp,
             )
         }
-    }
-
-    fun set(port: Int, value: Int) {
-        c.beginGesture()
-        c.setEffectValue(id, index, port, value.toFloat())
-    }
-
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+        Spacer(Modifier.width(4.dp))
         Toggle(
             if (v[base] > 0f) "Band ${band + 1} On" else "Band ${band + 1} Off",
             v[base] > 0f,
@@ -264,28 +265,25 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
             size = 24.dp,
             fontSize = 10.sp,
         )
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.width(140.dp)) {
             Choice("Filter", types, type) { set(base + 1, it) }
         }
     }
 
-    // Compact desktop rotary encoders for the selected band
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(3.dp))
-            .background(Colors.surface)
-            .border(1.dp, Colors.line, RoundedCornerShape(3.dp))
-            .padding(vertical = 8.dp, horizontal = 6.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        key(band) {
-            PortRow(c, id, index, base + 2, plugin.ports[base + 2], v[base + 2], dial = 52.dp)
-            if (type < 3) {
-                PortRow(c, id, index, base + 3, plugin.ports[base + 3], v[base + 3], dial = 52.dp)
+    // Elevated Modern Industrial control deck for selected band parameters
+    IndustrialDeck(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            key(band) {
+                PortRow(c, id, index, base + 2, plugin.ports[base + 2], v[base + 2], dial = 54.dp, accent = Colors.accent)
+                if (type < 3) {
+                    PortRow(c, id, index, base + 3, plugin.ports[base + 3], v[base + 3], dial = 54.dp, accent = Colors.accent)
+                }
+                PortRow(c, id, index, base + 4, plugin.ports[base + 4], v[base + 4], dial = 54.dp, accent = Colors.dim)
             }
-            PortRow(c, id, index, base + 4, plugin.ports[base + 4], v[base + 4], dial = 52.dp)
         }
     }
 }
