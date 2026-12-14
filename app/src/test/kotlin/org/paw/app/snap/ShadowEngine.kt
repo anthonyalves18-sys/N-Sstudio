@@ -401,6 +401,29 @@ private fun builtinCatalogJson(): String {
                 ),
             ),
             plugin(
+                "nos_soothe", "Resonance Suppressor",
+                listOf(
+                    port("Intensity (%)", 38f, 0f, 100f),
+                    port("Min Freq (Hz)", 320f, 80f, 4000f, log = true),
+                    port("Max Freq (Hz)", 8400f, 1500f, 16000f, log = true),
+                    port("Sensitivity (%)", 55f, 0f, 100f),
+                    port("Selectivity (%)", 62f, 0f, 100f),
+                    port("Attack (ms)", 12f, 1f, 80f, log = true),
+                    port("Release (ms)", 85f, 15f, 400f, log = true),
+                    port("Max Cut (dB)", 8.5f, 0f, 18f),
+                ),
+            ),
+            plugin(
+                "nos_air", "Harmonic Exciter",
+                listOf(
+                    port("Mid Air (%)", 36f, 0f, 100f),
+                    port("High Air (%)", 48f, 0f, 100f),
+                    port("Harmonic Drive (%)", 42f, 0f, 100f),
+                    port("De-Harsh (%)", 55f, 0f, 100f),
+                    port("Output (dB)", 0f, -12f, 12f),
+                ),
+            ),
+            plugin(
                 "paw_delay", "PAW Delay",
                 listOf(
                     port("Time (ms)", 200f, 20f, 2000f, log = true),

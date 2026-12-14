@@ -155,13 +155,13 @@ private fun CompressorView(c: SongController, id: Int, index: Int, plugin: Plugi
     val grid = Colors.line.copy(alpha = 0.45f)
     val accent = Colors.accent
     val warn = Colors.warn
-    val primaryKnob = if (shallow) 60.dp else 70.dp
-    val secondaryKnob = if (shallow) 46.dp else 52.dp
+    val primaryKnob = if (shallow) 56.dp else 62.dp
+    val secondaryKnob = if (shallow) 44.dp else 46.dp
 
     // Asymmetric split chassis (Concept C): Left optical core + output; Right primary + envelope decks
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // LEFT COLUMN: Recessed optical bay (Transfer Curve + Concept A segmented GR) + Output deck
-        Column(Modifier.width(236.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.width(236.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             RecessedOpticalWell(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(8.dp)) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -169,7 +169,7 @@ private fun CompressorView(c: SongController, id: Int, index: Int, plugin: Plugi
                             Text("TRANSFER CURVE", style = LabelStyle.copy(fontSize = 8.5.sp, color = Colors.dim))
                             Text("%.1f : 1".format(ratio), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
                         }
-                        Canvas(Modifier.fillMaxWidth().weight(1f).heightIn(min = 126.dp)) {
+                        Canvas(Modifier.fillMaxWidth().weight(1f).heightIn(min = 104.dp)) {
                             val w = size.width
                             val h = size.height
                             fun xOf(db: Float) = ((db + 60f) / 60f).coerceIn(0f, 1f) * w
@@ -229,18 +229,18 @@ private fun CompressorView(c: SongController, id: Int, index: Int, plugin: Plugi
                         }
                     }
                     // Concept A/C Segmented LED GR Column
-                    VerticalGainReductionMeter(c, id, index, Modifier.fillMaxHeight().heightIn(min = 148.dp))
+                    VerticalGainReductionMeter(c, id, index, Modifier.fillMaxHeight().heightIn(min = 128.dp))
                 }
             }
 
             // Sculpted Output Stage (Makeup Gain)
             DeckSection("Output Stage", Modifier.fillMaxWidth(), recessed = false) {
-                KnobStrip(c, id, index, plugin, fx, listOf(4), dial = 46.dp, accent = Colors.green, style = KnobStyle.MachinedHardware)
+                KnobStrip(c, id, index, plugin, fx, listOf(4), dial = 42.dp, accent = Colors.green, style = KnobStyle.MachinedHardware)
             }
         }
 
         // RIGHT COLUMN: Elevated Primary Dynamics + Recessed Envelope Timing
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             DeckSection("Primary Dynamics", Modifier.fillMaxWidth(), recessed = false, trailing = "DBL-CLICK RESET") {
                 KnobStrip(c, id, index, plugin, fx, listOf(0, 1), dial = primaryKnob, accent = Colors.accent, style = KnobStyle.SculptedIndustrial)
             }
@@ -263,14 +263,15 @@ private fun ResonanceSuppressorView(c: SongController, id: Int, index: Int, plug
     val line = Colors.line.copy(alpha = 0.45f)
     val accent = Colors.accent
     val warn = Colors.warn
+    val compactKnob = minOf(knob, 44.dp)
 
-    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("SUPPRESSION WINDOW · PARAMETER RANGE", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
                 Text("%.0f Hz – %.1f kHz · MAX -%.1f dB".format(minHz, maxHz / 1000f, maxCut), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
             }
-            Canvas(Modifier.fillMaxWidth().height(98.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(76.dp)) {
                 val w = size.width
                 val h = size.height
                 fun xHz(hz: Float) = (log10(hz.coerceIn(60f, 20000f) / 60f) / log10(20000f / 60f)).coerceIn(0f, 1f) * w
@@ -297,14 +298,14 @@ private fun ResonanceSuppressorView(c: SongController, id: Int, index: Int, plug
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         DeckSection("Detection & Depth", Modifier.weight(1f), recessed = false) {
-            KnobStrip(c, id, index, plugin, fx, listOf(0, 3, 4), knob, accent = Colors.accent)
+            KnobStrip(c, id, index, plugin, fx, listOf(0, 3, 4), compactKnob, accent = Colors.accent)
         }
         DeckSection("Envelope & Ceiling", Modifier.weight(1f), recessed = true) {
-            KnobStrip(c, id, index, plugin, fx, listOf(5, 6, 7), knob, accent = Colors.warn)
+            KnobStrip(c, id, index, plugin, fx, listOf(5, 6, 7), compactKnob, accent = Colors.warn)
         }
     }
     DeckSection("Frequency Range", Modifier.fillMaxWidth(), recessed = true) {
-        KnobStrip(c, id, index, plugin, fx, listOf(1, 2), dial = 48.dp, accent = Colors.accent)
+        KnobStrip(c, id, index, plugin, fx, listOf(1, 2), dial = 42.dp, accent = Colors.accent)
     }
 }
 

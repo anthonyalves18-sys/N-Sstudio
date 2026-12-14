@@ -150,17 +150,17 @@ class DesktopUiSnapshots : SnapshotBase() {
         c.stop()
     }
 
-    @Test @Config(qualifiers = "w620dp-h540dp-160dpi")
-    fun real04_pluginEq() = snapPlugin("real-04-plugin-eq", "builtin:nos_eq7", 560f, 440f)
+    @Test @Config(qualifiers = "w640dp-h560dp-160dpi")
+    fun real04_pluginEq() = snapPlugin("real-04-plugin-eq", "builtin:nos_eq7", 580f, 450f)
 
-    @Test @Config(qualifiers = "w620dp-h540dp-160dpi")
-    fun real05_pluginSoothe() = snapPlugin("real-05-plugin-soothe", "builtin:nos_soothe", 560f, 440f)
+    @Test @Config(qualifiers = "w640dp-h580dp-160dpi")
+    fun real05_pluginSoothe() = snapPlugin("real-05-plugin-soothe", "builtin:nos_soothe", 580f, 468f)
 
-    @Test @Config(qualifiers = "w620dp-h450dp-160dpi")
-    fun real06_pluginComp() = snapPlugin("real-06-plugin-comp", "builtin:paw_comp", 560f, 345f)
+    @Test @Config(qualifiers = "w640dp-h540dp-160dpi")
+    fun real06_pluginComp() = snapPlugin("real-06-plugin-comp", "builtin:paw_comp", 590f, 424f)
 
-    @Test @Config(qualifiers = "w580dp-h460dp-160dpi")
-    fun real07_pluginAir() = snapPlugin("real-07-plugin-air", "builtin:nos_air", 520f, 360f)
+    @Test @Config(qualifiers = "w600dp-h500dp-160dpi")
+    fun real07_pluginAir() = snapPlugin("real-07-plugin-air", "builtin:nos_air", 540f, 392f)
 
     @Test
     @Config(qualifiers = "w906dp-h1088dp-160dpi")
@@ -193,11 +193,11 @@ class DesktopUiSnapshots : SnapshotBase() {
             val compSlot = ensureEffect(c, 1, "builtin:paw_comp")
             if (eqSlot >= 0) {
                 ui.windows.open(OpenFx(1, eqSlot, "builtin:nos_eq7"))
-                ui.windows.windows.last().apply { xDp = 230f; yDp = 36f; widthDp = 560f; heightDp = 435f }
+                ui.windows.windows.last().apply { xDp = 230f; yDp = 26f; widthDp = 580f; heightDp = 450f }
             }
             if (compSlot >= 0) {
                 ui.windows.open(OpenFx(1, compSlot, "builtin:paw_comp"))
-                ui.windows.windows.last().apply { xDp = 830f; yDp = 110f; widthDp = 540f; heightDp = 345f }
+                ui.windows.windows.last().apply { xDp = 835f; yDp = 64f; widthDp = 590f; heightDp = 424f }
             }
         }
         snap("real-09-dex-1920x1080")

@@ -148,7 +148,7 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
                 Text("${rate / 1000} kHz · DRAG ACTIVE NODE", style = MonoDimStyle.copy(fontSize = 9.5.sp, color = Colors.accent))
             }
 
-            Box(Modifier.fillMaxWidth().height(176.dp)) {
+            Box(Modifier.fillMaxWidth().height(142.dp)) {
                 Canvas(
                     Modifier
                         .fillMaxSize()
@@ -271,18 +271,18 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
     }
 
     // Elevated Modern Industrial control deck for selected band parameters
-    IndustrialDeck(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+    IndustrialDeck(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             key(band) {
-                PortRow(c, id, index, base + 2, plugin.ports[base + 2], v[base + 2], dial = 54.dp, accent = Colors.accent)
+                PortRow(c, id, index, base + 2, plugin.ports[base + 2], v[base + 2], dial = 48.dp, accent = Colors.accent)
                 if (type < 3) {
-                    PortRow(c, id, index, base + 3, plugin.ports[base + 3], v[base + 3], dial = 54.dp, accent = Colors.accent)
+                    PortRow(c, id, index, base + 3, plugin.ports[base + 3], v[base + 3], dial = 48.dp, accent = Colors.accent)
                 }
-                PortRow(c, id, index, base + 4, plugin.ports[base + 4], v[base + 4], dial = 54.dp, accent = Colors.dim)
+                PortRow(c, id, index, base + 4, plugin.ports[base + 4], v[base + 4], dial = 48.dp, accent = Colors.dim)
             }
         }
     }
