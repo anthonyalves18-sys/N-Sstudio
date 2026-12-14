@@ -1883,7 +1883,7 @@ class SongController(
                 } finally {temp.forEach {it.delete()}}
             }
             val result=withContext(Dispatchers.IO) {
-                SessionRunner(snapshot,plugins,brief,budget,dir,bounce,progress,::profile).run()
+                SessionRunner(snapshot,plugins,brief,budget,dir,bounce,progress,::profile) { rel -> File(projectDir,rel) }.run()
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             guard(song==snapshot && catalog==plugins,"Project changed. Discarded the proposal.")

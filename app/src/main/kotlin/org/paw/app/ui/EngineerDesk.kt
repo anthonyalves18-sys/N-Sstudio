@@ -229,6 +229,8 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                     result.notes.any {it.startsWith("Paused at")} -> result.notes.first {it.startsWith("Paused at")}
                     kind==Mission.Review -> "Recommendations only · waiting for you"
                     result.notes.any { it.contains("Technical mastering failure") } -> "Stopped · technical mastering failure (see report)"
+                    result.versions.first().song==result.versions.last().song && result.candidates.isNotEmpty() ->
+                        "Complete · original retained (${result.candidates.size} safe candidate(s) ready to audition)"
                     result.versions.first().song==result.versions.last().song -> "Complete · original retained"
                     else -> "Complete · changes in mixer"
                 }
@@ -253,7 +255,8 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         if(same) return
         if(!c.engineerIdle() || !v.file.exists()) {progress="Stop transport or render a new session to listen.";return}
         runCatching {
-            val target=report!!.versions.minOf {it.reading.lufs}
+            val all=report!!.versions+report!!.candidates
+            val target=all.map { it.reading.lufs }.filter { it>-70.0 }.minOrNull() ?: v.reading.lufs
             check(target> -70)
             val gain=10.0.pow((target-v.reading.lufs)/20).toFloat().coerceIn(0f,1f)
             val p=MediaPlayer()

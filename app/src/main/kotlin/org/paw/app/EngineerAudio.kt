@@ -62,6 +62,350 @@ private class BandProbe(hz:Double,q:Double,rate:Double=RATE.toDouble()) {
     }
 }
 
+internal const val RAIL_THRESHOLD = 32766.0 / 32768.0
+internal const val CONFIRMED_CLIP_RUN_MIN = 3
+
+internal enum class SourceClipClassification(val code: String, val label: String) {
+    Clean("clean", "Clean"),
+    IntersampleOversOnly("intersample_overs_only", "Intersample overs only"),
+    NearRailNoConfirmedClipping("near_rail_only", "Near-rail samples (no confirmed waveform clipping)"),
+    RecoverableFloat32Overs("recoverable_float32_overs", "Recoverable Float32 overs (> 0 dBFS)"),
+    ConfirmedWaveformClipping("confirmed_waveform_clipping", "Confirmed waveform clipping"),
+}
+
+internal data class SourceClipAnalysis(
+    val sourceOrigin: String,
+    val format: String,
+    val framesAnalyzed: Long,
+    val samplePeakLinear: Double,
+    val samplePeakDBFS: Double,
+    val estimated4xPeakDBTP: Double,
+    val intersampleOverFrames: Long,
+    val nearRailFrames: Long,
+    val floatOverFrames: Long,
+    val confirmedClipRuns: Int,
+    val confirmedClippedFrames: Long,
+    val maxConsecutiveRailSamples: Int,
+    val classification: SourceClipClassification,
+    val reversibleByGain: Boolean,
+) {
+    fun toJson(): org.json.JSONObject = obj(
+        "sourceOrigin" to sourceOrigin,
+        "format" to format,
+        "framesAnalyzed" to framesAnalyzed,
+        "samplePeakDBFS" to rounded(samplePeakDBFS),
+        "estimated4xPeakDBTP" to rounded(estimated4xPeakDBTP),
+        "intersampleOverFrames" to intersampleOverFrames,
+        "nearRailFrames" to nearRailFrames,
+        "floatOverFrames" to floatOverFrames,
+        "confirmedClipRuns" to confirmedClipRuns,
+        "confirmedClippedFrames" to confirmedClippedFrames,
+        "maxConsecutiveRailSamples" to maxConsecutiveRailSamples,
+        "classification" to classification.code,
+        "reversibleByGain" to reversibleByGain,
+    )
+}
+
+// 16-tap Hann-windowed sinc 4x oversampling kernel matching native OfflineProfile.h.
+private class Sinc4xPeak {
+    private val taps = 16
+    private val kernel = Array(3) { j ->
+        val row = DoubleArray(taps)
+        var sum = 0.0
+        for (k in 0 until taps) {
+            val x = k - 7.0 - (j + 1) * 0.25
+            val coeff = sin(PI * x) / (PI * x) * (0.5 + 0.5 * cos(PI * x / 8.0))
+            row[k] = coeff
+            sum += coeff
+        }
+        for (k in 0 until taps) row[k] /= sum
+        row
+    }
+    private val histL = DoubleArray(taps)
+    private val histR = DoubleArray(taps)
+    private var filled = 0
+    var maxPeak = 0.0
+        private set
+    var intersampleOverFrames = 0L
+        private set
+
+    fun feed(l: Double, r: Double) {
+        val raw = max(abs(l), abs(r))
+        if (raw.isFinite() && raw > maxPeak) maxPeak = raw
+        for (i in 0 until taps - 1) {
+            histL[i] = histL[i + 1]
+            histR[i] = histR[i + 1]
+        }
+        histL[taps - 1] = l
+        histR[taps - 1] = r
+        if (filled < taps) filled++
+        if (filled >= taps) evaluateCenter()
+    }
+
+    fun flush() {
+        repeat(8) { feed(0.0, 0.0) }
+    }
+
+    private fun evaluateCenter() {
+        val rawCenter = max(abs(histL[7]), abs(histR[7]))
+        var framePeak = rawCenter
+        for (j in 0 until 3) {
+            val row = kernel[j]
+            var accL = 0.0
+            var accR = 0.0
+            for (k in 0 until taps) {
+                accL += histL[k] * row[k]
+                accR += histR[k] * row[k]
+            }
+            val sub = max(abs(accL), abs(accR))
+            if (sub > framePeak) framePeak = sub
+        }
+        if (framePeak > maxPeak) maxPeak = framePeak
+        if (framePeak > 1.0 && rawCenter <= 1.0) intersampleOverFrames++
+    }
+}
+
+private class ClipRunTracker(private val isFloat: Boolean) {
+    private var runLen = 0
+    private var prevVal = 0.0
+    private var prevSign = 0
+    var confirmedRuns = 0
+        private set
+    var confirmedSamples = 0L
+        private set
+    var maxRun = 0
+        private set
+
+    fun feed(v: Double) {
+        val mag = abs(v)
+        val sign = if (v > 0.0) 1 else if (v < 0.0) -1 else 0
+        val atRail = if (isFloat) {
+            // Upstream ADC or integer clipping translated to Float32 plateaus at ±1.0 (not smooth >1.0 crests).
+            mag in RAIL_THRESHOLD..1.0005 && sign != 0
+        } else {
+            mag >= RAIL_THRESHOLD && sign != 0
+        }
+        val continuesFlat = if (isFloat) {
+            atRail && runLen > 0 && sign == prevSign && abs(v - prevVal) <= 1e-6
+        } else {
+            atRail && runLen > 0 && sign == prevSign
+        }
+        when {
+            continuesFlat -> {
+                runLen++
+                if (runLen == CONFIRMED_CLIP_RUN_MIN) {
+                    confirmedRuns++
+                    confirmedSamples += CONFIRMED_CLIP_RUN_MIN
+                } else if (runLen > CONFIRMED_CLIP_RUN_MIN) {
+                    confirmedSamples++
+                }
+                if (runLen > maxRun) maxRun = runLen
+            }
+            atRail -> {
+                runLen = 1
+                if (runLen > maxRun) maxRun = runLen
+            }
+            else -> runLen = 0
+        }
+        prevVal = v
+        prevSign = sign
+    }
+}
+
+private fun classifyClipping(
+    isFloat: Boolean,
+    confirmedRuns: Int,
+    floatOverFrames: Long,
+    nearRailFrames: Long,
+    estimated4xPeakDBTP: Double,
+): Pair<SourceClipClassification, Boolean> = when {
+    confirmedRuns > 0 -> SourceClipClassification.ConfirmedWaveformClipping to false
+    isFloat && floatOverFrames > 0L -> SourceClipClassification.RecoverableFloat32Overs to true
+    nearRailFrames > 0L -> SourceClipClassification.NearRailNoConfirmedClipping to true
+    estimated4xPeakDBTP > 0.0 -> SourceClipClassification.IntersampleOversOnly to true
+    else -> SourceClipClassification.Clean to true
+}
+
+internal suspend fun inspectSourceWav(
+    file: File,
+    srcStart: Long = 0L,
+    length: Long = -1L,
+    sourceOrigin: String = "unprocessed_source_file",
+): SourceClipAnalysis? {
+    if (!file.isFile || file.length() < 44L) return null
+    return RandomAccessFile(file, "r").use { f ->
+        val riff = ByteArray(12)
+        f.readFully(riff)
+        if (String(riff, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+            String(riff, 8, 4, Charsets.US_ASCII) != "WAVE") return@use null
+        var audioFormat = 0
+        var channels = 0
+        var bitsPerSample = 0
+        var dataOffset = -1L
+        var dataSize = 0L
+        val hdr = ByteArray(8)
+        while (f.filePointer + 8 <= f.length()) {
+            f.readFully(hdr)
+            val id = String(hdr, 0, 4, Charsets.US_ASCII)
+            val size = ByteBuffer.wrap(hdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+            when (id) {
+                "fmt " -> {
+                    if (size < 16) return@use null
+                    val fmt = ByteArray(16)
+                    f.readFully(fmt)
+                    val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
+                    audioFormat = bb.getShort(0).toInt() and 0xFFFF
+                    channels = bb.getShort(2).toInt() and 0xFFFF
+                    bitsPerSample = bb.getShort(14).toInt() and 0xFFFF
+                    if (size > 16) f.seek(f.filePointer + (size - 16))
+                    if ((size and 1L) != 0L) f.seek(f.filePointer + 1)
+                }
+                "data" -> {
+                    dataOffset = f.filePointer
+                    dataSize = size
+                    val avail = (f.length() - dataOffset).coerceAtLeast(0L)
+                    if (dataSize == 0L || dataSize > avail) dataSize = avail
+                    f.seek(minOf(f.length(), dataOffset + dataSize + (size and 1L)))
+                }
+                else -> {
+                    f.seek(minOf(f.length(), f.filePointer + size + (size and 1L)))
+                }
+            }
+        }
+        val isFloat = audioFormat == 3 && bitsPerSample == 32
+        val isInt = audioFormat == 1 && (bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32)
+        if ((!isFloat && !isInt) || channels !in 1..2 || dataOffset < 0L) return@use null
+        val bytesPerSample = bitsPerSample / 8
+        val bytesPerFrame = bytesPerSample * channels
+        val totalFrames = dataSize / bytesPerFrame
+        if (totalFrames <= 0L) return@use null
+        val start = srcStart.coerceIn(0L, totalFrames)
+        val countTotal = if (length < 0L) (totalFrames - start) else minOf(length, totalFrames - start)
+        if (countTotal <= 0L) return@use null
+
+        val formatName = if (isFloat) "float32" else "pcm$bitsPerSample"
+        val sinc = Sinc4xPeak()
+        val trackerL = ClipRunTracker(isFloat)
+        val trackerR = ClipRunTracker(isFloat)
+        var samplePeak = 0.0
+        var nearRailFrames = 0L
+        var floatOverFrames = 0L
+        val chunkFrames = 4096
+        val buf = ByteArray(chunkFrames * bytesPerFrame)
+        val job = currentCoroutineContext()
+        f.seek(dataOffset + start * bytesPerFrame)
+        var remaining = countTotal
+        while (remaining > 0L) {
+            job.ensureActive()
+            val n = minOf(chunkFrames.toLong(), remaining).toInt()
+            val byteCount = n * bytesPerFrame
+            f.readFully(buf, 0, byteCount)
+            val bb = ByteBuffer.wrap(buf, 0, byteCount).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until n) {
+                val base = i * bytesPerFrame
+                fun readSample(off: Int): Double = when {
+                    isFloat -> bb.getFloat(off).toDouble()
+                    bitsPerSample == 16 -> bb.getShort(off) / 32768.0
+                    bitsPerSample == 24 -> {
+                        val v = (buf[off].toInt() and 0xFF) or
+                            ((buf[off + 1].toInt() and 0xFF) shl 8) or
+                            (buf[off + 2].toInt() shl 16)
+                        v / 8388608.0
+                    }
+                    else -> bb.getInt(off) / 2147483648.0
+                }
+                val l = readSample(base)
+                val r = if (channels >= 2) readSample(base + bytesPerSample) else l
+                val top = max(abs(l), abs(r))
+                if (top.isFinite() && top > samplePeak) samplePeak = top
+                if (isFloat && top > 1.0 + 1e-6) {
+                    floatOverFrames++
+                } else if (top >= RAIL_THRESHOLD) {
+                    nearRailFrames++
+                }
+                trackerL.feed(l)
+                if (channels >= 2) trackerR.feed(r)
+                sinc.feed(l, r)
+            }
+            remaining -= n
+        }
+        sinc.flush()
+        val confirmedRuns = trackerL.confirmedRuns + if (channels >= 2) trackerR.confirmedRuns else 0
+        val confirmedFrames = maxOf(trackerL.confirmedSamples, if (channels >= 2) trackerR.confirmedSamples else 0L)
+        val maxRun = maxOf(trackerL.maxRun, if (channels >= 2) trackerR.maxRun else 0)
+        val peakDb = db(samplePeak * samplePeak)
+        val tpDb = db(sinc.maxPeak * sinc.maxPeak)
+        val (cls, rev) = classifyClipping(isFloat, confirmedRuns, floatOverFrames, nearRailFrames, tpDb)
+        SourceClipAnalysis(
+            sourceOrigin = sourceOrigin,
+            format = formatName,
+            framesAnalyzed = countTotal,
+            samplePeakLinear = samplePeak,
+            samplePeakDBFS = peakDb,
+            estimated4xPeakDBTP = tpDb,
+            intersampleOverFrames = sinc.intersampleOverFrames,
+            nearRailFrames = nearRailFrames,
+            floatOverFrames = floatOverFrames,
+            confirmedClipRuns = confirmedRuns,
+            confirmedClippedFrames = confirmedFrames,
+            maxConsecutiveRailSamples = maxRun,
+            classification = cls,
+            reversibleByGain = rev,
+        )
+    }
+}
+
+internal fun mergeSourceClipAnalyses(parts: List<SourceClipAnalysis>): SourceClipAnalysis? {
+    if (parts.isEmpty()) return null
+    if (parts.size == 1) return parts.single()
+    val frames = parts.sumOf { it.framesAnalyzed }
+    val samplePeak = parts.maxOf { it.samplePeakLinear }
+    val tpDb = parts.maxOf { it.estimated4xPeakDBTP }
+    val isOver = parts.sumOf { it.intersampleOverFrames }
+    val nearRail = parts.sumOf { it.nearRailFrames }
+    val floatOver = parts.sumOf { it.floatOverFrames }
+    val runs = parts.sumOf { it.confirmedClipRuns }
+    val clipFrames = parts.sumOf { it.confirmedClippedFrames }
+    val maxRun = parts.maxOf { it.maxConsecutiveRailSamples }
+    val anyFloat = parts.any { it.format == "float32" }
+    val fmt = parts.map { it.format }.distinct().joinToString("+")
+    val origin = parts.map { it.sourceOrigin }.distinct().joinToString("+")
+    val (cls, rev) = classifyClipping(anyFloat, runs, floatOver, nearRail, tpDb)
+    return SourceClipAnalysis(
+        sourceOrigin = origin,
+        format = fmt,
+        framesAnalyzed = frames,
+        samplePeakLinear = samplePeak,
+        samplePeakDBFS = db(samplePeak * samplePeak),
+        estimated4xPeakDBTP = tpDb,
+        intersampleOverFrames = isOver,
+        nearRailFrames = nearRail,
+        floatOverFrames = floatOver,
+        confirmedClipRuns = runs,
+        confirmedClippedFrames = clipFrames,
+        maxConsecutiveRailSamples = maxRun,
+        classification = cls,
+        reversibleByGain = rev,
+    )
+}
+
+internal fun filesIdentical(a: File, b: File): Boolean {
+    if (!a.isFile || !b.isFile || a.length() != b.length()) return false
+    a.inputStream().buffered().use { ia ->
+        b.inputStream().buffered().use { ib ->
+            val ba = ByteArray(16384)
+            val bb = ByteArray(16384)
+            while (true) {
+                val na = ia.read(ba)
+                val nb = ib.read(bb)
+                if (na != nb) return false
+                if (na < 0) return true
+                for (i in 0 until na) if (ba[i] != bb[i]) return false
+            }
+        }
+    }
+}
+
 internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use { f ->
     val bytes=f.length()-44
     val header=ByteArray(44)
@@ -70,6 +414,8 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
         header.contentEquals(wavHeader(bytes.toInt(),RATE,2)),"Unexpected or incomplete offline WAV.")
     val left=Weight()
     val right=Weight()
+    val trackerL=ClipRunTracker(isFloat=false)
+    val trackerR=ClipRunTracker(isFloat=false)
     val blocks=mutableListOf<Double>()
     val levels=mutableListOf<Double>()
     val clipSecs=mutableSetOf<Int>()
@@ -99,7 +445,9 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
             mid2+=mono*mono;side2+=side*side
             val top=max(abs(l),abs(r))
             peak=max(peak,top)
-            if(top>=32766.0/32768) {
+            trackerL.feed(l)
+            trackerR.feed(r)
+            if(top>=RAIL_THRESHOLD) {
                 clips++
                 if(clipSecs.size<40) clipSecs.add(((frameIndex+i)/RATE).toInt())
             }
@@ -138,8 +486,18 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
     for((hz,prom,lvl) in prominent) resPeaks.put(obj("hz" to hz,"promDB" to prom,"levelDB" to lvl))
     val sideToMidDb=rounded(db(side2/frames)-db(mid2/frames))
     val monoLossDb=rounded(db(mid2/frames)-rms)
+    val confirmedRuns=trackerL.confirmedRuns+trackerR.confirmedRuns
+    val confirmedFrames=maxOf(trackerL.confirmedSamples,trackerR.confirmedSamples)
+    val maxRun=maxOf(trackerL.maxRun,trackerR.maxRun)
+    val clipClass=when {
+        confirmedRuns>0 -> SourceClipClassification.ConfirmedWaveformClipping.code
+        clips>0L -> SourceClipClassification.NearRailNoConfirmedClipping.code
+        else -> SourceClipClassification.Clean.code
+    }
     val info=obj("integratedLUFS" to rounded(integrated),"shortLUFS_3s_step1s" to org.json.JSONArray(short),
         "samplePeakDBFS" to rounded(db(peak*peak)),"nearRailFrames" to clips,
+        "confirmedClippedFrames" to confirmedFrames,"confirmedClipRuns" to confirmedRuns,
+        "maxConsecutiveRailSamples" to maxRun,"clipClassification" to clipClass,
         "nearRailSeconds" to org.json.JSONArray(clipSecs.sorted().take(20)),
         "rmsDBFS" to rounded(rms),"crestDB" to rounded(db(peak*peak)-rms),
         "p10_100msRmsDB" to rounded(sorted[sorted.size/10]),
@@ -521,7 +879,14 @@ internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
     job.ensureActive()
     guard(data!=null && data.isNotEmpty(),"Offline analysis failed.")
     val peak=data!![0].toDouble()
-    val metrics=org.json.JSONObject(base.metrics).put("estimated4xPeakDBTP",rounded(db(peak*peak)))
+    val tpDb=rounded(db(peak*peak))
+    val metrics=org.json.JSONObject(base.metrics).put("estimated4xPeakDBTP",tpDb)
+    if(tpDb>0.0) {
+        metrics.put("intersampleOverDB",tpDb)
+        if(metrics.optInt("confirmedClipRuns",0)==0 && metrics.optLong("nearRailFrames",0L)==0L) {
+            metrics.put("clipClassification",SourceClipClassification.IntersampleOversOnly.code)
+        }
+    }
     if(voice) {
         val rows=org.json.JSONArray()
         for(i in 1 until data.size step 20) {

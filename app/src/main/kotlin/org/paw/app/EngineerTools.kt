@@ -5,6 +5,8 @@ import org.json.JSONObject
 import org.paw.app.model.*
 import kotlin.math.*
 
+internal const val MAX_AI_EDITS = 96
+
 internal enum class Mission(val label:String) {
     Inspect("Analyze Project"),Mix("AI Mix"),Master("AI Master"),Both("Mix & Master"),
     Review("Producer · recommendations only"),Compare("Compare Takes"),Refine("Refine Current Mix")
@@ -15,6 +17,115 @@ internal val commands=listOf("gain","pan","add","remove","move","bypass","wet","
     "pitch_set","pitch_offset","pitch_adjust","pitch_clear","auto_set","auto_clear")
 private val pitchOps=setOf("pitch_set","pitch_offset","pitch_adjust","pitch_clear")
 private val noteIdRegex=Regex("^t(\\d+)_c(\\d+)_n(\\d+)$")
+
+internal enum class OperationStage(val label:String) {
+    Parsed("Parsed"),
+    Invalid("Invalid"),
+    NoOp("Unchanged"),
+    RolledBack("Rolled back"),
+    Attempted("Attempted"),
+    Rendered("Rendered"),
+    Rejected("Rejected"),
+    Accepted("Accepted"),
+}
+
+internal data class OperationEvent(
+    val stage:String,
+    val index:Int,
+    val op:String,
+    val trackId:Int,
+    val plugin:String,
+    val slot:Int,
+    val port:Int,
+    val value:Double,
+    val summary:String,
+    val status:OperationStage,
+    val reason:String="",
+) {
+    internal fun toJson():JSONObject = obj(
+        "stage" to stage,
+        "index" to index,
+        "op" to op,
+        "trackId" to trackId,
+        "plugin" to plugin,
+        "slot" to slot,
+        "port" to port,
+        "value" to value,
+        "summary" to summary,
+        "status" to status.name,
+        "reason" to reason,
+    )
+}
+
+internal fun operationEventFromJson(o:JSONObject):OperationEvent = OperationEvent(
+    stage=o.optString("stage",""),
+    index=o.optInt("index",0),
+    op=o.optString("op",""),
+    trackId=o.optInt("trackId",0),
+    plugin=o.optString("plugin",""),
+    slot=o.optInt("slot",0),
+    port=o.optInt("port",0),
+    value=o.optDouble("value",0.0),
+    summary=o.optString("summary",""),
+    status=runCatching { OperationStage.valueOf(o.optString("status","Invalid")) }.getOrDefault(OperationStage.Invalid),
+    reason=o.optString("reason",""),
+)
+
+internal data class ExecutionReport(
+    val proposed:Int=0,
+    val parsed:Int=0,
+    val invalid:Int=0,
+    val unchanged:Int=0,
+    val attempted:Int=0,
+    val rendered:Int=0,
+    val rejected:Int=0,
+    val accepted:Int=0,
+    val recoveryTurns:Int=0,
+    val repairTurns:Int=0,
+    val events:List<OperationEvent> = emptyList(),
+    val failureReasons:List<String> = emptyList(),
+) {
+    val hasActivity:Boolean get() = proposed>0 || invalid>0 || attempted>0 || rendered>0 || rejected>0 || accepted>0 || recoveryTurns>0 || repairTurns>0 || failureReasons.isNotEmpty()
+    fun summaryLine():String =
+        "Proposed $proposed · Parsed $parsed · Invalid $invalid · Attempted $attempted · Rendered $rendered · Rejected $rejected · Accepted $accepted" +
+            (if(unchanged>0) " · Unchanged $unchanged" else "") +
+            (if(recoveryTurns>0 || repairTurns>0) " (recovery $recoveryTurns, repair $repairTurns)" else "")
+
+    internal fun toJson():JSONObject = obj(
+        "proposed" to proposed,
+        "parsed" to parsed,
+        "invalid" to invalid,
+        "unchanged" to unchanged,
+        "attempted" to attempted,
+        "rendered" to rendered,
+        "rejected" to rejected,
+        "accepted" to accepted,
+        "recoveryTurns" to recoveryTurns,
+        "repairTurns" to repairTurns,
+        "events" to JSONArray(events.map { it.toJson() }),
+        "failureReasons" to JSONArray(failureReasons),
+    )
+}
+
+internal fun executionReportFromJson(o:JSONObject?):ExecutionReport {
+    if(o==null) return ExecutionReport()
+    val evs=o.optJSONArray("events")?.rows()?.map { operationEventFromJson(it) }.orEmpty()
+    val reasons=o.optJSONArray("failureReasons")?.let { arr -> List(arr.length()) { arr.optString(it) } }.orEmpty()
+    return ExecutionReport(
+        proposed=o.optInt("proposed",0),
+        parsed=o.optInt("parsed",0),
+        invalid=o.optInt("invalid",0),
+        unchanged=o.optInt("unchanged",0),
+        attempted=o.optInt("attempted",0),
+        rendered=o.optInt("rendered",0),
+        rejected=o.optInt("rejected",0),
+        accepted=o.optInt("accepted",0),
+        recoveryTurns=o.optInt("recoveryTurns",0),
+        repairTurns=o.optInt("repairTurns",0),
+        events=evs,
+        failureReasons=reasons,
+    )
+}
 
 internal enum class VocalEditStatus(val label:String) {
     AppliedAndVerified("Applied and verified"),
@@ -305,6 +416,57 @@ internal fun catalogInfo(
     }
 })
 
+internal fun compactCatalogInfo(
+    catalog:List<PluginInfo>,
+    pitchLocked:Boolean=true,
+    vocalEditorAllowed:Boolean=!pitchLocked,
+):String = catalog.joinToString("\n") { p ->
+    val isEq7=p.id=="builtin:nos_eq7" && p.ports.size==35
+    val isTune=p.id==TUNE
+    val ops=if(isTune) buildList {
+        if(!pitchLocked) addAll(listOf("set","wet","bypass"))
+        if(vocalEditorAllowed) addAll(listOf("pitch_set","pitch_offset","pitch_adjust","pitch_clear"))
+    } else listOf("add","remove","move","set","wet","bypass","auto_set","auto_clear")
+    val ports=p.ports.mapIndexed { idx, v ->
+        val name=if(isEq7) "B${idx/5+1} ${v.name}" else v.name
+        val flags=buildString {
+            if(v.integer) append(",int")
+            if(v.toggled) append(",0|1")
+            if(isTune && (pitchLocked || idx<2)) append(",LOCKED")
+        }
+        "$idx:$name[${v.min}..${v.max},def=${v.def}$flags]"
+    }.joinToString(", ")
+    "${p.id} (${p.name}) ops=${ops.joinToString("/")} | ports: $ports"
+}
+
+internal fun chainSummary(t:Track):String = if(t.effects.isEmpty()) "[]" else
+    t.effects.mapIndexed { i, fx -> "$i:${fx.pluginId}${if(fx.bypass) "(bypass)" else ""}" }.joinToString(", ","[","]")
+
+private fun normalizePluginId(raw:String,catalog:List<PluginInfo>):String {
+    val trimmed=raw.trim()
+    if(trimmed.isEmpty() || trimmed=="gain" || trimmed=="pan" || trimmed=="wet") return trimmed
+    if(catalog.any { it.id==trimmed && it.isBuiltin }) return trimmed
+    val prefixed="builtin:$trimmed"
+    return if(catalog.any { it.id==prefixed && it.isBuiltin }) prefixed else trimmed
+}
+
+private fun resolveUniqueShiftedSlot(
+    t:Track,
+    plugin:String,
+    requestedSlot:Int,
+    allowShiftedLookup:Boolean,
+):Int {
+    if(requestedSlot in t.effects.indices && t.effects[requestedSlot].pluginId==plugin) return requestedSlot
+    if(allowShiftedLookup && plugin!=TUNE) {
+        val matches=t.effects.indices.filter { t.effects[it].pluginId==plugin }
+        if(matches.size==1) return matches.single()
+    }
+    if(requestedSlot !in t.effects.indices) {
+        throw IllegalArgumentException("Slot $requestedSlot out of bounds on track ${t.id} (size ${t.effects.size}; current chain ${chainSummary(t)}).")
+    }
+    throw IllegalArgumentException("Slot $requestedSlot on track ${t.id} holds '${t.effects[requestedSlot].pluginId}', not '$plugin' (current chain ${chainSummary(t)}).")
+}
+
 internal data class Proposal(val song:Song,val details:List<String>)
 internal data class ValidationOutcome(
     val song:Song,
@@ -312,6 +474,10 @@ internal data class ValidationOutcome(
     val rejected:List<String>,
     val rolledBack:List<String>,
     val vocalExecutions:List<VocalEditExecution> = emptyList(),
+    val proposedCount:Int=0,
+    val parsedCount:Int=0,
+    val unchangedCount:Int=0,
+    val events:List<OperationEvent> = emptyList(),
 )
 
 private val requiredEditKeys=setOf("op","track","plugin","slot","port","value","reason")
@@ -324,25 +490,25 @@ private fun resolveAutoTarget(
     slot:Int,
     port:Int,
     catalog:List<PluginInfo>,
+    allowShiftedLookup:Boolean=false,
 ):Triple<Int,Int,Int> = when(plugin) {
     "gain" -> Triple(AUTO_GAIN,-1,-1)
     "pan" -> Triple(AUTO_PAN,-1,-1)
     "wet" -> {
-        require(slot in t.effects.indices) { "Automation wet slot $slot out of bounds (size ${t.effects.size})." }
+        require(slot in t.effects.indices) { "Automation wet slot $slot out of bounds (size ${t.effects.size}; current chain ${chainSummary(t)})." }
         require(t.effects[slot].pluginId!=TUNE) { "Cannot automate offline Vocal Tune." }
         Triple(AUTO_FX_WET,slot,-1)
     }
     else -> {
-        require(slot in t.effects.indices) { "Automation slot $slot out of bounds (size ${t.effects.size})." }
-        val fx=t.effects[slot]
-        require(fx.pluginId==plugin) { "Automation slot $slot holds '${fx.pluginId}', not '$plugin'." }
-        require(plugin!=TUNE) { "Cannot automate offline Vocal Tune." }
-        if(port==-1) Triple(AUTO_FX_WET,slot,-1)
+        val resolvedPlugin=normalizePluginId(plugin,catalog)
+        require(resolvedPlugin!=TUNE) { "Cannot automate offline Vocal Tune." }
+        val targetSlot=resolveUniqueShiftedSlot(t,resolvedPlugin,slot,allowShiftedLookup)
+        if(port==-1) Triple(AUTO_FX_WET,targetSlot,-1)
         else {
-            val info=catalog.singleOrNull { it.id==plugin && it.isBuiltin }
+            val info=catalog.singleOrNull { it.id==resolvedPlugin && it.isBuiltin }
                 ?: throw IllegalArgumentException("Unknown builtin plugin '$plugin' for automation.")
-            require(port in info.ports.indices) { "Automation port $port out of bounds for '$plugin'." }
-            Triple(AUTO_FX_PARAM,slot,port)
+            require(port in info.ports.indices) { "Automation port $port out of bounds for '$resolvedPlugin'." }
+            Triple(AUTO_FX_PARAM,targetSlot,port)
         }
     }
 }
@@ -436,7 +602,19 @@ private data class SingleEditResult(
     val song:Song,
     val detail:String?,
     val vocalExec:VocalEditExecution?=null,
+    val resolvedPlugin:String="",
+    val effectiveSlot:Int=-1,
+    val movedToSlot:Int=-1,
 )
+
+private fun isValidEffect(effect:Effect,plugin:PluginInfo):Boolean =
+    effect.mix.isFinite() && effect.mix in 0f..1f && effect.values.size==plugin.ports.size &&
+        plugin.ports.indices.all { i ->
+            val port=plugin.ports[i]
+            val value=effect.values[i]
+            value.isFinite() && value in port.min..port.max &&
+                (!port.integer || value%1f==0f) && (!port.toggled || value==0f || value==1f)
+        }
 
 private fun applySingleEdit(
     song:Song,
@@ -447,6 +625,8 @@ private fun applySingleEdit(
     allowVocalEditor:Boolean=!locked,
     manualBaseline:Map<Int,List<PitchRegion>> = emptyMap(),
     detectedNotes:Map<Int,List<DetectedNote>> = emptyMap(),
+    protectMelody:Boolean=false,
+    allowShiftedLookup:Boolean=false,
 ):SingleEditResult {
     val keys=e.keys().asSequence().toSet()
     require(keys.containsAll(requiredEditKeys) && allowedEditKeys.containsAll(keys)) { "Unexpected edit keys." }
@@ -467,11 +647,14 @@ private fun applySingleEdit(
     val startSec=e.optNum("start",0.0)
     val endSec=e.optNum("end",0.0)
     val auxVal=e.optNum("aux",0.0)
-    val plugin=e.get("plugin") as String
+    val rawPlugin=(e.get("plugin") as String).trim()
+    val plugin=if(op in pitchOps) rawPlugin else normalizePluginId(rawPlugin,catalog)
     val reason=e.optionalWords("reason","Adjustment")
     val prefix=t.name+" #"+id+" · "
     var label=""
     var vocalExec:VocalEditExecution?=null
+    var effectiveSlot=slot
+    var movedToSlot=-1
     val next=when(op) {
         "gain" -> {
             require(v in .001f..3.98f && t.gain>0f && v/t.gain in .25f..2f) { "Gain $v out of safe step range (0.25x..2x from ${t.gain}, max 3.98)." }
@@ -487,6 +670,16 @@ private fun applySingleEdit(
             require(!master) { "Vocal Editor edits are not allowed on master -1." }
             if(!allowVocalEditor) {
                 throw PermissionBlockedException("Vocal Editor note edits are disabled by permission; enable 'Allow AI Vocal Editor note edits' to run '$op'.")
+            }
+            if(protectMelody) {
+                if(op!="pitch_offset") {
+                    throw IllegalArgumentException("Melody protection only permits pitch_offset <= 0.5 st within the same chromatic note; '$op' skipped.")
+                }
+                val note=detectedNotes[id]?.find { it.noteId==plugin }
+                require(note!=null && !note.alreadyEdited && startSec>=note.startSec && endSec<=note.endSec &&
+                    abs(v)<=0.5f && Math.round(note.medianMidi)==Math.round(note.medianMidi+v.toDouble())) {
+                    "Melody protection requires pitch_offset within ±0.5 st of the same chromatic note inside an unedited detected noteId."
+                }
             }
             val clip=t.clips.find { !it.isPattern && it.id==slot }
                 ?: throw IllegalArgumentException("Unknown audio clip $slot on track $id for $op.")
@@ -561,7 +754,7 @@ private fun applySingleEdit(
                 abs(sameExisting.smoothMs-smooth)<=10 &&
                 abs(sameExisting.start-srcA)<=RATE*3L/100L &&
                 abs(sameExisting.end-srcB)<=RATE*3L/100L) {
-                return SingleEditResult(song,null,null)
+                return SingleEditResult(song,null,null,plugin,slot)
             }
             auto=ensureVocalEditorHost(song,t,chain,auto,catalog,locked)
             val region=PitchRegion(clip.take,srcA,srcB,targetMidi,port,smooth)
@@ -615,6 +808,9 @@ private fun applySingleEdit(
             if(!allowVocalEditor) {
                 throw PermissionBlockedException("Vocal Editor note edits are disabled by permission; enable 'Allow AI Vocal Editor note edits' to run 'pitch_clear'.")
             }
+            if(protectMelody) {
+                throw IllegalArgumentException("Melody protection does not permit 'pitch_clear'.")
+            }
             val clip=t.clips.find { !it.isPattern && it.id==slot }
                 ?: throw IllegalArgumentException("Unknown audio clip $slot on track $id for pitch_clear.")
             val tlA=(startSec*RATE).roundToLong()
@@ -635,7 +831,7 @@ private fun applySingleEdit(
                     }
                 }
             })
-            if(kept==t.pitchRegions) return SingleEditResult(song,null,null)
+            if(kept==t.pitchRegions) return SingleEditResult(song,null,null,plugin,slot)
             val prevDesc=removed.firstOrNull()?.let { formatMidiName(it.midi.toDouble()) } ?: "Edited region"
             label="Vocal Editor clear clip $slot [%.2f, %.2f) s".format(startSec,endSec)
             vocalExec=VocalEditExecution(
@@ -660,7 +856,8 @@ private fun applySingleEdit(
             t.copy(pitchRegions=kept)
         }
         "auto_set" -> {
-            val (kind,targetSlot,targetPort)=resolveAutoTarget(t,plugin,slot,port,catalog)
+            val (kind,targetSlot,targetPort)=resolveAutoTarget(t,plugin,slot,port,catalog,allowShiftedLookup)
+            effectiveSlot=targetSlot
             val maxSec=maxOf(1.0,song.endFrame.toDouble()/RATE+1.0)
             require(startSec in 0.0..maxSec) { "Automation time %.2f s out of song range [0, %.2f].".format(startSec,maxSec) }
             when(kind) {
@@ -686,7 +883,8 @@ private fun applySingleEdit(
             t.copy(automation=auto.upsertAutoPoint(kind,targetSlot,targetPort,frame,v))
         }
         "auto_clear" -> {
-            val (kind,targetSlot,targetPort)=resolveAutoTarget(t,plugin,slot,port,catalog)
+            val (kind,targetSlot,targetPort)=resolveAutoTarget(t,plugin,slot,port,catalog,allowShiftedLookup)
+            effectiveSlot=targetSlot
             val fromF=if(endSec>startSec) (startSec*RATE).roundToLong().coerceAtLeast(0L) else 0L
             val untilF=if(endSec>startSec) (endSec*RATE).roundToLong() else Long.MAX_VALUE
             label="Automation clear $plugin[$targetSlot] [%.2f, %.2f] s".format(startSec,endSec)
@@ -694,7 +892,7 @@ private fun applySingleEdit(
         }
         else -> {
             val p=catalog.singleOrNull {it.id==plugin && it.isBuiltin}
-                ?: throw IllegalArgumentException("Unknown or non-builtin plugin '$plugin'.")
+                ?: throw IllegalArgumentException("Unknown or non-builtin plugin '$rawPlugin'.")
             if(plugin==TUNE) {
                 if(locked) {
                     throw PermissionBlockedException("Global AutoPitch is locked; cannot run '$op' on builtin:nos_tune slot $slot. Leave Global AutoPitch settings unchanged.")
@@ -704,38 +902,47 @@ private fun applySingleEdit(
                     "Tune edit not allowed ($op on slot $slot); only set/wet/bypass on existing slot 0."
                 }
             }
-            if(op=="add") require(slot in 0..chain.size) { "Add slot $slot out of bounds (0..${chain.size})." }
-            else {
-                require(slot in chain.indices) { "Slot $slot out of bounds (size ${chain.size})." }
-                require(chain[slot].pluginId==plugin) { "Slot $slot holds '${chain[slot].pluginId}', not '$plugin'." }
+            if(op=="add") {
+                require(slot in 0..chain.size) { "Add slot $slot out of bounds on track $id (0..${chain.size}; current chain ${chainSummary(t)})." }
+                if(chain.firstOrNull()?.pluginId==TUNE && slot==0) {
+                    throw IllegalArgumentException("Slot 0 on track $id is reserved for Vocal Tune; insert '$plugin' at slot 1..${chain.size} (current chain ${chainSummary(t)}).")
+                }
+                effectiveSlot=slot
+            } else {
+                effectiveSlot=resolveUniqueShiftedSlot(t,plugin,slot,allowShiftedLookup)
             }
-            label=p.name+" ["+slot+"] "
+            val slotTag=if(effectiveSlot!=slot) "$effectiveSlot (shifted from $slot)" else "$effectiveSlot"
+            label=p.name+" ["+slotTag+"] "
             when(op) {
                 "add" -> {
-                    require(chain.size<12 && chain.none {it.pluginId==plugin}) { "Cannot add '$plugin' (already present on track $id or chain full)." }
-                    chain.add(slot,Effect(plugin,p.ports.map {it.def}))
-                    auto=auto.shiftSlotsOnInsert(slot)
-                    label+="added "+chain[slot].toJson()
+                    require(chain.size<12) { "Cannot add '$plugin' on track $id: FX chain is full (12/12 slots)." }
+                    chain.add(effectiveSlot,Effect(plugin,p.ports.map {it.def}))
+                    auto=auto.shiftSlotsOnInsert(effectiveSlot)
+                    label+="added "+chain[effectiveSlot].toJson()
                 }
                 "remove" -> {
-                    label+="removed "+chain.removeAt(slot).toJson()
-                    auto=auto.shiftSlotsOnRemove(slot)
+                    label+="removed "+chain.removeAt(effectiveSlot).toJson()
+                    auto=auto.shiftSlotsOnRemove(effectiveSlot)
                 }
                 "move" -> {
-                    require(v%1f==0f && v.toInt() in chain.indices) { "Move target slot $v out of bounds." }
-                    chain.add(v.toInt(),chain.removeAt(slot))
-                    auto=auto.shiftSlotsOnMove(slot,v.toInt())
-                    label+="→ slot "+v.toInt()
+                    require(v%1f==0f && v.toInt() in chain.indices) { "Move target slot $v out of bounds (0..${chain.lastIndex}; current chain ${chainSummary(t)})." }
+                    movedToSlot=v.toInt()
+                    if(chain.firstOrNull()?.pluginId==TUNE && movedToSlot==0) {
+                        throw IllegalArgumentException("Cannot move '$plugin' to slot 0 because Vocal Tune must remain at slot 0.")
+                    }
+                    chain.add(movedToSlot,chain.removeAt(effectiveSlot))
+                    auto=auto.shiftSlotsOnMove(effectiveSlot,movedToSlot)
+                    label+="→ slot "+movedToSlot
                 }
                 "bypass" -> {
                     require(v==0f || v==1f) { "Bypass must be 0 or 1." }
-                    label+="bypass "+chain[slot].bypass+" → "+(v==1f)
-                    chain[slot]=chain[slot].copy(bypass=v==1f)
+                    label+="bypass "+chain[effectiveSlot].bypass+" → "+(v==1f)
+                    chain[effectiveSlot]=chain[effectiveSlot].copy(bypass=v==1f)
                 }
                 "wet" -> {
                     require(v in 0f..1f) { "Wet mix $v out of range [0, 1]." }
-                    label+="wet "+chain[slot].mix+" → "+v
-                    chain[slot]=chain[slot].copy(mix=v)
+                    label+="wet "+chain[effectiveSlot].mix+" → "+v
+                    chain[effectiveSlot]=chain[effectiveSlot].copy(mix=v)
                 }
                 "set" -> {
                     require(port in p.ports.indices) { "Port $port out of bounds for '${p.id}' (0..${p.ports.lastIndex})." }
@@ -744,20 +951,28 @@ private fun applySingleEdit(
                     require(v in portInfo.min..portInfo.max) { "Port $port (${portInfo.name}) value $v out of range [${portInfo.min}, ${portInfo.max}]." }
                     require(!portInfo.integer || v%1f==0f) { "Port $port (${portInfo.name}) requires an integer value (got $v)." }
                     require(!portInfo.toggled || v==0f || v==1f) { "Port $port (${portInfo.name}) requires 0 or 1 (got $v)." }
-                    val values=chain[slot].values.toMutableList()
+                    val cur=chain[effectiveSlot].values
+                    val values=MutableList(p.ports.size) { i -> cur.getOrElse(i) { p.ports[i].def } }
                     label+=portInfo.name+" "+values[port]+" → "+v
                     values[port]=v
-                    chain[slot]=chain[slot].copy(values=values)
+                    chain[effectiveSlot]=chain[effectiveSlot].copy(values=values)
                 }
                 else -> error("Unknown tool '$op'")
             }
-            require(chain.indexOfFirst {it.pluginId==TUNE}<=0) { "Tune must remain at slot 0." }
-            require(chain.isEmpty() || compatibleChain(chain,catalog)) { "Effect parameters out of plugin bounds for '${p.id}'." }
+            require(chain.indexOfFirst {it.pluginId==TUNE}<=0 && chain.count {it.pluginId==TUNE}<=1) { "Tune must remain unique at slot 0." }
+            val checkedSlot=when(op) {
+                "remove" -> -1
+                "move" -> movedToSlot
+                else -> effectiveSlot
+            }
+            if(checkedSlot in chain.indices) {
+                require(isValidEffect(chain[checkedSlot],p)) { "Effect parameters out of plugin bounds for '${p.id}'." }
+            }
             t.copy(effects=chain,automation=auto)
         }
     }
     val changed=next!=t
-    return SingleEditResult(song.withTrack(next),if(changed) prefix+label+"\n"+reason else null,if(changed) vocalExec else null)
+    return SingleEditResult(song.withTrack(next),if(changed) prefix+label+"\n"+reason else null,if(changed) vocalExec else null,plugin,effectiveSlot,movedToSlot)
 }
 
 internal fun propose(
@@ -770,7 +985,7 @@ internal fun propose(
     manualBaseline:Map<Int,List<PitchRegion>> = emptyMap(),
     detectedNotes:Map<Int,List<DetectedNote>> = emptyMap(),
 ):Proposal {
-    require(edits.length()<=32) { "Too many edits (${edits.length()} > 32)." }
+    require(edits.length()<=MAX_AI_EDITS) { "Too many edits (${edits.length()} > $MAX_AI_EDITS)." }
     var song=start
     val details=mutableListOf<String>()
     for(e in edits.rows()) {
@@ -781,6 +996,14 @@ internal fun propose(
     return Proposal(song,details)
 }
 
+private data class TrackedAddition(
+    val trackId:Int,
+    val pluginId:String,
+    var slot:Int,
+    val detail:String?,
+    val eventIndex:Int,
+)
+
 internal fun proposeTransactional(
     start:Song,
     edits:JSONArray,
@@ -790,39 +1013,138 @@ internal fun proposeTransactional(
     allowVocalEditor:Boolean=!locked,
     manualBaseline:Map<Int,List<PitchRegion>> = emptyMap(),
     detectedNotes:Map<Int,List<DetectedNote>> = emptyMap(),
+    stageLabel:String="",
+    protectMelody:Boolean=false,
 ):ValidationOutcome {
     var song=start
     val applied=mutableListOf<String>()
     val rejected=mutableListOf<String>()
     val rolledBack=mutableListOf<String>()
     val vocalExecs=mutableListOf<VocalEditExecution>()
+    val events=mutableListOf<OperationEvent>()
     val failedAdditions=mutableSetOf<Pair<Int,String>>()
-    val addedSnapshots=mutableMapOf<Pair<Int,String>,Pair<Song,Int>>()
-    val newlyAdded=mutableListOf<Triple<Int,String,Int>>() // (trackId, pluginId, appliedIndex)
-    val rows=edits.rows()
-    if(rows.size>32) rejected.add("Ignored ${rows.size-32} edits beyond the 32-edit ceiling.")
-    for((idx,e) in rows.take(32).withIndex()) {
-        val op=e.optString("op").trim()
-        val trackId=runCatching { e.int("track") }.getOrNull()
-        val plugin=e.optString("plugin").trim()
-        if(trackId!=null && plugin.isNotEmpty() && op!="add" && (trackId to plugin) in failedAdditions) {
-            rejected.add("Edit #${idx+1} ($op $plugin on track $trackId) skipped because its prerequisite 'add' failed.")
+    val shiftedTracks=mutableSetOf<Int>()
+    val newlyAdded=mutableListOf<TrackedAddition>()
+    val proposedCount=edits.length()
+    var parsedCount=0
+    var unchangedCount=0
+    if(proposedCount>MAX_AI_EDITS) {
+        val msg="Ignored ${proposedCount-MAX_AI_EDITS} edits beyond the $MAX_AI_EDITS-edit ceiling."
+        rejected.add(msg)
+        events.add(OperationEvent(stageLabel,MAX_AI_EDITS+1,"overflow",0,"",0,0,0.0,msg,OperationStage.Invalid,msg))
+    }
+    val limit=minOf(proposedCount,MAX_AI_EDITS)
+    for(idx in 0 until limit) {
+        val e=edits.optJSONObject(idx)
+        if(e==null) {
+            val why="Edit #${idx+1} is not a valid JSON object."
+            rejected.add(why)
+            events.add(OperationEvent(stageLabel,idx+1,"invalid",0,"",0,0,0.0,why,OperationStage.Invalid,why))
             continue
         }
-        val beforeEdit=song
-        val beforeCount=applied.size
+        parsedCount++
+        val op=e.optString("op").trim()
+        val trackId=runCatching { e.int("track") }.getOrNull()
+        val rawPlugin=e.optString("plugin").trim()
+        val normPlugin=if(op in pitchOps) rawPlugin else normalizePluginId(rawPlugin,catalog)
+        val slotNum=runCatching { e.int("slot") }.getOrDefault(0)
+        val portNum=runCatching { e.int("port") }.getOrDefault(0)
+        val valNum=runCatching { e.optNum("value",0.0) }.getOrDefault(0.0)
+        val hasExistingPlugin=trackId!=null && normPlugin.isNotEmpty() &&
+            song.track(trackId)?.effects?.any { it.pluginId==normPlugin }==true
+        if(trackId!=null && normPlugin.isNotEmpty() && op!="add" && (trackId to normPlugin) in failedAdditions && !hasExistingPlugin) {
+            val why="Edit #${idx+1} ($op $normPlugin on track $trackId) skipped because its prerequisite 'add' failed."
+            rejected.add(why)
+            events.add(OperationEvent(stageLabel,idx+1,op,trackId,normPlugin,slotNum,portNum,valNum,"$op $normPlugin",OperationStage.Invalid,why))
+            continue
+        }
         try {
-            val res=applySingleEdit(song,e,catalog,master,locked,allowVocalEditor,manualBaseline,detectedNotes)
-            if(op=="add" && trackId!=null && plugin.isNotEmpty()) {
-                addedSnapshots[trackId to plugin]=beforeEdit to beforeCount
-                newlyAdded.add(Triple(trackId,plugin,beforeCount))
+            val res=applySingleEdit(
+                song=song,
+                e=e,
+                catalog=catalog,
+                master=master,
+                locked=locked,
+                allowVocalEditor=allowVocalEditor,
+                manualBaseline=manualBaseline,
+                detectedNotes=detectedNotes,
+                protectMelody=protectMelody,
+                allowShiftedLookup=trackId!=null && trackId in shiftedTracks,
+            )
+            val tid=trackId ?: 0
+            if(op=="add" && res.effectiveSlot>=0) {
+                shiftedTracks.add(tid)
+                for(a in newlyAdded) if(a.trackId==tid && a.slot>=res.effectiveSlot) a.slot++
+            } else if(op=="remove" && res.effectiveSlot>=0) {
+                shiftedTracks.add(tid)
+                newlyAdded.removeAll { it.trackId==tid && it.slot==res.effectiveSlot }
+                for(a in newlyAdded) if(a.trackId==tid && a.slot>res.effectiveSlot) a.slot--
+            } else if(op=="move" && res.effectiveSlot>=0 && res.movedToSlot>=0) {
+                shiftedTracks.add(tid)
+                val from=res.effectiveSlot
+                val to=res.movedToSlot
+                for(a in newlyAdded) if(a.trackId==tid) {
+                    a.slot=when {
+                        a.slot==from -> to
+                        from<to && a.slot in (from+1)..to -> a.slot-1
+                        to<from && a.slot in to until from -> a.slot+1
+                        else -> a.slot
+                    }
+                }
             }
-            if(res.detail!=null) applied.add(res.detail)
+            if(res.detail!=null) {
+                applied.add(res.detail)
+                val evIndex=events.size
+                events.add(OperationEvent(
+                    stage=stageLabel,
+                    index=idx+1,
+                    op=op,
+                    trackId=tid,
+                    plugin=res.resolvedPlugin.ifEmpty { normPlugin },
+                    slot=if(res.effectiveSlot>=0) res.effectiveSlot else slotNum,
+                    port=portNum,
+                    value=valNum,
+                    summary=res.detail.substringBefore("\n"),
+                    status=OperationStage.Attempted,
+                ))
+                if(op=="add" && trackId!=null && res.resolvedPlugin.isNotEmpty()) {
+                    newlyAdded.add(TrackedAddition(tid,res.resolvedPlugin,res.effectiveSlot,res.detail,evIndex))
+                }
+            } else {
+                unchangedCount++
+                events.add(OperationEvent(
+                    stage=stageLabel,
+                    index=idx+1,
+                    op=op,
+                    trackId=tid,
+                    plugin=res.resolvedPlugin.ifEmpty { normPlugin },
+                    slot=if(res.effectiveSlot>=0) res.effectiveSlot else slotNum,
+                    port=portNum,
+                    value=valNum,
+                    summary="$op ${res.resolvedPlugin.ifEmpty { normPlugin }} (no change)",
+                    status=OperationStage.NoOp,
+                    reason="Target already matched requested value",
+                ))
+            }
             if(res.vocalExec!=null) vocalExecs.add(res.vocalExec)
             song=res.song
         } catch(ex:Exception) {
             val why=ex.message ?: ex.javaClass.simpleName
-            rejected.add("Edit #${idx+1} ($op track=${trackId ?: "?"} plugin='$plugin'): $why")
+            val detailMsg="Edit #${idx+1} ($op track=${trackId ?: "?"} plugin='$rawPlugin'): $why"
+            rejected.add(detailMsg)
+            events.add(OperationEvent(
+                stage=stageLabel,
+                index=idx+1,
+                op=op,
+                trackId=trackId ?: 0,
+                plugin=normPlugin.ifEmpty { rawPlugin },
+                slot=slotNum,
+                port=portNum,
+                value=valNum,
+                summary="$op ${normPlugin.ifEmpty { rawPlugin }}",
+                status=OperationStage.Invalid,
+                reason=why,
+            ))
             if(op in pitchOps) {
                 val tid=trackId ?: -1
                 val tr=song.track(tid)
@@ -849,7 +1171,7 @@ internal fun proposeTransactional(
                     originalDriftCents=null,
                     targetMidi=null,
                     newPitch=newDesc,
-                    correctionType=inferCorrectionType(op,plugin,null),
+                    correctionType=inferCorrectionType(op,rawPlugin,null),
                     region=null,
                     isClear=op=="pitch_clear",
                     blocked=ex is PermissionBlockedException,
@@ -857,30 +1179,20 @@ internal fun proposeTransactional(
                     detail=why,
                 ))
             }
-            if(op=="add" && trackId!=null && plugin.isNotEmpty()) {
-                failedAdditions.add(trackId to plugin)
-            } else if(trackId!=null && plugin.isNotEmpty() && (trackId to plugin) in addedSnapshots) {
-                val (snapSong,snapCount)=addedSnapshots.remove(trackId to plugin)!!
-                // Roll back the newly added plugin on this track if configuring it failed, preserving other tracks.
-                val prevTrack=snapSong.track(trackId)
-                if(prevTrack!=null) {
-                    song=song.withTrack(prevTrack)
-                    while(applied.size>snapCount) applied.removeAt(applied.lastIndex)
-                    failedAdditions.add(trackId to plugin)
-                    rolledBack.add("Rolled back incomplete '$plugin' setup on track $trackId after invalid dependent edit #${idx+1}.")
-                }
+            if(op=="add" && trackId!=null && normPlugin.isNotEmpty() && !hasExistingPlugin) {
+                failedAdditions.add(trackId to normPlugin)
             }
         }
     }
-    // Parameter optimization guard: never allow newly added neutral/flat-default plugins
+    // Parameter optimization guard: never allow newly added neutral/flat-default shaping plugins
     // (EQs, Dynamic EQ, Formant Shifter) to remain unconfigured with zero audio effect.
-    for((trackId,pluginId,_) in newlyAdded.distinctBy { it.first to it.second }) {
-        if(pluginId !in flatDefaultPluginIds) continue
-        val info=catalog.find { it.id==pluginId && it.isBuiltin } ?: continue
-        val t=song.track(trackId) ?: continue
-        val fxIdx=t.effects.indexOfFirst { it.pluginId==pluginId }
-        if(fxIdx<0) continue
-        val fx=t.effects[fxIdx]
+    // Remove in descending slot order per track so higher removals never shift lower tracked indices.
+    for(added in newlyAdded.sortedByDescending { it.slot }) {
+        if(added.pluginId !in flatDefaultPluginIds) continue
+        val info=catalog.find { it.id==added.pluginId && it.isBuiltin } ?: continue
+        val t=song.track(added.trackId) ?: continue
+        val fxIdx=added.slot
+        val fx=t.effects.getOrNull(fxIdx)?.takeIf { it.pluginId==added.pluginId } ?: continue
         val defaults=info.ports.map { it.def }
         val hasAutomation=t.automation.any { (it.kind==AUTO_FX_PARAM || it.kind==AUTO_FX_WET) && it.slot==fxIdx }
         if(fx.values==defaults && !hasAutomation) {
@@ -889,13 +1201,26 @@ internal fun proposeTransactional(
                 automation=t.automation.shiftSlotsOnRemove(fxIdx),
             )
             song=song.withTrack(trimmed)
-            applied.removeAll { it.contains("#$trackId") && it.contains(info.name) }
-            val msg="Removed flat/default-only '${info.name}' on track $trackId: all parameters stayed at neutral defaults (no audio effect). Configure its parameters with 'set' edits or omit it."
+            if(added.detail!=null) applied.remove(added.detail)
+            val msg="Removed flat/default-only '${info.name}' on track ${added.trackId} slot $fxIdx: all parameters stayed at neutral defaults (no audio effect). Configure its parameters with 'set' edits or omit it."
             rejected.add(msg)
             rolledBack.add(msg)
+            if(added.eventIndex in events.indices) {
+                events[added.eventIndex]=events[added.eventIndex].copy(status=OperationStage.RolledBack,reason=msg)
+            }
         }
     }
-    return ValidationOutcome(song,applied,rejected,rolledBack,vocalExecs)
+    return ValidationOutcome(
+        song=song,
+        applied=applied,
+        rejected=rejected,
+        rolledBack=rolledBack,
+        vocalExecutions=vocalExecs,
+        proposedCount=proposedCount,
+        parsedCount=parsedCount,
+        unchangedCount=unchangedCount,
+        events=events,
+    )
 }
 
 // Restore only mix, pitch-region, and automation fields. Never load old clips, paths, recording switches or transport state.

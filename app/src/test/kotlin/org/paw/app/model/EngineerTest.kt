@@ -1308,4 +1308,456 @@ class EngineerTest {
         assertEquals(2,calls)
     }
 
+    // --- AI Producer Execution, Bounded Recovery, Safe Candidate Audition & Source Clipping Tests ---
+
+    private fun fullVocalCatalog():List<PluginInfo> {
+        val eq7Ports=List(35) { i ->
+            when(i%5) {
+                0 -> PluginPort("Enabled",1f,0f,1f,false,true,false)
+                1 -> PluginPort("Type",0f,0f,4f,false,true,false)
+                2 -> PluginPort("Frequency (Hz)",listOf(60f,150f,400f,1000f,2500f,6000f,12000f)[i/5],20f,20000f,true,false,false)
+                3 -> PluginPort("Gain (dB)",0f,-18f,18f,false,false,false)
+                else -> PluginPort("Q",1f,.3f,10f,true,false,false)
+            }
+        }
+        return listOf(
+            tuningPlugin,
+            PluginInfo("builtin:nos_eq7","7-band Parametric EQ",true,eq7Ports),
+            PluginInfo("builtin:nos_soothe","Resonance Suppressor",true,listOf(
+                PluginPort("Intensity (%)",25f,0f,100f,false,false,false),
+                PluginPort("Min Freq (Hz)",300f,80f,4000f,true,false,false),
+                PluginPort("Max Freq (Hz)",9000f,1500f,16000f,true,false,false),
+                PluginPort("Sensitivity (%)",50f,0f,100f,false,false,false),
+                PluginPort("Selectivity (%)",50f,0f,100f,false,false,false),
+                PluginPort("Attack (ms)",9f,1f,80f,true,false,false),
+                PluginPort("Release (ms)",77f,15f,400f,true,false,false),
+                PluginPort("Max Cut (dB)",9f,0f,18f,false,false,false),
+            )),
+            PluginInfo("builtin:paw_comp","PAW Compressor",true,listOf(
+                PluginPort("Threshold (dB)",-15f,-60f,0f,false,false,false),
+                PluginPort("Ratio (:1)",4f,1f,16f,true,false,false),
+                PluginPort("Attack (ms)",10f,1f,100f,true,false,false),
+                PluginPort("Release (ms)",100f,10f,1000f,true,false,false),
+                PluginPort("Makeup (dB)",0f,0f,24f,false,false,false),
+            )),
+            PluginInfo("builtin:paw_gate","PAW Noise Gate",true,listOf(
+                PluginPort("Threshold (dB)",-60f,-80f,0f,false,false,false),
+                PluginPort("Attack (ms)",0.6f,0.1f,100f,true,false,false),
+                PluginPort("Hold (ms)",125f,0f,500f,false,false,false),
+                PluginPort("Release (ms)",100f,10f,1000f,true,false,false),
+            )),
+            PluginInfo("builtin:nos_sat","Saturation",true,listOf(
+                PluginPort("Drive (dB)",6f,0f,24f,false,false,false),
+                PluginPort("Output (dB)",-6f,-24f,0f,false,false,false),
+            )),
+            PluginInfo("builtin:nos_ess","De-esser",true,listOf(
+                PluginPort("Frequency (Hz)",7000f,2500f,11500f,false,false,false),
+                PluginPort("Threshold (dB)",-30f,-54f,-6f,false,false,false),
+                PluginPort("Range (dB)",8f,0f,16f,false,false,false),
+            )),
+            PluginInfo("builtin:paw_delay","PAW Delay",true,listOf(
+                PluginPort("Time (ms)",200f,20f,2000f,true,false,false),
+                PluginPort("Feedback (%)",24f,0f,95f,false,false,false),
+                PluginPort("Mix (%)",25f,0f,100f,false,false,false),
+            )),
+            PluginInfo("builtin:paw_reverb","PAW Reverb",true,listOf(
+                PluginPort("Size (%)",50f,0f,100f,false,false,false),
+                PluginPort("Damping (%)",50f,0f,100f,false,false,false),
+                PluginPort("Pre-delay (ms)",0f,0f,200f,false,false,false),
+                PluginPort("Mix (%)",25f,0f,100f,false,false,false),
+            )),
+            limiterPlugin,
+        )
+    }
+
+    private fun fxEdit(op:String,track:Int,slot:Int,plugin:String,port:Int=0,value:Double=0.0,reason:String="Mix move")=
+        obj("op" to op,"track" to track,"slot" to slot,"plugin" to plugin,"port" to port,"value" to value,
+            "start" to 0.0,"end" to 0.0,"aux" to 0.0,"reason" to reason)
+
+    @Test fun reproduceAndRecoverComprehensiveFxStrategyWithLockedPitchAndExistingGate()=runBlocking {
+        val fullCat=fullVocalCatalog()
+        val gateDef=fullCat.single { it.id=="builtin:paw_gate" }.ports.map { it.def }
+        val multiTrack=Song("vocal-mix",tracks=listOf(
+            Track(1,"Lead Vocal",clips=listOf(Clip(10,"lead.wav",0,96000,0)),
+                effects=listOf(Effect(TUNE,tuningPlugin.ports.map {it.def}),Effect("builtin:paw_gate",gateDef))),
+            Track(2,"Backing Beat",clips=listOf(Clip(11,"beat.wav",0,96000,0))),
+        ))
+        // Audible bounce whose output reflects active non-Tune FX count & parameters.
+        val fxAwareBounce=Bounce { s, f, dry ->
+            val lead=s.track(1) ?: s.tracks.first()
+            val activeFx=if(dry) 0 else lead.effects.count { it.pluginId!=TUNE && !it.bypass && it.mix>0f }
+            val gain=if(dry) 1.0f else lead.gain*(1.0f - 0.03f*activeFx).coerceAtLeast(0.45f)
+            val data=ByteBuffer.allocate(96000*4+44).order(ByteOrder.LITTLE_ENDIAN)
+            data.put(wavHeader(96000*4,48000,2))
+            repeat(96000) { i ->
+                val baseSig=sin(2*PI*440.0*i/48000.0)*0.25 + sin(2*PI*3200.0*i/48000.0)*(if(activeFx>=4) 0.04 else 0.12)
+                val l=(baseSig*gain*32767.0).roundToInt().coerceIn(-32767,32767).toShort()
+                val r=(baseSig*gain*(if(activeFx>=6) 0.92 else 1.0)*32767.0).roundToInt().coerceIn(-32767,32767).toShort()
+                data.putShort(l); data.putShort(r)
+            }
+            f.writeBytes(data.array())
+        }
+        val prompts=mutableListOf<String>()
+        var calls=0
+        val strategyText="Apply EQ high-pass and mud cut, resonance suppression, compression, noise gate adjustment, harmonic saturation, de-essing, stereo delay, and dark reverb on Lead Vocal while respecting locked AutoPitch."
+        val comprehensiveEdits=JSONArray().apply {
+            // 1. Locked Tune edit (must be rejected cleanly WITHOUT rolling back the valid FX below!)
+            put(fxEdit("set",1,0,TUNE,2,50.0,"Accidental tune tweak"))
+            // 2. Insert 7-band EQ at slot 1 (shifts existing paw_gate from slot 1 -> slot 2!)
+            put(fxEdit("add",1,1,"builtin:nos_eq7",reason="Add 7-band EQ"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",1,3.0,"HPF band 1"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",2,90.0,"Roll off 90 Hz"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",12,320.0,"Mud band"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",13,-3.0,"Cut 320 Hz mud"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",22,3200.0,"Presence band"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",23,2.0,"Presence lift"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",31,2.0,"High shelf"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",32,10000.0,"Air shelf freq"))
+            put(fxEdit("set",1,1,"builtin:nos_eq7",33,2.5,"Air lift"))
+            // 3. Adjust existing Noise Gate referencing pre-insert slot 1 (within-batch shift resolves to slot 2!)
+            put(fxEdit("set",1,1,"builtin:paw_gate",0,-44.0,"Tighter vocal gate threshold"))
+            put(fxEdit("set",1,1,"builtin:paw_gate",3,140.0,"Smoother gate release"))
+            // 4. Add & configure Resonance Suppressor (slot 3)
+            put(fxEdit("add",1,3,"builtin:nos_soothe",reason="Add resonance suppressor"))
+            put(fxEdit("set",1,3,"builtin:nos_soothe",0,42.0,"Moderate intensity"))
+            put(fxEdit("set",1,3,"builtin:nos_soothe",1,1800.0,"Min freq"))
+            put(fxEdit("set",1,3,"builtin:nos_soothe",2,6500.0,"Max freq"))
+            put(fxEdit("set",1,3,"builtin:nos_soothe",7,6.0,"Max cut"))
+            // 5. Add & configure Compressor (slot 4)
+            put(fxEdit("add",1,4,"builtin:paw_comp",reason="Add vocal compressor"))
+            put(fxEdit("set",1,4,"builtin:paw_comp",0,-22.0,"Threshold"))
+            put(fxEdit("set",1,4,"builtin:paw_comp",1,3.5,"Ratio"))
+            put(fxEdit("set",1,4,"builtin:paw_comp",2,12.0,"Attack"))
+            put(fxEdit("set",1,4,"builtin:paw_comp",3,90.0,"Release"))
+            put(fxEdit("set",1,4,"builtin:paw_comp",4,2.5,"Makeup"))
+            // 6. Add & configure Saturation (slot 5)
+            put(fxEdit("add",1,5,"builtin:nos_sat",reason="Add harmonic saturation"))
+            put(fxEdit("set",1,5,"builtin:nos_sat",0,5.5,"Warm drive"))
+            put(fxEdit("set",1,5,"builtin:nos_sat",1,-2.0,"Level match"))
+            put(fxEdit("wet",1,5,"builtin:nos_sat",0,0.45,"Parallel warmth"))
+            // 7. Add & configure De-esser (slot 6)
+            put(fxEdit("add",1,6,"builtin:nos_ess",reason="Add de-esser"))
+            put(fxEdit("set",1,6,"builtin:nos_ess",0,6800.0,"Sibilance freq"))
+            put(fxEdit("set",1,6,"builtin:nos_ess",1,-26.0,"Threshold"))
+            put(fxEdit("set",1,6,"builtin:nos_ess",2,6.5,"Range"))
+            // 8. Add & configure Delay (slot 7)
+            put(fxEdit("add",1,7,"builtin:paw_delay",reason="Add vocal delay"))
+            put(fxEdit("set",1,7,"builtin:paw_delay",0,280.0,"Delay time"))
+            put(fxEdit("set",1,7,"builtin:paw_delay",1,22.0,"Feedback"))
+            put(fxEdit("set",1,7,"builtin:paw_delay",2,18.0,"Mix"))
+            // 9. Add & configure Reverb (slot 8) — exceeds old 32-edit ceiling (38 total edits)!
+            put(fxEdit("add",1,8,"builtin:paw_reverb",reason="Add vocal reverb"))
+            put(fxEdit("set",1,8,"builtin:paw_reverb",0,62.0,"Room size"))
+            put(fxEdit("set",1,8,"builtin:paw_reverb",1,58.0,"Dark damping"))
+            put(fxEdit("set",1,8,"builtin:paw_reverb",2,28.0,"Pre-delay"))
+            put(fxEdit("set",1,8,"builtin:paw_reverb",3,22.0,"Reverb mix"))
+        }
+        assertTrue("Fixture must exceed legacy 32-edit ceiling",comprehensiveEdits.length()>32)
+        val provider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            when(++calls) {
+                // Turn 1: Reproduces exact Flash Lite bug (rich strategy, empty edits)
+                1 -> Answer(obj("verdict" to "keep","assessment" to "Lead vocal needs cleanup, control, warmth and space",
+                    "strategy" to strategyText,"remaining" to "Apply full vocal chain",
+                    "edits" to JSONArray(),"regions" to JSONArray()),42000,400)
+                // Turn 2 (recovery #1): Emits a slot-0 Tune collision error -> triggers bounded repair #2!
+                2 -> Answer(obj("verdict" to "keep","assessment" to "Adding EQ first",
+                    "strategy" to strategyText,"remaining" to "",
+                    "edits" to JSONArray().put(fxEdit("add",1,0,"builtin:nos_eq7",reason="Wrong slot 0")),
+                    "regions" to JSONArray()),12000,150)
+                // Turn 3 (repair #2): Emits complete 41-edit chain (including 1 locked Tune rejection that must NOT wipe out valid FX)
+                3 -> Answer(obj("verdict" to "keep","assessment" to "Applying full non-Tune vocal FX chain",
+                    "strategy" to strategyText,"remaining" to "",
+                    "edits" to comprehensiveEdits,"regions" to JSONArray()),12000,900)
+                // Turn 4 (listening review): Accepts the audible rendered candidate
+                else -> Answer(obj("verdict" to "accept","assessment" to "Clearer, warmer, cohesive vocal mix",
+                    "strategy" to "Keep processed mix","remaining" to "",
+                    "edits" to JSONArray(),"regions" to JSONArray()),8000,120)
+            }
+        }
+        val session=SessionRunner(
+            original=multiTrack,
+            catalog=fullCat,
+            brief=Brief(Mission.Mix,"Comprehensive vocal mix: EQ, soothe, comp, gate, sat, de-ess, delay, reverb",
+                backing=2,locked=true,allowVocalEditor=false,protectMelody=true),
+            budget=Budget(Limits(requests=8,passes=1,usd=5.0),provider),
+            dir=dir,
+            bounce=fxAwareBounce,
+            status={},
+        ).run()
+
+        assertEquals(4,calls)
+        assertTrue("Recovery prompt must cite empty edits array",prompts[1].contains("empty edits array"))
+        assertTrue("Recovery prompt must clarify non-Tune FX are unlocked",prompts[1].contains("FULLY UNLOCKED"))
+        assertTrue("Repair prompt must cite slot 0 Vocal Tune reservation",prompts[2].contains("Slot 0"))
+
+        val finalLead=session.versions.last().song.track(1)!!
+        val finalIds=finalLead.effects.map { it.pluginId }
+        assertEquals(listOf(TUNE,"builtin:nos_eq7","builtin:paw_gate","builtin:nos_soothe",
+            "builtin:paw_comp","builtin:nos_sat","builtin:nos_ess","builtin:paw_delay","builtin:paw_reverb"),finalIds)
+        // Global AutoPitch remained completely untouched despite lock!
+        assertEquals(multiTrack.track(1)!!.effects[0],finalLead.effects[0])
+        // Existing Noise Gate was adjusted cleanly after slot shift!
+        assertEquals(-44f,finalLead.effects[2].values[0],0.001f)
+        // All 8 non-Tune plugins configured past neutral defaults!
+        assertEquals(3f,finalLead.effects[1].values[1],0.001f)
+        assertEquals(90f,finalLead.effects[1].values[2],0.001f)
+        assertEquals(42f,finalLead.effects[3].values[0],0.001f)
+        assertEquals(-22f,finalLead.effects[4].values[0],0.001f)
+        assertEquals(0.45f,finalLead.effects[5].mix,0.001f)
+        assertEquals(6800f,finalLead.effects[6].values[0],0.001f)
+        assertEquals(280f,finalLead.effects[7].values[0],0.001f)
+        assertEquals(62f,finalLead.effects[8].values[0],0.001f)
+        // Backing track untouched.
+        assertEquals(multiTrack.track(2),session.versions.last().song.track(2))
+        // Audible measurements genuinely changed between Original and Mix.
+        assertNotEquals(session.versions.first().reading.lufs,session.versions.last().reading.lufs)
+        // Reversible back to original!
+        assertEquals(multiTrack,restoreMix(session.versions.last().song,multiTrack,fullCat))
+        // Explicit operation execution report captures every stage accurately!
+        assertEquals(1,session.execution.recoveryTurns)
+        assertEquals(1,session.execution.repairTurns)
+        assertEquals(1 + comprehensiveEdits.length(),session.execution.proposed)
+        assertEquals(1 + comprehensiveEdits.length(),session.execution.parsed)
+        assertEquals(2,session.execution.invalid) // slot-0 add + locked Tune set
+        assertEquals(comprehensiveEdits.length()-1,session.execution.attempted)
+        assertEquals(comprehensiveEdits.length()-1,session.execution.rendered)
+        assertEquals(0,session.execution.rejected)
+        assertEquals(comprehensiveEdits.length()-1,session.execution.accepted)
+        assertTrue(session.execution.failureReasons.any { it.contains("Global AutoPitch is locked") })
+        assertTrue(session.notes.any { it.contains("Mix execution · proposed") })
+        assertTrue(session.notes.any { it.contains("Mix outcome · Improvements applied and verified") })
+    }
+
+    @Test fun boundedRecoveryStopsCleanlyWhenModelNeverSuppliesOperations()=runBlocking {
+        var calls=0
+        val emptyProvider=Provider { _, _, _ ->
+            calls++
+            Answer(obj("verdict" to "keep","assessment" to "Harsh resonances and muddy low-mid",
+                "strategy" to "Use EQ, resonance suppressor, compression, saturation and reverb",
+                "remaining" to "Still needs EQ and reverb","edits" to JSONArray(),"regions" to JSONArray()),500,80)
+        }
+        val session=SessionRunner(song,fullVocalCatalog(),Brief(Mission.Mix,"Rich vocal mix",null,true),
+            Budget(Limits(requests=10,passes=1,usd=5.0),emptyProvider),dir,bounce,{}).run()
+        // Strictly bounded: 1 initial + 2 recovery attempts = 3 total calls!
+        assertEquals(3,calls)
+        assertEquals(song,session.versions.last().song)
+        assertEquals(2,session.execution.recoveryTurns)
+        assertEquals(0,session.execution.proposed)
+        assertEquals(0,session.execution.attempted)
+        assertTrue(session.execution.failureReasons.any { it.contains("0 executable operations") })
+        assertTrue(session.notes.any { it.contains("Improvements identified but not attempted (0 executable operations supplied after 2 recovery attempt(s))") })
+    }
+
+    @Test fun auditionSafeRenderedCandidatesWhenRejectedOrVerificationIncomplete()=runBlocking {
+        // Part A: Safe rendered candidate rejected by automated listening review is preserved for manual audition & reversible apply.
+        var calls=0
+        val rejectProvider=Provider { _, _, _ ->
+            if(++calls==1) response("keep",edit("gain",0.78))
+            else response("reject")
+        }
+        val rejectedSession=SessionRunner(song,catalog,Brief(Mission.Mix,"Polish",null,true),
+            Budget(Limits(requests=6,passes=1),rejectProvider),dir,bounce,{}).run()
+        assertEquals(song,rejectedSession.versions.last().song) // Not auto-applied!
+        assertEquals(1,rejectedSession.candidates.size)
+        val rejCand=rejectedSession.candidates.single()
+        assertTrue("Safe candidate WAV must remain on disk for audition",rejCand.file.isFile)
+        assertTrue(rejCand.name.contains("rejected by AI"))
+        assertEquals(0.78f,rejCand.song.tracks.first().gain,0.001f)
+        assertNotEquals(rejectedSession.versions.first().reading.lufs,rejCand.reading.lufs)
+        // Applying candidate manually is reversible via restoreMix!
+        val appliedManual=restoreMix(song,rejCand.song,catalog)
+        assertEquals(0.78f,appliedManual.tracks.first().gain,0.001f)
+        assertEquals(song,restoreMix(appliedManual,song,catalog))
+        assertEquals(1,rejectedSession.execution.rendered)
+        assertEquals(1,rejectedSession.execution.rejected)
+        assertEquals(0,rejectedSession.execution.accepted)
+
+        // Archive round-trip preserves candidates & execution report cleanly.
+        val archive=EngineerStore(ApplicationProvider.getApplicationContext(),dir)
+        val folder=archive.work()
+        rejCand.file.copyTo(File(folder,rejCand.file.name),overwrite=true)
+        rejectedSession.versions.forEach { it.file.copyTo(File(folder,it.file.name),overwrite=true) }
+        archive.save(rejectedSession,folder)
+        val reloaded=archive.read(archive.sessions().first())
+        assertEquals(1,reloaded.candidates.size)
+        assertEquals(rejCand.name,reloaded.candidates.single().name)
+        assertEquals(0.78f,reloaded.candidates.single().song.tracks.first().gain,0.001f)
+        assertEquals(rejectedSession.execution,reloaded.execution)
+
+        // Part B: Automated verification cannot complete (budget exhausted) -> safe candidate still preserved for audition!
+        val oneShot=SessionRunner(song,catalog,Brief(Mission.Mix,"Mix",null,true),
+            Budget(Limits(requests=1,passes=1),Provider { _, _, _ -> response("keep",edit("gain",0.72)) }),dir,bounce,{}).run()
+        assertEquals(song,oneShot.versions.last().song)
+        assertEquals(1,oneShot.candidates.size)
+        val unverifiedCand=oneShot.candidates.single()
+        assertTrue(unverifiedCand.file.isFile)
+        assertTrue(unverifiedCand.name.contains("unverified"))
+        assertEquals(0.72f,unverifiedCand.song.tracks.first().gain,0.001f)
+        assertEquals(1,oneShot.execution.rendered)
+        assertEquals(1,oneShot.execution.rejected)
+    }
+
+    @Test fun pluginAccessFullCrudReorderMultiInstanceAndNoCatastrophicRollback() {
+        val fullCat=fullVocalCatalog()
+        val gateDef=fullCat.single { it.id=="builtin:paw_gate" }.ports.map { it.def }
+        val compDef=fullCat.single { it.id=="builtin:paw_comp" }.ports.map { it.def }
+        val start=Song("crud",tracks=listOf(
+            Track(1,"Lead",clips=listOf(Clip(1,"v.wav",0,96000,0)),
+                effects=listOf(Effect(TUNE,tuningPlugin.ports.map {it.def}),Effect("builtin:paw_gate",gateDef),Effect("builtin:paw_comp",compDef))),
+            Track(2,"Harmony",clips=listOf(Clip(2,"h.wav",0,96000,0))),
+        ))
+        val edits=JSONArray().apply {
+            // Add first EQ7 at slot 3 and configure band 1
+            put(fxEdit("add",1,3,"builtin:nos_eq7",reason="Corrective EQ"))
+            put(fxEdit("set",1,3,"builtin:nos_eq7",1,3.0,"HPF"))
+            put(fxEdit("set",1,3,"builtin:nos_eq7",2,85.0,"85 Hz"))
+            // Add valid Saturation on Track 2
+            put(fxEdit("add",2,0,"builtin:nos_sat",reason="Harmony warmth"))
+            put(fxEdit("set",2,0,"builtin:nos_sat",0,8.0,"Drive"))
+            // Add SECOND EQ7 instance on Track 1 (slot 4) — multi-instance allowed!
+            put(fxEdit("add",1,4,"builtin:nos_eq7",reason="Tonal EQ"))
+            put(fxEdit("set",1,4,"builtin:nos_eq7",33,3.0,"Air boost"))
+            // Reorder Compressor from slot 2 -> slot 3 (after first EQ7)
+            put(fxEdit("move",1,2,"builtin:paw_comp",0,3.0,"Move comp after corrective EQ"))
+            // Remove Noise Gate at slot 1
+            put(fxEdit("remove",1,1,"builtin:paw_gate",reason="Remove unnecessary gate"))
+            // One invalid out-of-range edit on EQ7 must NOT roll back Track 1 or Track 2!
+            put(fxEdit("set",1,1,"builtin:nos_eq7",3,99.0,"Invalid gain"))
+        }
+        val out=proposeTransactional(start,edits,fullCat,master=false,locked=true,allowVocalEditor=false,stageLabel="Mix pass 1")
+        assertEquals(1,out.rejected.size)
+        assertTrue(out.rolledBack.isEmpty())
+        val t1=out.song.track(1)!!
+        val t2=out.song.track(2)!!
+        // Gate removed, Tune intact at 0, EQ7 (corrective) at 1, Comp moved to 2, second EQ7 (tonal) at 3!
+        assertEquals(listOf(TUNE,"builtin:nos_eq7","builtin:paw_comp","builtin:nos_eq7"),t1.effects.map { it.pluginId })
+        assertEquals(85f,t1.effects[1].values[2],0.001f)
+        assertEquals(3f,t1.effects[3].values[33],0.001f)
+        // Track 2's valid Saturation stayed intact!
+        assertEquals(listOf("builtin:nos_sat"),t2.effects.map { it.pluginId })
+        assertEquals(8f,t2.effects[0].values[0],0.001f)
+    }
+
+    private fun writeFloat32Wav(file:File,samples:FloatArray,channels:Int=1,rate:Int=48000) {
+        val dataBytes=samples.size*4
+        val out=ByteBuffer.allocate(44+dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+        out.put("RIFF".toByteArray()).putInt(36+dataBytes).put("WAVEfmt ".toByteArray()).putInt(16)
+        out.putShort(3).putShort(channels.toShort()).putInt(rate).putInt(rate*channels*4)
+        out.putShort((channels*4).toShort()).putShort(32).put("data".toByteArray()).putInt(dataBytes)
+        for(v in samples) out.putFloat(v)
+        file.writeBytes(out.array())
+    }
+
+    private fun writePcm16StereoWav(file:File,samplesL:ShortArray,samplesR:ShortArray=samplesL,rate:Int=48000) {
+        val dataBytes=samplesL.size*4
+        val out=ByteBuffer.allocate(44+dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+        out.put(wavHeader(dataBytes,rate,2))
+        for(i in samplesL.indices) { out.putShort(samplesL[i]); out.putShort(samplesR[i]) }
+        file.writeBytes(out.array())
+    }
+
+    @Test fun sourceClippingDistinguishesUnprocessedFloat32IntersampleNearRailAndConfirmedFlatTop()=runBlocking {
+        val n=48000
+        // 1. Float32 smooth unclipped sine peaking at +1.8 dBFS (1.23 linear) -> RecoverableFloat32Overs (NOT irreversible clipping!)
+        val floatFile=File(dir,"t1_float_over.wav")
+        writeFloat32Wav(floatFile,FloatArray(n) { i -> (sin(2*PI*440.0*i/48000.0)*1.23).toFloat() })
+        val floatAnalysis=inspectSourceWav(floatFile)!!
+        assertEquals(SourceClipClassification.RecoverableFloat32Overs,floatAnalysis.classification)
+        assertTrue(floatAnalysis.reversibleByGain)
+        assertTrue(floatAnalysis.floatOverFrames>1000L)
+        assertEquals(0,floatAnalysis.confirmedClipRuns)
+        assertTrue(floatAnalysis.samplePeakDBFS>1.5)
+
+        // 1b. Low-frequency 60 Hz Float32 smooth unclipped bass peaking at +1.8 dBFS -> STILL RecoverableFloat32Overs, NOT flat-top clipped!
+        val lowFloatFile=File(dir,"t1b_low_float_over.wav")
+        writeFloat32Wav(lowFloatFile,FloatArray(n) { i -> (sin(2*PI*60.0*i/48000.0)*1.23).toFloat() })
+        val lowFloatAnalysis=inspectSourceWav(lowFloatFile)!!
+        assertEquals(SourceClipClassification.RecoverableFloat32Overs,lowFloatAnalysis.classification)
+        assertEquals(0,lowFloatAnalysis.confirmedClipRuns)
+        assertTrue(lowFloatAnalysis.reversibleByGain)
+
+        // 2. 16-bit PCM with Fs/4 phase-shifted high-frequency wave at 0.85 amplitude (0 near-rail samples, > 0 dBTP intersample overs!)
+        val interFile=File(dir,"t2_intersample.wav")
+        val interSamples=ShortArray(n) { i ->
+            val v=sin(2*PI*12000.0*i/48000.0 + PI/4.0)*0.85 // samples hit ±0.85/sqrt(2)? No, sin(pi/4+k*pi/2)=±0.7071 -> scale by 1.25 -> sample peak=0.884 (-1.07 dBFS), true peak=+1.94 dBTP!
+            val scaled=(v*1.45).coerceIn(-0.92,0.92)
+            (scaled*32767.0).roundToInt().toShort()
+        }
+        writePcm16StereoWav(interFile,interSamples)
+        val interAnalysis=inspectSourceWav(interFile)!!
+        assertEquals(0L,interAnalysis.nearRailFrames)
+        assertEquals(0,interAnalysis.confirmedClipRuns)
+        assertTrue("Expected estimated4xPeakDBTP > 0.0 (got ${interAnalysis.estimated4xPeakDBTP})",interAnalysis.estimated4xPeakDBTP>0.0)
+        assertEquals(SourceClipClassification.IntersampleOversOnly,interAnalysis.classification)
+        assertTrue(interAnalysis.reversibleByGain)
+
+        // 3. 16-bit PCM with isolated single-sample rail touches (0 flat-top runs >= 3 consecutive samples)
+        val nearFile=File(dir,"t3_near_rail.wav")
+        val nearSamples=ShortArray(n) { i -> if(i%200==50) 32767 else (sin(2*PI*300.0*i/48000.0)*12000.0).roundToInt().toShort() }
+        writePcm16StereoWav(nearFile,nearSamples)
+        val nearAnalysis=inspectSourceWav(nearFile)!!
+        assertEquals(SourceClipClassification.NearRailNoConfirmedClipping,nearAnalysis.classification)
+        assertTrue(nearAnalysis.nearRailFrames>100L)
+        assertEquals(0,nearAnalysis.confirmedClipRuns)
+        assertEquals(1,nearAnalysis.maxConsecutiveRailSamples)
+        assertTrue(nearAnalysis.reversibleByGain)
+
+        // 4. 16-bit PCM with confirmed flat-top clipping (>= 10 consecutive rail samples per half-cycle)
+        val clipFile=File(dir,"t4_confirmed_clip.wav")
+        val clipSamples=ShortArray(n) { i -> (sin(2*PI*220.0*i/48000.0)*55000.0).roundToInt().coerceIn(-32767,32767).toShort() }
+        writePcm16StereoWav(clipFile,clipSamples)
+        val clipAnalysis=inspectSourceWav(clipFile)!!
+        assertEquals(SourceClipClassification.ConfirmedWaveformClipping,clipAnalysis.classification)
+        assertFalse(clipAnalysis.reversibleByGain)
+        assertTrue(clipAnalysis.confirmedClipRuns>100)
+        assertTrue(clipAnalysis.confirmedClippedFrames>1000L)
+
+        // 5. Clean -12 dBFS raw file on a track with gain=3.5f (clipped ONLY in mixed output, NOT in raw source!)
+        val cleanFile=File(dir,"t5_clean_hot_fader.wav")
+        val cleanSamples=ShortArray(n) { i -> (sin(2*PI*440.0*i/48000.0)*8000.0).roundToInt().toShort() }
+        writePcm16StereoWav(cleanFile,cleanSamples)
+
+        val clipSong=Song("clip-audit",tracks=listOf(
+            Track(5,"Clean Hot Fader",gain=3.5f,clips=listOf(Clip(1,cleanFile.name,0,n.toLong(),0))),
+            Track(6,"Float32 Hot Stem",gain=0.5f,clips=listOf(Clip(2,floatFile.name,0,n.toLong(),0))),
+            Track(7,"Confirmed Clipped Stem",gain=0.5f,clips=listOf(Clip(3,clipFile.name,0,n.toLong(),0))),
+        ))
+        // Bounce simulates Mixdown.cpp clamping dry Float32 to 16-bit AND applying track gain on wet mix!
+        val clipBounce=Bounce { s, f, dry ->
+            if(dry) {
+                val t=s.tracks.single()
+                when(t.id) {
+                    5 -> cleanFile.copyTo(f,overwrite=true)
+                    6 -> writePcm16StereoWav(f,ShortArray(n) { i -> (sin(2*PI*440.0*i/48000.0)*1.23*32767.0).roundToInt().coerceIn(-32767,32767).toShort() })
+                    else -> clipFile.copyTo(f,overwrite=true)
+                }
+            } else {
+                // Wet mix includes track 5's 3.5x gain (which clips mix output!)
+                writePcm16StereoWav(f,ShortArray(n) { i -> (sin(2*PI*440.0*i/48000.0)*8000.0*3.5).roundToInt().coerceIn(-32767,32767).toShort() })
+            }
+        }
+        val session=SessionRunner(
+            original=clipSong,
+            catalog=catalog,
+            brief=Brief(Mission.Inspect,"Inspect clipping",null,true),
+            budget=Budget(Limits(requests=2,passes=1),Provider { _, _, _ ->
+                Answer(obj("verdict" to "keep","assessment" to "Checked","strategy" to "No adjustment necessary",
+                    "remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),100,20)
+            }),
+            dir=dir,
+            bounce=clipBounce,
+            status={},
+            sourceResolver={ rel -> File(dir,rel) },
+        ).run()
+
+        // Track 5 (clean source, hot mixer gain=3.5) MUST NOT be flagged as source clipping!
+        assertFalse(session.notes.any { it.contains("track #5") && it.contains("clipping",ignoreCase=true) })
+        // Track 6 (Float32 > 1.0 raw file) MUST be classified as Recoverable Float32 overs, NOT irreversible clipping!
+        assertTrue(session.notes.any { it.contains("Recoverable Float32 source overs") && it.contains("track #6") && it.contains("unprocessed source file (float32)") })
+        assertFalse(session.notes.any { it.contains("Pre-existing source clipping") && it.contains("track #6") })
+        // Track 7 (PCM16 flat-topped raw file) MUST be classified as confirmed irreversible waveform clipping!
+        assertTrue(session.notes.any { it.contains("Pre-existing source clipping (confirmed waveform clipping)") && it.contains("track #7") && it.contains("cannot be reversed") })
+    }
+
 }

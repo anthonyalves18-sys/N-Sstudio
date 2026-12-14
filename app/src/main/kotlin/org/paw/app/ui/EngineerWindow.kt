@@ -214,7 +214,20 @@ private fun stamp(frames:Long):String {
     if(report==null) {Text("Run a session to see its report.",style=BodyStyle);return}
     Choice("History",d.sessions.map {Date(it.lastModified()).toString()},d.selected) {d.load(it)}
     Text("Listening assessment  /  Gemini",style=NameStyle)
-    report.notes.filter {it.startsWith("Producer ") || it.startsWith("Paused at")}.forEach { Text(it,style=BodyStyle) }
+    report.notes.filter {
+        it.startsWith("Producer ") || it.startsWith("Paused at") ||
+            it.startsWith("Mix · Assessment:") || it.startsWith("Master · Assessment:")
+    }.forEach { Text(it,style=BodyStyle) }
+    val sourceNotices=report.notes.filter {
+        it.startsWith("Pre-existing source clipping") ||
+            it.startsWith("Recoverable Float32 source overs") ||
+            it.startsWith("Near-rail source samples") ||
+            it.startsWith("Source intersample overs only")
+    }
+    if(sourceNotices.isNotEmpty()) {
+        Text("Source audio headroom & clipping diagnostics",style=NameStyle)
+        sourceNotices.forEach { Text(it,style=DimStyle) }
+    }
     Text("Vocal review  /  approximate timing",style=NameStyle)
     if(report.regions.isEmpty()) Text("No verified clip locations returned. Unheard sections are unassessed.",style=DimStyle)
     var showDismissed by remember {mutableStateOf(false)}
@@ -276,7 +289,32 @@ private fun stamp(frames:Long):String {
         }
         if(details) Text(v.reading.metrics,style=MonoDimStyle)
     }
+    if(report.candidates.isNotEmpty()) {
+        HorizontalDivider()
+        Text("Safe rendered candidates  /  not auto-applied",style=NameStyle)
+        Text("These candidates passed local headroom and level safety checks and can be auditioned loudness-matched or applied reversibly with Undo.",style=DimStyle)
+        for(cand in report.candidates) {
+            Text(cand.name+"   %.1f LUFS   %.2f dBFS sample peak".format(cand.reading.lufs,20*kotlin.math.log10(cand.reading.peak.coerceAtLeast(1e-6))),style=MonoStyle)
+            Text("Estimated peak %.2f dBTP  ·  %d near-rail frames".format(cand.reading.estimatedPeakDB(),cand.reading.clipped),style=DimStyle)
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                AppButton(if(d.listening==cand.name) "Stop" else "Listen",{d.audition(cand)},enabled=cand.file.isFile,filled=d.listening==cand.name)
+                AppButton("Apply candidate",{d.restore(cand)})
+            }
+            if(details) Text(cand.reading.metrics,style=MonoDimStyle)
+        }
+    }
+    val outcomeNotes=report.notes.filter { it.contains(" outcome · ") }
+    if(outcomeNotes.isNotEmpty()) outcomeNotes.forEach { Text(it,style=MonoStyle) }
     Text(report.notes.lastOrNull().orEmpty(),style=MonoDimStyle)
+    if(report.execution.hasActivity) {
+        Text("Operation execution trace",style=NameStyle)
+        Text(report.execution.summaryLine(),style=MonoDimStyle)
+        if(report.execution.failureReasons.isNotEmpty()) {
+            report.execution.failureReasons.take(8).forEach { reason ->
+                Text("• "+reason,style=DimStyle)
+            }
+        }
+    }
     Text("Accepted changes · "+report.changes.size,style=NameStyle)
     report.notes.filter {it.startsWith("Rejected ") || it.endsWith("retained the previous sound.")}.forEach {Text(it,style=DimStyle)}
     report.changes.forEach {Text(it,style=BodyStyle)}
@@ -305,6 +343,13 @@ private fun stamp(frames:Long):String {
         if(options.isNotEmpty()) Text("Reject a change  /  cached previews stay unchanged",style=NameStyle)
         options.forEach { (label,version)->
             AppButton(label,{if(current==d.c.song) d.restore(last.copy(name=label,song=version))},padding=6.dp)
+        }
+        if(report.execution.events.isNotEmpty()) {
+            Text("Per-operation execution log (${report.execution.events.size})",style=NameStyle)
+            report.execution.events.forEach { ev ->
+                val why=if(ev.reason.isNotBlank()) " — ${ev.reason}" else ""
+                Text("[${ev.stage} #${ev.index}] ${ev.status.label}: ${ev.summary}$why",style=MonoDimStyle)
+            }
         }
         report.notes.drop(1).forEach {Text(it,style=BodyStyle)}
     }
