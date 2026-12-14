@@ -5,7 +5,7 @@ import org.json.JSONObject
 import org.paw.app.model.*
 import kotlin.math.*
 
-internal const val MAX_AI_EDITS = 96
+internal const val MAX_AI_EDITS = 256
 
 internal enum class Mission(val label:String) {
     Inspect("Analyze Project"),Mix("AI Mix"),Master("AI Master"),Both("Mix & Master"),
@@ -224,7 +224,7 @@ internal val decisionSchema:JSONObject get() {
         "confidence" to number,"category" to choice(categories),"solution" to text,"advice" to text)
     // Omit maxItems in responseJsonSchema: Gemini duplicates the item grammar once per counted
     // slot, which exceeds its serving state limit (HTTP 400) for complex item objects.
-    // Array size ceilings (32 edits, 30 regions) are enforced in prompt guidance and locally.
+    // Array size ceilings ($MAX_AI_EDITS edits, 30 regions) are enforced in prompt guidance and locally.
     return record("assessment" to text,"strategy" to text,"remaining" to text,
         "verdict" to choice(listOf("keep","accept","reject")),
         "edits" to field("array").put("items",edit),
@@ -1028,11 +1028,6 @@ internal fun proposeTransactional(
     val proposedCount=edits.length()
     var parsedCount=0
     var unchangedCount=0
-    if(proposedCount>MAX_AI_EDITS) {
-        val msg="Ignored ${proposedCount-MAX_AI_EDITS} edits beyond the $MAX_AI_EDITS-edit ceiling."
-        rejected.add(msg)
-        events.add(OperationEvent(stageLabel,MAX_AI_EDITS+1,"overflow",0,"",0,0,0.0,msg,OperationStage.Invalid,msg))
-    }
     val limit=minOf(proposedCount,MAX_AI_EDITS)
     for(idx in 0 until limit) {
         val e=edits.optJSONObject(idx)
@@ -1182,6 +1177,23 @@ internal fun proposeTransactional(
             if(op=="add" && trackId!=null && normPlugin.isNotEmpty() && !hasExistingPlugin) {
                 failedAdditions.add(trackId to normPlugin)
             }
+        }
+    }
+    if(proposedCount>MAX_AI_EDITS) {
+        val dropped=proposedCount-MAX_AI_EDITS
+        val summaryMsg="Truncated $dropped edit(s) beyond the $MAX_AI_EDITS-edit safety ceiling."
+        rejected.add(summaryMsg)
+        for(overIdx in MAX_AI_EDITS until proposedCount) {
+            val oe=edits.optJSONObject(overIdx)
+            val oOp=oe?.optString("op")?.trim().orEmpty().ifEmpty { "overflow" }
+            val oTrack=oe?.let { runCatching { it.int("track") }.getOrNull() } ?: 0
+            val oRawPlugin=oe?.optString("plugin")?.trim().orEmpty()
+            val oPlugin=if(oOp in pitchOps) oRawPlugin else normalizePluginId(oRawPlugin,catalog)
+            val oSlot=oe?.let { runCatching { it.int("slot") }.getOrNull() } ?: 0
+            val oPort=oe?.let { runCatching { it.int("port") }.getOrNull() } ?: 0
+            val oVal=oe?.let { runCatching { it.optNum("value",0.0) }.getOrNull() } ?: 0.0
+            val reason="Truncated: edit #${overIdx+1} exceeds $MAX_AI_EDITS-edit safety ceiling"
+            events.add(OperationEvent(stageLabel,overIdx+1,oOp,oTrack,oPlugin,oSlot,oPort,oVal,"$oOp $oPlugin".trim(),OperationStage.Invalid,reason))
         }
     }
     // Parameter optimization guard: never allow newly added neutral/flat-default shaping plugins

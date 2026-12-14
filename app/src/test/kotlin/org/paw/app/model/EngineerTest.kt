@@ -1760,4 +1760,143 @@ class EngineerTest {
         assertTrue(session.notes.any { it.contains("Pre-existing source clipping (confirmed waveform clipping)") && it.contains("track #7") && it.contains("cannot be reversed") })
     }
 
+    @Test fun comprehensiveMultiTrackMixExceedsLegacyCeilingsAndExplicitlyReportsOverflow() {
+        val fullCat=fullVocalCatalog()
+        val gateDef=fullCat.single { it.id=="builtin:paw_gate" }.ports.map { it.def }
+        val tuneDef=tuningPlugin.ports.map { it.def }
+        // 7-track project: 1 backing instrumental + 6 vocal tracks (each with locked Tune at slot 0 + existing Gate at slot 1)
+        val tracks=buildList {
+            add(Track(1,"Backing Instrumental",clips=listOf(Clip(1,"beat.wav",0,96000,0))))
+            for(tid in 2..7) {
+                add(Track(tid,"Vocal $tid",clips=listOf(Clip(tid,"vox$tid.wav",0,96000,0)),
+                    effects=listOf(Effect(TUNE,tuneDef),Effect("builtin:paw_gate",gateDef))))
+            }
+        }
+        val start=Song("multitrack-7",tracks=tracks)
+        val edits=JSONArray().apply {
+            // Subtle backing carving (5 edits)
+            put(fxEdit("add",1,0,"builtin:nos_eq7",reason="Backing EQ"))
+            put(fxEdit("set",1,0,"builtin:nos_eq7",16,0.0,"Bell"))
+            put(fxEdit("set",1,0,"builtin:nos_eq7",17,2400.0,"Vocal pocket"))
+            put(fxEdit("set",1,0,"builtin:nos_eq7",18,-2.0,"Carve -2 dB"))
+            put(obj("op" to "gain","track" to 1,"slot" to 0,"plugin" to "","port" to 0,"value" to 0.85,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Headroom"))
+            // 6 vocal tracks × 25 edits = 150 edits (155 total > legacy 32 and 96 ceilings!)
+            for(tid in 2..7) {
+                put(fxEdit("set",tid,1,"builtin:paw_gate",0,-32.0,"Adjust existing gate"))
+                put(fxEdit("add",tid,2,"builtin:nos_eq7",reason="Vocal EQ"))
+                put(fxEdit("set",tid,2,"builtin:nos_eq7",0,1.0,"Enable B1"))
+                put(fxEdit("set",tid,2,"builtin:nos_eq7",1,3.0,"HPF"))
+                put(fxEdit("set",tid,2,"builtin:nos_eq7",2,90.0,"90 Hz"))
+                put(fxEdit("set",tid,2,"builtin:nos_eq7",18,-2.5,"De-mud"))
+                put(fxEdit("add",tid,3,"builtin:nos_soothe",reason="Resonance suppressor"))
+                put(fxEdit("set",tid,3,"builtin:nos_soothe",0,6.0,"Depth"))
+                put(fxEdit("add",tid,4,"builtin:paw_comp",reason="Compressor"))
+                put(fxEdit("set",tid,4,"builtin:paw_comp",0,-18.0,"Threshold"))
+                put(fxEdit("set",tid,4,"builtin:paw_comp",1,4.0,"Ratio"))
+                put(fxEdit("set",tid,4,"builtin:paw_comp",4,2.5,"Makeup"))
+                put(fxEdit("add",tid,5,"builtin:nos_sat",reason="Saturation"))
+                put(fxEdit("set",tid,5,"builtin:nos_sat",0,5.0,"Drive"))
+                put(fxEdit("wet",tid,5,"builtin:nos_sat",0,0.45,"Parallel sat"))
+                put(fxEdit("add",tid,6,"builtin:nos_ess",reason="De-esser"))
+                put(fxEdit("set",tid,6,"builtin:nos_ess",0,6500.0,"De-ess frequency"))
+                put(fxEdit("add",tid,7,"builtin:paw_delay",reason="Delay"))
+                put(fxEdit("set",tid,7,"builtin:paw_delay",0,320.0,"Delay ms"))
+                put(fxEdit("wet",tid,7,"builtin:paw_delay",0,0.18,"Delay wet"))
+                put(fxEdit("add",tid,8,"builtin:paw_reverb",reason="Reverb"))
+                put(fxEdit("set",tid,8,"builtin:paw_reverb",0,55.0,"Room"))
+                put(fxEdit("wet",tid,8,"builtin:paw_reverb",0,0.22,"Reverb wet"))
+                put(obj("op" to "pan","track" to tid,"slot" to 0,"plugin" to "","port" to 0,"value" to ((tid-4.5)*0.15),"start" to 0,"end" to 0,"aux" to 0,"reason" to "Stereo spread"))
+                put(obj("op" to "auto_set","track" to tid,"slot" to 8,"plugin" to "wet","port" to -1,"value" to 0.35,"start" to 1.0,"end" to 0,"aux" to 0,"reason" to "Phrase reverb throw"))
+            }
+        }
+        assertEquals(155,edits.length())
+        val out=proposeTransactional(start,edits,fullCat,master=false,locked=true,allowVocalEditor=false,stageLabel="Mix pass 1",protectMelody=true)
+        assertTrue("Expected zero rejections on 155-edit 7-track mix, got: ${out.rejected}",out.rejected.isEmpty())
+        assertTrue(out.rolledBack.isEmpty())
+        assertEquals(155,out.proposedCount)
+        assertEquals(155,out.parsedCount)
+        for(tid in 2..7) {
+            val fxIds=out.song.track(tid)!!.effects.map { it.pluginId }
+            assertEquals(listOf(TUNE,"builtin:paw_gate","builtin:nos_eq7","builtin:nos_soothe","builtin:paw_comp","builtin:nos_sat","builtin:nos_ess","builtin:paw_delay","builtin:paw_reverb"),fxIds)
+            // Global AutoPitch remained completely untouched despite pitch lock!
+            assertEquals(tuneDef,out.song.track(tid)!!.effects[0].values)
+            assertEquals(1,out.song.track(tid)!!.automation.size)
+        }
+
+        // Explicitly exceeding MAX_AI_EDITS MUST NOT silently truncate: every dropped edit is accounted for!
+        val overflow=JSONArray().apply {
+            for(i in 0 until MAX_AI_EDITS+4) {
+                put(obj("op" to "pan","track" to 2,"slot" to 0,"plugin" to "","port" to 0,"value" to (-0.5+i*0.002).coerceIn(-1.0,1.0),"start" to 0,"end" to 0,"aux" to 0,"reason" to "Step $i"))
+            }
+        }
+        val overOut=proposeTransactional(start,overflow,fullCat,master=false,locked=true,allowVocalEditor=false,stageLabel="Mix pass 1")
+        assertEquals(MAX_AI_EDITS+4,overOut.proposedCount)
+        assertEquals(MAX_AI_EDITS,overOut.parsedCount)
+        assertTrue(overOut.rejected.any { it.contains("Truncated 4 edit(s) beyond the $MAX_AI_EDITS-edit safety ceiling") })
+        val truncatedEvents=overOut.events.filter { it.status==OperationStage.Invalid && it.reason.startsWith("Truncated:") }
+        assertEquals(4,truncatedEvents.size)
+        assertEquals(listOf(MAX_AI_EDITS+1,MAX_AI_EDITS+2,MAX_AI_EDITS+3,MAX_AI_EDITS+4),truncatedEvents.map { it.index })
+    }
+
+    @Test fun existingProjectsPresetsAndLegacyEngineerSessionsRemainCompatible() {
+        val fullCat=fullVocalCatalog()
+        // 1. Existing project JSON with legacy 7-port builtin:nos_tune + standard FX chain loads & restores cleanly.
+        val legacyProjectJson=JSONObject("""{
+            "version":1,"name":"Legacy Vocal Project","sampleRate":48000,
+            "tracks":[{
+                "id":1,"name":"Lead Vocal","gain":1.0,"pan":0.0,"mute":false,"solo":false,"armed":false,
+                "inputDevice":"mic","inputMode":1,"monitor":false,
+                "clips":[{"id":1,"take":"audio/vox.wav","srcStart":0,"length":96000,"start":0}],
+                "effects":[
+                    {"plugin":"builtin:nos_tune","values":[0,0,85,45,40,8,1],"bypass":false,"mix":1.0},
+                    {"plugin":"builtin:paw_comp","values":[-18,4,10,120,3],"bypass":false,"mix":1.0}
+                ]
+            }],
+            "master":{"id":-1,"name":"Master","gain":1.0,"pan":0.0,"mute":false,"solo":false,"armed":false,
+                "inputDevice":"none","inputMode":0,"monitor":false,"clips":[],"effects":[]},
+            "nextTrackId":2,"nextClipId":2
+        }""")
+        val loadedSong=songFromJson(legacyProjectJson)
+        assertEquals(8,loadedSong.track(1)!!.effects[0].values.size) // 7-port tune migrated to 8-port
+        assertTrue(compatibleChain(loadedSong.track(1)!!.effects,fullCat))
+        assertEquals(loadedSong,songFromJson(loadedSong.toJson()))
+        val restored=restoreMix(loadedSong,loadedSong,fullCat)
+        assertEquals(loadedSong,restored)
+
+        // 2. Existing FX presets (single-instance and multi-instance chains) round-trip cleanly.
+        val compVals=fullCat.single { it.id=="builtin:paw_comp" }.ports.map { it.def }
+        val eqVals=fullCat.single { it.id=="builtin:nos_eq7" }.ports.map { it.def }
+        val presets=listOf(
+            FxPreset("Classic Vocal",listOf(Effect("builtin:paw_comp",compVals))),
+            FxPreset("Dual EQ Vocal",listOf(Effect("builtin:nos_eq7",eqVals),Effect("builtin:paw_comp",compVals),Effect("builtin:nos_eq7",eqVals))),
+        )
+        val decodedPresets=decodePresets(encodePresets(presets))
+        assertEquals(presets,decodedPresets)
+        assertTrue(decodedPresets.all { compatibleChain(it.effects,fullCat) })
+
+        // 3. Legacy EngineerStore session JSON (pre-v0.10.0, missing 'candidates' and 'execution') loads cleanly.
+        val app=ApplicationProvider.getApplicationContext<android.content.Context>()
+        val projDir=File(dir,"legacy-store-proj").apply { mkdirs() }
+        val store=EngineerStore(app,projDir)
+        val workDir=store.work()
+        val legacySessionFile=File(dir,"legacy_session.json").apply {
+            writeText(obj(
+                "folder" to workDir.name,
+                "notes" to JSONArray(listOf("Mix outcome · Improvements applied and verified")),
+                "changes" to JSONArray(listOf("Lead Vocal #1 · gain 1.0 → 0.9")),
+                "versions" to JSONArray(listOf(obj(
+                    "name" to "Original","file" to "orig.wav","song" to loadedSong.toJson(),
+                    "metrics" to "{}","lufs" to -18.0,"peak" to 0.5,"clipped" to 0L
+                ))),
+                "regions" to JSONArray(),
+            ).toString())
+        }
+        val legacySession=store.read(legacySessionFile)
+        assertEquals(1,legacySession.versions.size)
+        assertTrue(legacySession.candidates.isEmpty())
+        assertFalse(legacySession.execution.hasActivity)
+        assertEquals(1,legacySession.changes.size)
+    }
+
 }
+
