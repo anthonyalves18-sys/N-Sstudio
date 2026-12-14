@@ -384,6 +384,43 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setEffectUnitState(
     AudioEngine::instance().setChainUnitState(gen, trackId, unitIdx, bypass, mix);
 }
 
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
+        JNIEnv* env, jobject, jlong gen, jint trackId, jintArray kinds, jintArray slots,
+        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values) {
+    const jsize nLanes = kinds ? env->GetArrayLength(kinds) : 0;
+    if (nLanes <= 0) {
+        AudioEngine::instance().setTrackAutomation(gen, trackId, nullptr);
+        return;
+    }
+    std::vector<jint> k(nLanes), s(nLanes), p(nLanes), c(nLanes);
+    env->GetIntArrayRegion(kinds, 0, nLanes, k.data());
+    env->GetIntArrayRegion(slots, 0, nLanes, s.data());
+    env->GetIntArrayRegion(ports, 0, nLanes, p.data());
+    env->GetIntArrayRegion(counts, 0, nLanes, c.data());
+    const std::vector<int64_t> fr = toLongVector(env, frames);
+    const std::vector<float> va = toFloatVector(env, values);
+    auto* set = new AutoSet();
+    set->lanes.reserve(nLanes);
+    size_t off = 0;
+    for (jsize i = 0; i < nLanes; ++i) {
+        const size_t cnt = c[i] > 0 ? static_cast<size_t>(c[i]) : 0;
+        if (off + cnt > fr.size() || off + cnt > va.size()) break;
+        AutoLaneC lane;
+        lane.kind = k[i];
+        lane.slot = s[i];
+        lane.port = p[i];
+        lane.points.reserve(cnt);
+        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j]});
+        off += cnt;
+        if (!lane.points.empty()) set->lanes.push_back(std::move(lane));
+    }
+    if (set->lanes.empty()) {
+        delete set;
+        set = nullptr;
+    }
+    AudioEngine::instance().setTrackAutomation(gen, trackId, set);
+}
+
 // ---- Mixdown ----
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownBegin(JNIEnv*, jobject) {
@@ -422,6 +459,36 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownAddTrack(
     else gMixTracks.push_back(std::move(t));
 }
 
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackAutomation(
+        JNIEnv* env, jobject, jboolean isMaster, jintArray kinds, jintArray slots,
+        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values) {
+    MixdownTrack* target = isMaster ? &gMixMaster : (gMixTracks.empty() ? nullptr : &gMixTracks.back());
+    if (!target) return;
+    target->automation.lanes.clear();
+    const jsize nLanes = kinds ? env->GetArrayLength(kinds) : 0;
+    if (nLanes <= 0) return;
+    std::vector<jint> k(nLanes), s(nLanes), p(nLanes), c(nLanes);
+    env->GetIntArrayRegion(kinds, 0, nLanes, k.data());
+    env->GetIntArrayRegion(slots, 0, nLanes, s.data());
+    env->GetIntArrayRegion(ports, 0, nLanes, p.data());
+    env->GetIntArrayRegion(counts, 0, nLanes, c.data());
+    const std::vector<int64_t> fr = toLongVector(env, frames);
+    const std::vector<float> va = toFloatVector(env, values);
+    size_t off = 0;
+    for (jsize i = 0; i < nLanes; ++i) {
+        const size_t cnt = c[i] > 0 ? static_cast<size_t>(c[i]) : 0;
+        if (off + cnt > fr.size() || off + cnt > va.size()) break;
+        AutoLaneC lane;
+        lane.kind = k[i];
+        lane.slot = s[i];
+        lane.port = p[i];
+        lane.points.reserve(cnt);
+        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j]});
+        off += cnt;
+        if (!lane.points.empty()) target->automation.lanes.push_back(std::move(lane));
+    }
+}
+
 JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_mixdownRun(
         JNIEnv* env, jobject, jint sampleRate, jstring outPath) {
     const std::string err =
@@ -442,8 +509,14 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_tuneTake(
     try {
         auto p = toFloatVector(env, settings);
         std::vector<float> data;
-        if (p.size()<7 || (p.size()-7)%5 || !tune::render(toStdString(env,input), toStdString(env,output),
-                                        p.data(), mix, data, [=]{return env->CallBooleanMethod(stop,method);},(p.size()-7)/5,true)) return nullptr;
+        size_t header = 0;
+        if (p.size()>=8 && (p.size()-8)%5==0) header = 8;
+        else if (p.size()>=7 && (p.size()-7)%5==0) header = 7;
+        else return nullptr;
+        const float formantShift = header==8 ? p[7] : 0.f;
+        if (!tune::render(toStdString(env,input), toStdString(env,output),
+                          p.data(), mix, data, [=]{return env->CallBooleanMethod(stop,method);},
+                          (p.size()-header)/5, true, formantShift, header)) return nullptr;
         auto a = env->NewFloatArray(data.size());
         if (a) env->SetFloatArrayRegion(a,0,data.size(),data.data());
         return a;

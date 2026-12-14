@@ -254,6 +254,27 @@ object Engine {
         effectMixes: FloatArray,
     )
 
+    external fun setTrackAutomation(
+        gen: Long,
+        trackId: Int,
+        kinds: IntArray,
+        slots: IntArray,
+        ports: IntArray,
+        counts: IntArray,
+        frames: LongArray,
+        values: FloatArray,
+    )
+
+    external fun mixdownSetTrackAutomation(
+        isMaster: Boolean,
+        kinds: IntArray,
+        slots: IntArray,
+        ports: IntArray,
+        counts: IntArray,
+        frames: LongArray,
+        values: FloatArray,
+    )
+
     external fun mixdownRun(sampleRate: Int, outPath: String): String
 }
 

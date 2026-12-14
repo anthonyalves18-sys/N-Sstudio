@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "Automation.h"
 #include "EffectHost.h"
 #include "Mix.h"
 #include "OboeWav.h"
@@ -81,6 +82,7 @@ AudioEngine::TrackRT::TrackRT(int trackId, bool withRing) : id(trackId) {
 
 AudioEngine::TrackRT::~TrackRT() {
     delete chain.load(std::memory_order_relaxed);
+    delete automation.load(std::memory_order_relaxed);
 }
 
 AudioEngine& AudioEngine::instance() {
@@ -521,17 +523,24 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
         return nullptr;
     });
 
+    const int64_t ph = mPlayhead.load(std::memory_order_relaxed);
     int meterCount = 0;
     for (TrackRT* tr : arr->tracks) {
         EffectChain* chain = tr->chain.load(std::memory_order_acquire);
+        float trGain = tr->gain.load(std::memory_order_relaxed);
+        float trPan = tr->pan.load(std::memory_order_relaxed);
+        if (rolling) {
+            if (AutoSet* autoSet = tr->automation.load(std::memory_order_acquire)) {
+                applyAutomationAt(autoSet, ph, trGain, trPan, chain);
+            }
+        }
         if (chain) chain->process(tr->scratch.data(), frames);
 
         const bool silent = tr->mute.load(std::memory_order_relaxed) ||
                             (anySolo && !tr->solo.load(std::memory_order_relaxed));
         const float peak = applyFaderPanMeter(
                 *tr, tr->scratch.data(), mMixBuf.data(), frames,
-                silent ? 0.0f : tr->gain.load(std::memory_order_relaxed),
-                tr->pan.load(std::memory_order_relaxed), true);
+                silent ? 0.0f : trGain, trPan, true);
 
         // Armed tracks always show what the input is doing, even when the
         // fader is down or monitoring is off.
@@ -635,14 +644,18 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* aud
     const int frames = std::min(numFrames, static_cast<int32_t>(kMaxBurst));
     mixTracks(frames, rolling, in != nullptr);
 
-    // Master bus: its own chain and control surface.
+    // Master bus: its own chain, automation, and control surface.
     EffectChain* masterChain = mMaster.chain.load(std::memory_order_acquire);
+    float mGain = mMaster.gain.load(std::memory_order_relaxed);
+    float mPan = mMaster.pan.load(std::memory_order_relaxed);
+    if (rolling) {
+        if (AutoSet* masterAuto = mMaster.automation.load(std::memory_order_acquire)) {
+            applyAutomationAt(masterAuto, mPlayhead.load(std::memory_order_relaxed), mGain, mPan, masterChain);
+        }
+    }
     if (masterChain) masterChain->process(mMixBuf.data(), frames);
-    const float masterGain = mMaster.mute.load(std::memory_order_relaxed)
-                                     ? 0.0f
-                                     : mMaster.gain.load(std::memory_order_relaxed);
-    mMasterPeak.store(applyFaderPanMeter(mMaster, mMixBuf.data(), out, frames, masterGain,
-                                         mMaster.pan.load(std::memory_order_relaxed), false),
+    const float masterGain = mMaster.mute.load(std::memory_order_relaxed) ? 0.0f : mGain;
+    mMasterPeak.store(applyFaderPanMeter(mMaster, mMixBuf.data(), out, frames, masterGain, mPan, false),
                       std::memory_order_relaxed);
 
     // Metronome, post-master so faders can't swallow it. During count-in the
@@ -820,13 +833,14 @@ void AudioEngine::diskLoop() {
 
 void AudioEngine::retireLocked(TrackArray* array, EffectChain* chain,
                                std::shared_ptr<TrackRT> track, SampleBank* bank,
-                               HitList* hits) {
+                               HitList* hits, AutoSet* automation) {
     Retired r;
     r.array = array;
     r.chain = chain;
     r.track = std::move(track);
     r.bank = bank;
     r.hits = hits;
+    r.automation = automation;
     // Sampled after the caller published the replacement: any burst that can
     // still hold the old pointer started at or before this tick, so it has
     // finished by the time two further bursts have started.
@@ -854,6 +868,7 @@ void AudioEngine::drainRetiredLocked(bool force) {
         delete r.chain;
         delete r.bank;
         delete r.hits;
+        delete r.automation;
         r.track.reset();  // last reference: ~TrackRT deletes its chain and ring
     }
     mRetired.resize(keep);
@@ -945,6 +960,7 @@ void AudioEngine::resetSongScopeLocked() {
     mMaster.monitor.store(false, std::memory_order_relaxed);
     mMaster.inputMode.store(kInputCh1, std::memory_order_relaxed);
     EffectChain* masterChain = mMaster.chain.exchange(nullptr, std::memory_order_acq_rel);
+    AutoSet* masterAuto = mMaster.automation.exchange(nullptr, std::memory_order_acq_rel);
 
     rebuildTrackArrayLocked();  // the new array is empty
     if (SampleBank* bank = mSamplesRT.exchange(nullptr, std::memory_order_acq_rel))
@@ -954,6 +970,7 @@ void AudioEngine::resetSongScopeLocked() {
     if (HitList* preview = mPreviewRT.exchange(nullptr, std::memory_order_acq_rel))
         retireLocked(nullptr, nullptr, nullptr, nullptr, preview);
     if (masterChain) retireLocked(nullptr, masterChain, nullptr);
+    if (masterAuto) retireLocked(nullptr, nullptr, nullptr, nullptr, nullptr, masterAuto);
     for (auto& tr : doomed) retireLocked(nullptr, nullptr, std::move(tr));
 
     // Metronome, loop, transport, playhead.
@@ -1070,6 +1087,18 @@ void AudioEngine::setTrackChain(int64_t gen, int trackId, EffectChain* chain) {
     // Returns immediately: the old chain waits out the callback on the retire
     // list instead of stalling the UI poll and the ring refill under the lock.
     if (old) retireLocked(nullptr, old, nullptr);
+}
+
+void AudioEngine::setTrackAutomation(int64_t gen, int trackId, AutoSet* automation) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "setAutomation")) {
+        delete automation;
+        return;
+    }
+    TrackRT* tr = trackForParamsLocked(trackId);
+    AutoSet* old = tr->automation.exchange(automation, std::memory_order_acq_rel);
+    if (old) retireLocked(nullptr, nullptr, nullptr, nullptr, nullptr, old);
 }
 
 // -------------------------------------------------------------- transport --

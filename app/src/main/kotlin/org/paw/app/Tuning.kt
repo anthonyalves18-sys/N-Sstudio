@@ -17,12 +17,16 @@ internal val tuningPlugin = PluginInfo(TUNE, "Vocal Tune · experimental", true,
     option("Key", 0, 11, true), option("Scale", 0, 2, true), option("Strength (%)", 85, 100),
     option("Retune (ms)", 45, 400), option("Humanize (%)", 40, 100),
     option("Tolerance (ct)", 8, 50), option("Formants", 1, 1, true),
+    PluginPort("Formant Shift (st)", 0f, -6f, 6f, false, false, false),
 ))
 
 private data class Request(val takes: Set<String>, val fx: Effect,val regions:List<PitchRegion>)
 private data class Result(val file: File, val readings: FloatArray)
 private fun Track.request(): Request? {
-    val fx = effects.firstOrNull()?.takeIf { it.pluginId == TUNE && !it.bypass && it.mix > 0 && (it.values.getOrNull(2) != 0f || pitchRegions.isNotEmpty()) } ?: return null
+    val fx = effects.firstOrNull()?.takeIf {
+        it.pluginId == TUNE && !it.bypass && it.mix > 0 &&
+            (it.values.getOrNull(2) != 0f || kotlin.math.abs(it.values.getOrElse(7) { 0f }) > 0.01f || pitchRegions.isNotEmpty())
+    } ?: return null
     return Request(clips.filterNot { it.isPattern }.map { it.take }.toSet(), fx,pitchRegions)
 }
 
@@ -141,9 +145,10 @@ internal class Tuning(private val dir: File, private val project: File) {
 
 internal fun tuneSettings(fx:Effect,regions:List<PitchRegion>,take:String):FloatArray {
     val edits=regions.filter {it.take==take}.sortedBy {it.start}
-    val params=fx.values.toFloatArray().copyOf(7+5*edits.size)
+    val params=FloatArray(8+5*edits.size)
+    for(i in 0 until minOf(8,fx.values.size)) params[i]=fx.values[i]
     edits.forEachIndexed { i,r ->
-        val k=7+i*5
+        val k=8+i*5
         params[k]=r.start.toFloat()
         params[k+1]=r.end.toFloat()
         params[k+2]=r.midi

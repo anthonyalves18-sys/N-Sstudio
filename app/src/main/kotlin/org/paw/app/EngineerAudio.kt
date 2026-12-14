@@ -42,6 +42,26 @@ internal fun wavHeader(bytes:Int,rate:Int,channels:Int):ByteArray =
         putShort((channels*2).toShort());putShort(16);put("data".toByteArray());putInt(bytes)
     }.array()
 
+// Lightweight 2nd-order bandpass filter for offline spectral/resonance measurement.
+private class BandProbe(hz:Double,q:Double,rate:Double=RATE.toDouble()) {
+    private val b0:Double; private val b2:Double; private val a1:Double; private val a2:Double
+    private var z1=0.0; private var z2=0.0
+    var energy=0.0
+    init {
+        val w0=2.0*PI*hz/rate
+        val alpha=sin(w0)/(2.0*q)
+        val cw=cos(w0)
+        val a0=1.0+alpha
+        b0=alpha/a0; b2=-alpha/a0; a1=-2.0*cw/a0; a2=(1.0-alpha)/a0
+    }
+    fun feed(x:Double) {
+        val y=b0*x+z1
+        z1=-a1*y+z2
+        z2=b2*x-a2*y
+        energy+=y*y
+    }
+}
+
 internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use { f ->
     val bytes=f.length()-44
     val header=ByteArray(44)
@@ -53,8 +73,14 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
     val blocks=mutableListOf<Double>()
     val levels=mutableListOf<Double>()
     val clipSecs=mutableSetOf<Int>()
-    var l2=0.0;var r2=0.0;var cross=0.0;var peak=0.0;var clips=0L
+    var l2=0.0;var r2=0.0;var cross=0.0;var mid2=0.0;var side2=0.0;var peak=0.0;var clips=0L
     var bass=0.0;var treble=0.0;var lf=0.0;var hf=0.0
+    // 6-band vocal/mix spectral probes (sub, low-mid, boxy/nasal, presence, harsh/sib, air)
+    val bandHz=doubleArrayOf(80.0,240.0,750.0,2300.0,5800.0,11500.0)
+    val bandProbes=Array(bandHz.size) { BandProbe(bandHz[it],1.1) }
+    // 12 narrowband vocal resonance probes (260 Hz .. 8200 Hz, Q=4.5)
+    val resHz=DoubleArray(12) { i -> 260.0*(8200.0/260.0).pow(i/11.0) }
+    val resProbes=Array(resHz.size) { BandProbe(resHz[it],4.5) }
     val chunk=ByteArray(4800*4)
     val samples=ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
     val job=currentCoroutineContext()
@@ -68,6 +94,9 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
             val l=samples[2*i]/32768.0
             val r=samples[2*i+1]/32768.0
             l2+=l*l;r2+=r*r;cross+=l*r
+            val mono=(l+r)*.5
+            val side=(l-r)*.5
+            mid2+=mono*mono;side2+=side*side
             val top=max(abs(l),abs(r))
             peak=max(peak,top)
             if(top>=32766.0/32768) {
@@ -76,10 +105,11 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
             }
             power+=l*l+r*r
             energy+=left.energy(l)+right.energy(r)
-            val mono=(l+r)*.5
             lf+=.02329*(mono-lf)
             hf+=.54406*(mono-hf)
             bass+=lf*lf;treble+=(mono-hf)*(mono-hf)
+            for(p in bandProbes) p.feed(mono)
+            for(p in resProbes) p.feed(mono)
         }
         frameIndex+=count
         if(count==4800) blocks.add(energy/count)
@@ -93,8 +123,21 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
     }
     val short=blocks.windowed(30,10) {rounded(loud(it.average()))}
     val frames=bytes/4.0
-    val rms=db((l2+r2)/(2*frames))
+    val stereoPower=(l2+r2)/(2*frames)
+    val rms=db(stereoPower)
     val sorted=levels.sorted()
+    val bandDb=DoubleArray(bandProbes.size) { rounded(db(bandProbes[it].energy/frames)) }
+    val resDb=DoubleArray(resProbes.size) { db(resProbes[it].energy/frames) }
+    val resPeaks=org.json.JSONArray()
+    val prominent=resDb.indices.mapNotNull { i ->
+        val neighbors=(maxOf(0,i-2)..minOf(resDb.lastIndex,i+2)).filter { it!=i }.map { resDb[it] }
+        val localAvg=if(neighbors.isEmpty()) resDb[i] else neighbors.average()
+        val prom=resDb[i]-localAvg
+        if(resDb[i]>-65.0 && prom>=4.0) Triple(resHz[i].roundToInt(),rounded(prom),rounded(resDb[i])) else null
+    }.sortedByDescending { it.second }.take(3)
+    for((hz,prom,lvl) in prominent) resPeaks.put(obj("hz" to hz,"promDB" to prom,"levelDB" to lvl))
+    val sideToMidDb=rounded(db(side2/frames)-db(mid2/frames))
+    val monoLossDb=rounded(db(mid2/frames)-rms)
     val info=obj("integratedLUFS" to rounded(integrated),"shortLUFS_3s_step1s" to org.json.JSONArray(short),
         "samplePeakDBFS" to rounded(db(peak*peak)),"nearRailFrames" to clips,
         "nearRailSeconds" to org.json.JSONArray(clipSecs.sorted().take(20)),
@@ -103,8 +146,12 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
         "p90_100msRmsDB" to rounded(sorted[sorted.size*9/10]),
         "leftMinusRightDB" to rounded(db(l2/frames)-db(r2/frames)),
         "correlation" to rounded(cross/max(1e-12,sqrt(l2*r2))),
+        "sideToMidDB" to sideToMidDb,"monoCompatibilityLossDB" to monoLossDb,
         "monoLowPass180RmsDB" to rounded(db(bass/frames)),
-        "monoHighPass6000RmsDB" to rounded(db(treble/frames)))
+        "monoHighPass6000RmsDB" to rounded(db(treble/frames)),
+        "bandsDB_sub_lowMid_boxy_pres_harsh_air" to org.json.JSONArray(bandDb.toList()),
+        "airToMidDB" to rounded(bandDb[5]-bandDb[3]),
+        "resonantPeaks" to resPeaks)
     Reading(integrated,peak,clips,info.toString())
 }
 
@@ -138,6 +185,94 @@ internal suspend fun excerpt(file:File,span:Span):ByteArray {
     return output.array()
 }
 
+internal data class DetectedNote(
+    val startSec:Double,
+    val endSec:Double,
+    val medianMidi:Double,
+    val nearestMidi:Int,
+    val errorCents:Int,
+    val driftCents:Int,
+    val vibratoCents:Int,
+    val isGlide:Boolean,
+) {
+    fun toJson()=obj(
+        "startSec" to rounded(startSec),
+        "endSec" to rounded(endSec),
+        "medianMidi" to rounded(medianMidi),
+        "nearestMidi" to nearestMidi,
+        "errorCents" to errorCents,
+        "driftCents" to driftCents,
+        "vibratoCents" to vibratoCents,
+        "isGlide" to isGlide,
+    )
+}
+
+internal data class PitchSummary(
+    val voicedSec:Double,
+    val meanAbsErrorCents:Double,
+    val pctWithin25Cents:Double,
+    val meanVibratoCents:Double,
+    val notes:List<DetectedNote>,
+)
+
+// Segment 50 ms monophonic pitch observations into individual sung notes with center error,
+// slow drift, vibrato extent, and glide flags for AI individual note editing.
+internal fun segmentPitchNotes(hz50ms:List<Float>,key:Int=0,scale:Int=0):PitchSummary {
+    val midis=hz50ms.map { if(it>0f) 69.0+12.0*log2(it.toDouble()/440.0) else Double.NaN }
+    val notes=mutableListOf<DetectedNote>()
+    val seg=mutableListOf<Pair<Int,Double>>()
+    fun flush() {
+        if(seg.size>=3) {
+            val vals=seg.map { it.second }
+            val sorted=vals.sorted()
+            val median=sorted[sorted.size/2]
+            val target=org.paw.app.model.snapped(median.toFloat(),key,scale).roundToInt()
+            val errCents=((median-target)*100.0).roundToInt()
+            val half=maxOf(1,vals.size/2)
+            val firstMed=vals.take(half).sorted().let { it[it.size/2] }
+            val lastMed=vals.takeLast(half).sorted().let { it[it.size/2] }
+            val driftCents=((lastMed-firstMed)*100.0).roundToInt()
+            // Detrended interquartile/spread estimate of vibrato extent.
+            val detrended=vals.mapIndexed { idx, v ->
+                val frac=if(vals.size>1) idx.toDouble()/(vals.size-1) else 0.5
+                val trend=firstMed+(lastMed-firstMed)*frac
+                abs(v-trend)*100.0
+            }.sorted()
+            val vibCents=(detrended[(detrended.size*3)/4]*2.0).roundToInt()
+            val isGlide=abs(driftCents)>=150 && vals.size<=8
+            notes.add(DetectedNote(
+                startSec=seg.first().first*0.05,
+                endSec=(seg.last().first+1)*0.05,
+                medianMidi=median,
+                nearestMidi=target,
+                errorCents=errCents,
+                driftCents=driftCents,
+                vibratoCents=vibCents,
+                isGlide=isGlide,
+            ))
+        }
+        seg.clear()
+    }
+    var gap=0
+    for(i in midis.indices) {
+        val m=midis[i]
+        if(m.isNaN()) {
+            if(++gap>=2) flush()
+            continue
+        }
+        gap=0
+        if(seg.isNotEmpty() && abs(m-seg.last().second)>0.85) flush()
+        seg.add(i to m)
+    }
+    flush()
+    val voicedFrames=midis.count { !it.isNaN() }
+    val errors=midis.filter { !it.isNaN() }.map { abs(it-org.paw.app.model.snapped(it.toFloat(),key,scale))*100.0 }
+    val meanErr=if(errors.isEmpty()) 0.0 else rounded(errors.average())
+    val pctOk=if(errors.isEmpty()) 100.0 else rounded(100.0*errors.count { it<=25.0 }/errors.size)
+    val meanVib=if(notes.isEmpty()) 0.0 else rounded(notes.map { it.vibratoCents.toDouble() }.average())
+    return PitchSummary(rounded(voicedFrames*0.05),meanErr,pctOk,meanVib,notes)
+}
+
 internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
     val job=currentCoroutineContext()
     val data=Engine.offlineProfile(file.absolutePath,voice) {!job.isActive}
@@ -157,6 +292,20 @@ internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
                 steps.getOrNull(steps.size/2)?.roundToInt() ?: -1)))
         }
         metrics.put("pitchPerSecond_medianHz_voiced50msCount_medianAbsStepCents",rows)
+        val summary=segmentPitchNotes(data.slice(1 until data.size))
+        metrics.put("pitchAccuracy",obj(
+            "voicedSec" to summary.voicedSec,
+            "meanAbsErrorCents" to summary.meanAbsErrorCents,
+            "pctWithin25Cents" to summary.pctWithin25Cents,
+            "meanVibratoCents" to summary.meanVibratoCents,
+        ))
+        // Prioritize inaccurate or drifting notes first, capped at 30 entries to stay compact.
+        val topNotes=summary.notes
+            .sortedWith(compareByDescending<DetectedNote> { abs(it.errorCents)>=20 || abs(it.driftCents)>=30 }
+                .thenByDescending { abs(it.errorCents)+abs(it.driftCents)/2 })
+            .take(30)
+            .sortedBy { it.startSec }
+        metrics.put("detectedNotes",org.json.JSONArray(topNotes.map { it.toJson() }))
     }
     return base.copy(metrics=metrics.toString())
 }

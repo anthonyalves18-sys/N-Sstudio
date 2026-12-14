@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "Automation.h"
 #include "Sampler.h"
 #include "Timeline.h"
 
@@ -21,6 +22,7 @@ struct MixdownTrack {
     std::vector<std::vector<float>> effectValues;
     std::vector<uint8_t> effectBypasses;
     std::vector<float> effectMixes;
+    AutoSet automation;
 };
 
 // Blocking; call off the UI thread. Renders from frame 0 to the last clip end

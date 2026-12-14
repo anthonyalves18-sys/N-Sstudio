@@ -19,6 +19,7 @@
 #include "WavFile.h"
 
 class EffectChain;
+struct AutoSet;
 
 // The persistent recorder engine.
 //
@@ -175,6 +176,7 @@ public:
     // Takes ownership either way: a chain arriving for a stale generation is
     // deleted rather than installed.
     void setTrackChain(int64_t gen, int trackId, EffectChain* chain);
+    void setTrackAutomation(int64_t gen, int trackId, AutoSet* automation);
     float compression(int64_t gen, int trackId, int index);
     void setChainControl(int64_t gen, int trackId, int unitIdx, int controlIdx, float value);
     void setChainUnitState(int64_t gen, int trackId, int unitIdx, bool bypass, float mix);
@@ -310,6 +312,7 @@ private:
         std::atomic<bool> monitor{false};  // software pass-through when armed
         std::atomic<int> inputMode{kInputCh1};
         std::atomic<EffectChain*> chain{nullptr};
+        std::atomic<AutoSet*> automation{nullptr};
         // Playback ring: dry interleaved stereo float, disk thread -> callback.
         std::unique_ptr<RingBuffer> ring;
         // Callback-owned.
@@ -353,7 +356,7 @@ private:
     };
 
     // One retired graph object, waiting out the callback. Exactly one of the
-    // five is set; the shared_ptr form keeps a removed TrackRT (and the chain
+    // six is set; the shared_ptr form keeps a removed TrackRT (and the chain
     // its destructor deletes) alive past the last disk-thread reference.
     struct Retired {
         TrackArray* array = nullptr;
@@ -361,6 +364,7 @@ private:
         std::shared_ptr<TrackRT> track;
         SampleBank* bank = nullptr;
         HitList* hits = nullptr;
+        AutoSet* automation = nullptr;
         uint64_t tick = 0;
     };
 
@@ -409,7 +413,8 @@ private:
     // before the swap would let a burst that already read the old pointer run
     // past the two-tick window.
     void retireLocked(TrackArray* array, EffectChain* chain, std::shared_ptr<TrackRT> track,
-                      SampleBank* bank = nullptr, HitList* hits = nullptr);
+                      SampleBank* bank = nullptr, HitList* hits = nullptr,
+                      AutoSet* automation = nullptr);
     // Callback only: starts the timeline hits and the preview hits that fall
     // in this burst.
     void scheduleHits(int frames, bool rolling);

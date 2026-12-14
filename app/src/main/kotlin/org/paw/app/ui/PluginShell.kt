@@ -143,7 +143,7 @@ private fun PluginControls(c: SongController,track: Track,index: Int,plugin: Plu
             }
         }
     }
-    val ports=if(plugin.id==TUNE) listOf(3,4,5) else plugin.ports.indices.toList()
+    val ports=if(plugin.id==TUNE) listOf(3,4,5,7).filter { it<plugin.ports.size } else plugin.ports.indices.toList()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available=maxWidth
         val cols=(maxWidth/124.dp).toInt().coerceIn(1,6)

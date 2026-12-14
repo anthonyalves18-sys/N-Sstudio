@@ -162,6 +162,7 @@ data class Track(
     val effects: List<Effect> = emptyList(),
     val pitchRegions: List<PitchRegion> = emptyList(),
     val followKey: Boolean = false,
+    val automation: List<AutoLane> = emptyList(),
 )
 
 data class Song(
@@ -356,6 +357,7 @@ private fun Track.toJson() = JSONObject().apply {
     put("clips", JSONArray(clips.map { it.toJson() }))
     if(pitchRegions.isNotEmpty()) put("pitchRegions",JSONArray(pitchRegions.map { it.json() }))
     if(followKey) put("followKey",true)
+    if(automation.isNotEmpty()) put("automation",JSONArray(automation.map { it.toJson() }))
     put("effects", JSONArray(effects.map { it.toJson() }))
 }
 
@@ -388,9 +390,12 @@ fun Song.toJson(): JSONObject = JSONObject().apply {
 
 internal fun effectFromJson(o: JSONObject): Effect {
     val values = o.getJSONArray("values")
+    val id = o.getString("plugin")
+    val list = (0 until values.length()).map { values.getDouble(it).toFloat() }
+    val migrated = if (id == "builtin:nos_tune" && list.size == 7) list + 0f else list
     return Effect(
-        pluginId = o.getString("plugin"),
-        values = (0 until values.length()).map { values.getDouble(it).toFloat() },
+        pluginId = id,
+        values = migrated,
         bypass = o.optBoolean("bypass", false),      // may be absent
         mix = o.optDouble("mix", 1.0).toFloat(),
     )
@@ -471,6 +476,9 @@ private fun trackFromJson(o: JSONObject): Track {
             }
         }.orEmpty(),
         followKey = o.optBoolean("followKey",false),
+        automation = o.optJSONArray("automation")?.let { a ->
+            List(a.length()) { i -> autoLaneFromJson(a.getJSONObject(i)) }.filter { it.points.isNotEmpty() }
+        }.orEmpty(),
         effects = (0 until effects.length()).map { effectFromJson(effects.getJSONObject(it)) },
     )
 }

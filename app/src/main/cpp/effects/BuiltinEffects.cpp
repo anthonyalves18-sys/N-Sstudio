@@ -1060,6 +1060,606 @@ struct Saturation : EffectBase<6> {
     }
 };
 
+// Constant-skirt bandpass biquad helper for dynamic sidechain detectors.
+void setBandpass(Biquad& b, float hz, float q, float rate) {
+    hz = clampf(hz, 20.f, std::min(20000.f, .475f * rate));
+    q = clampf(q, .3f, 16.f);
+    const float w0 = kTwoPi * hz / rate;
+    const float alpha = std::sin(w0) / (2.f * q);
+    const float cw = std::cos(w0);
+    b.normalise(alpha, 0.f, -alpha, 1.f + alpha, -2.f * cw, 1.f - alpha);
+}
+
+// 2nd-order all-pass helper for phase-aligned Linkwitz-Riley 3-band crossover.
+void setAllpass2(Biquad& b, float hz, float rate) {
+    hz = clampf(hz, 20.f, std::min(20000.f, .475f * rate));
+    const float w0 = kTwoPi * hz / rate;
+    const float alpha = std::sin(w0) / kSqrt2;
+    const float cw = std::cos(w0);
+    b.normalise(1.f - alpha, -2.f * cw, 1.f + alpha, 1.f + alpha, -2.f * cw, 1.f - alpha);
+}
+
+// 11: Precision Vocal Dynamic EQ (attenuates or boosts dynamically by momentary band intensity).
+struct DynamicEQ : EffectBase<12> {
+    enum Port { kFreq, kQ, kMaxGain, kThresh, kAttack, kRelease, kResponse, kOutput,
+                kInL, kInR, kOutL, kOutR };
+    Biquad mDetect, mFilter;
+    Smooth mOutGain;
+    float mEnv = 0.f, mDynDb = 0.f;
+    float mSetFreq = -1.f, mSetQ = -1.f;
+
+    bool init(float rate) {
+        initBase(rate);
+        mOutGain.configure(mSmoothCoeff);
+        activate();
+        return true;
+    }
+    void activate() {
+        mDetect.reset(); mFilter.reset();
+        mEnv = 0.f; mDynDb = 0.f;
+        mSetFreq = -1.f; mSetQ = -1.f;
+        mSnap = true;
+    }
+    void run(unsigned long count) {
+        const auto io = ports();
+        if (!io.connected()) return;
+        const float freq = clampf(ctl(kFreq), 20.f, std::min(20000.f, .475f * mRate));
+        const float q = clampf(ctl(kQ), .4f, 12.f);
+        const float maxGain = clampf(ctl(kMaxGain), -18.f, 12.f);
+        const float thresh = clampf(ctl(kThresh), -60.f, 0.f);
+        const float att = ballistic(clampf(ctl(kAttack), .5f, 100.f));
+        const float rel = ballistic(clampf(ctl(kRelease), 10.f, 500.f));
+        const float resp = clampf(ctl(kResponse), 0.f, 100.f) * 0.01f;
+        const float outTarget = dbToGain(clampf(ctl(kOutput), -12.f, 12.f));
+        snapAll({{&mOutGain, outTarget}});
+        if (freq != mSetFreq || q != mSetQ) {
+            setBandpass(mDetect, freq, q, mRate);
+            mSetFreq = freq; mSetQ = q;
+        }
+        for (unsigned long done = 0; done < count;) {
+            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            const float gFrom = mOutGain.value();
+            const float gTo = mOutGain.step(outTarget);
+            const float gInc = (gTo - gFrom) / static_cast<float>(n);
+            const float envDb = 20.f * std::log10(std::max(mEnv, 1e-7f));
+            const float knee = 6.f;
+            const float diff = envDb - thresh;
+            float over = 0.f;
+            if (diff > knee * 0.5f) over = diff;
+            else if (diff > -knee * 0.5f) {
+                const float t = diff + knee * 0.5f;
+                over = (t * t) / (2.f * knee);
+            }
+            const float amount = clampf((over / 18.f) * (0.25f + 1.5f * resp), 0.f, 1.f);
+            const float targetDb = maxGain * amount;
+            mDynDb = flush(mDynDb + (targetDb - mDynDb) * 0.35f);
+            if (std::fabs(mDynDb) < 0.01f) mFilter.normalise(1, 0, 0, 1, 0, 0);
+            else mFilter.setPeaking(freq, mDynDb, q, mRate);
+
+            float g = gFrom;
+            for (unsigned long i = done; i < done + n; ++i) {
+                const float l = io.inL[i], r = io.inR[i];
+                const float sc = std::fmax(std::fabs(mDetect.process(0, l)),
+                                           std::fabs(mDetect.process(1, r)));
+                mEnv = flush(sc + (sc > mEnv ? att : rel) * (mEnv - sc));
+                io.outL[i] = mFilter.process(0, l) * g;
+                io.outR[i] = mFilter.process(1, r) * g;
+                g += gInc;
+            }
+            done += n;
+        }
+    }
+};
+
+// 12: Adaptive Spectral Resonance Suppressor (16-band prominence-based dynamic notch bank).
+// Reduces unusually prominent narrowband resonances relative to local spectral neighborhood
+// while preserving broad harmonic character and avoiding dullness/pumping.
+struct ResonanceSuppressor : EffectBase<12> {
+    enum Port { kIntensity, kMinFreq, kMaxFreq, kSensitivity, kSelectivity,
+                kAttack, kRelease, kMaxCut, kInL, kInR, kOutL, kOutR };
+    static constexpr int kBands = 16;
+    Biquad mDetect[kBands], mCut[kBands];
+    float mFreq[kBands]{};
+    float mEnv[kBands]{};
+    float mCutDb[kBands]{};
+    float mSetMin = -1.f, mSetMax = -1.f, mSetSel = -1.f;
+
+    bool init(float rate) {
+        initBase(rate);
+        activate();
+        return true;
+    }
+    void activate() {
+        for (int b = 0; b < kBands; ++b) {
+            mDetect[b].reset(); mCut[b].reset();
+            mEnv[b] = 0.f; mCutDb[b] = 0.f;
+        }
+        mSetMin = mSetMax = mSetSel = -1.f;
+    }
+    void configureGrid(float minHz, float maxHz, float sel) {
+        const float lo = clampf(minHz, 80.f, 4000.f);
+        const float hi = clampf(std::fmax(maxHz, lo * 2.0f), 1500.f, std::min(16000.f, .45f * mRate));
+        const float detQ = 2.4f + 4.0f * sel;
+        const float ratio = hi / lo;
+        for (int b = 0; b < kBands; ++b) {
+            const float t = static_cast<float>(b) / static_cast<float>(kBands - 1);
+            mFreq[b] = lo * std::pow(ratio, t);
+            setBandpass(mDetect[b], mFreq[b], detQ, mRate);
+        }
+        mSetMin = minHz; mSetMax = maxHz; mSetSel = sel;
+    }
+    void run(unsigned long count) {
+        const auto io = ports();
+        if (!io.connected()) return;
+        const float intensity = clampf(ctl(kIntensity), 0.f, 100.f) * 0.01f;
+        const float minHz = clampf(ctl(kMinFreq), 80.f, 4000.f);
+        const float maxHz = clampf(ctl(kMaxFreq), 1500.f, 16000.f);
+        const float sens = clampf(ctl(kSensitivity), 0.f, 100.f) * 0.01f;
+        const float sel = clampf(ctl(kSelectivity), 0.f, 100.f) * 0.01f;
+        const float attMs = clampf(ctl(kAttack), 1.f, 80.f);
+        const float relMs = clampf(ctl(kRelease), 15.f, 400.f);
+        const float maxCut = clampf(ctl(kMaxCut), 0.f, 18.f);
+        if (minHz != mSetMin || maxHz != mSetMax || sel != mSetSel) {
+            configureGrid(minHz, maxHz, sel);
+        }
+        const float detAtt = ballistic(3.f);
+        const float detRel = ballistic(35.f);
+        const float cutQ = 2.5f + 6.5f * sel;
+        const float chunkMs = (1000.f * kChunk) / mRate;
+        const float gainAtt = 1.f - std::exp(-chunkMs / attMs);
+        const float gainRel = 1.f - std::exp(-chunkMs / relMs);
+        const float promThresh = 10.f - 8.f * sens; // 2..10 dB above local neighborhood
+
+        for (unsigned long done = 0; done < count;) {
+            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            float envDb[kBands];
+            for (int b = 0; b < kBands; ++b) {
+                envDb[b] = 20.f * std::log10(std::max(mEnv[b], 1e-7f));
+            }
+            float targetCut[kBands]{};
+            float sumCut = 0.f;
+            for (int b = 0; b < kBands; ++b) {
+                if (envDb[b] <= -68.f || intensity <= 0.f || maxCut <= 0.f) continue;
+                float neighSum = 0.f;
+                int neighCnt = 0;
+                for (int d = -3; d <= 3; ++d) {
+                    if (d == 0) continue;
+                    const int j = b + d;
+                    if (j >= 0 && j < kBands) {
+                        neighSum += envDb[j];
+                        ++neighCnt;
+                    }
+                }
+                const float localAvg = neighCnt > 0 ? neighSum / static_cast<float>(neighCnt) : envDb[b];
+                const float prom = envDb[b] - localAvg;
+                if (prom > promThresh) {
+                    const float c = clampf((prom - promThresh) * (0.35f + 1.35f * intensity), 0.f, maxCut);
+                    targetCut[b] = c;
+                    sumCut += c;
+                }
+            }
+            // Safeguard against broadband dullness: cap mean cut across the 16-band span.
+            const float capTotal = maxCut * static_cast<float>(kBands) * 0.35f;
+            const float scale = (sumCut > capTotal && sumCut > 0.f) ? (capTotal / sumCut) : 1.f;
+            bool activeBand[kBands]{};
+            for (int b = 0; b < kBands; ++b) {
+                const float tgt = targetCut[b] * scale;
+                const float coeff = tgt > mCutDb[b] ? gainAtt : gainRel;
+                mCutDb[b] = flush(mCutDb[b] + coeff * (tgt - mCutDb[b]));
+                if (mCutDb[b] > 0.03f) {
+                    mCut[b].setPeaking(mFreq[b], -mCutDb[b], cutQ, mRate);
+                    activeBand[b] = true;
+                } else {
+                    mCutDb[b] = 0.f;
+                    mCut[b].normalise(1, 0, 0, 1, 0, 0);
+                }
+            }
+            for (unsigned long i = done; i < done + n; ++i) {
+                float l = io.inL[i], r = io.inR[i];
+                const float mono = 0.5f * (l + r);
+                for (int b = 0; b < kBands; ++b) {
+                    const float d = std::fabs(mDetect[b].process(0, mono));
+                    mEnv[b] = flush(d + (d > mEnv[b] ? detAtt : detRel) * (mEnv[b] - d));
+                }
+                for (int b = 0; b < kBands; ++b) {
+                    if (activeBand[b]) {
+                        l = mCut[b].process(0, l);
+                        r = mCut[b].process(1, r);
+                    }
+                }
+                io.outL[i] = l;
+                io.outR[i] = r;
+            }
+            done += n;
+        }
+    }
+};
+
+// 13: Harmonic Exciter (Fresh Air-inspired frequency-selective 2x oversampled harmonic sheen
+// with dynamic sibilance/harshness protection and automatic gain compensation).
+struct HarmonicExciter : EffectBase<9> {
+    enum Port { kMidAir, kHighAir, kDrive, kDeHarsh, kOutput, kInL, kInR, kOutL, kOutR };
+    Biquad mMidHp, mMidLp, mHighHp, mPostMidLp, mPostHighHp, mSibHp;
+    Smooth mOutGain;
+    float mPrevMid[2]{}, mPrevHigh[2]{};
+    float mDcXMid[2]{}, mDcYMid[2]{};
+    float mDcXHigh[2]{}, mDcYHigh[2]{};
+    float mSibEnv = 0.f;
+
+    bool init(float rate) {
+        initBase(rate);
+        mOutGain.configure(mSmoothCoeff);
+        configureBand(mMidHp, 3, 1800.f, 0.f, 0.707f, rate);
+        configureBand(mMidLp, 4, 5500.f, 0.f, 0.707f, rate);
+        configureBand(mHighHp, 3, 5500.f, 0.f, 0.707f, rate);
+        configureBand(mPostMidLp, 4, 9500.f, 0.f, 0.707f, rate);
+        configureBand(mPostHighHp, 3, 5000.f, 0.f, 0.707f, rate);
+        configureBand(mSibHp, 3, 5800.f, 0.f, 0.707f, rate);
+        activate();
+        return true;
+    }
+    void activate() {
+        mMidHp.reset(); mMidLp.reset(); mHighHp.reset();
+        mPostMidLp.reset(); mPostHighHp.reset(); mSibHp.reset();
+        for (int c = 0; c < 2; ++c) {
+            mPrevMid[c] = mPrevHigh[c] = 0.f;
+            mDcXMid[c] = mDcYMid[c] = 0.f;
+            mDcXHigh[c] = mDcYHigh[c] = 0.f;
+        }
+        mSibEnv = 0.f;
+        mSnap = true;
+    }
+    static inline float exciteSample(float x, float drive) {
+        const float d = x * drive;
+        const float t = std::tanh(d);
+        // Subtle 2nd-order even + 3rd-order odd harmonic enrichment.
+        return (t + 0.22f * t * t) / std::fmax(1.f, drive * 0.75f);
+    }
+    inline float shape2x(float x, float& prev, float& dcX, float& dcY, float drive) {
+        const float mid = 0.5f * (prev + x);
+        prev = flush(x);
+        const float y = 0.5f * (exciteSample(mid, drive) + exciteSample(x, drive));
+        const float dc = flush(y - dcX + 0.992f * dcY);
+        dcX = flush(y);
+        dcY = dc;
+        return dc;
+    }
+    void run(unsigned long count) {
+        const auto io = ports();
+        if (!io.connected()) return;
+        const float midAmt = clampf(ctl(kMidAir), 0.f, 100.f) * 0.01f;
+        const float highAmt = clampf(ctl(kHighAir), 0.f, 100.f) * 0.01f;
+        const float drive = 1.2f + clampf(ctl(kDrive), 0.f, 100.f) * 0.048f;
+        const float deHarsh = clampf(ctl(kDeHarsh), 0.f, 100.f) * 0.01f;
+        // Automatic loudness compensation prevents artificial brightness from merely sounding louder.
+        const float comp = 1.f / (1.f + 0.14f * midAmt + 0.12f * highAmt);
+        const float outTarget = dbToGain(clampf(ctl(kOutput), -12.f, 12.f)) * comp;
+        snapAll({{&mOutGain, outTarget}});
+        const float sibAtt = ballistic(1.5f);
+        const float sibRel = ballistic(55.f);
+
+        for (unsigned long done = 0; done < count;) {
+            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            const float gFrom = mOutGain.value();
+            const float gTo = mOutGain.step(outTarget);
+            const float gInc = (gTo - gFrom) / static_cast<float>(n);
+            const float sibDb = 20.f * std::log10(std::max(mSibEnv, 1e-7f));
+            const float sibDuck = dbToGain(-clampf((sibDb + 22.f) * 0.65f * deHarsh, 0.f, 9.f));
+            const float midGain = midAmt * 0.65f;
+            const float highGain = highAmt * 0.70f * sibDuck;
+
+            float g = gFrom;
+            for (unsigned long i = done; i < done + n; ++i) {
+                const float in[2] = {io.inL[i], io.inR[i]};
+                const float sib = std::fmax(std::fabs(mSibHp.process(0, in[0])),
+                                            std::fabs(mSibHp.process(1, in[1])));
+                mSibEnv = flush(sib + (sib > mSibEnv ? sibAtt : sibRel) * (mSibEnv - sib));
+                float out[2];
+                for (int c = 0; c < 2; ++c) {
+                    const float midBand = mMidLp.process(c, mMidHp.process(c, in[c]));
+                    const float highBand = mHighHp.process(c, in[c]);
+                    const float midEx = mPostMidLp.process(c, shape2x(midBand, mPrevMid[c], mDcXMid[c], mDcYMid[c], drive));
+                    const float highEx = mPostHighHp.process(c, shape2x(highBand, mPrevHigh[c], mDcXHigh[c], mDcYHigh[c], drive));
+                    out[c] = (in[c] + midGain * midEx + highGain * highEx) * g;
+                }
+                io.outL[i] = out[0];
+                io.outR[i] = out[1];
+                g += gInc;
+            }
+            done += n;
+        }
+    }
+};
+
+// 14: Stereo Vocal Doubler (asymmetric Haas timing + subtle micro-pitch modulation + mono-safe HPF/LPF).
+struct VocalDoubler : EffectBase<10> {
+    enum Port { kDelayMs, kDetuneCt, kMod, kWidth, kToneHz, kLevel, kInL, kInR, kOutL, kOutR };
+    float* mBufL = nullptr;
+    float* mBufR = nullptr;
+    unsigned long mLen = 0;
+    unsigned long mWrite = 0;
+    double mPhaseL = 0.0, mPhaseR = 0.37;
+    Biquad mHp, mLp;
+    Smooth mDelay, mLevel;
+    float mSetTone = -1.f;
+
+    ~VocalDoubler() {
+        delete[] mBufL;
+        delete[] mBufR;
+    }
+    bool init(float rate) {
+        initBase(rate);
+        mLen = static_cast<unsigned long>(std::ceil(rate * 0.065f)) + 8;
+        mBufL = new (std::nothrow) float[mLen];
+        mBufR = new (std::nothrow) float[mLen];
+        if (!mBufL || !mBufR) return false;
+        mDelay.configure(mSmoothCoeff);
+        mLevel.configure(mSmoothCoeff);
+        configureBand(mHp, 3, 180.f, 0.f, 0.707f, rate);
+        activate();
+        return true;
+    }
+    void activate() {
+        if (mBufL) std::memset(mBufL, 0, sizeof(float) * mLen);
+        if (mBufR) std::memset(mBufR, 0, sizeof(float) * mLen);
+        mWrite = 0;
+        mPhaseL = 0.0; mPhaseR = 0.37;
+        mHp.reset(); mLp.reset();
+        mSetTone = -1.f;
+        mSnap = true;
+    }
+    void run(unsigned long count) {
+        const auto io = ports();
+        if (!io.connected()) return;
+        const float delayTarget = clampf(ctl(kDelayMs), 5.f, 35.f);
+        const float detuneCt = clampf(ctl(kDetuneCt), 0.f, 24.f);
+        const float modPct = clampf(ctl(kMod), 0.f, 100.f) * 0.01f;
+        const float width = clampf(ctl(kWidth), 0.f, 100.f) * 0.01f;
+        const float toneHz = clampf(ctl(kToneHz), 2000.f, std::min(16000.f, .475f * mRate));
+        const float levelTarget = clampf(ctl(kLevel), 0.f, 100.f) * 0.01f;
+        snapAll({{&mDelay, delayTarget}, {&mLevel, levelTarget}});
+        if (toneHz != mSetTone) {
+            configureBand(mLp, 4, toneHz, 0.f, 0.707f, mRate);
+            mSetTone = toneHz;
+        }
+        // Slow subtle drift (0.28..0.68 Hz) keeps doubles lush without chorusy warble.
+        const double incL = (0.28 + 0.34 * modPct) / static_cast<double>(mRate);
+        const double incR = (0.37 + 0.39 * modPct) / static_cast<double>(mRate);
+        const float maxD = static_cast<float>(mLen - 3);
+        // Convert micro-detune (cents) into proportional smooth delay-excursion depth in samples.
+        const float excursionMs = (detuneCt / 24.f) * (1.2f + 1.8f * modPct);
+
+        for (unsigned long done = 0; done < count;) {
+            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            const float dMs = mDelay.step(delayTarget);
+            const float lvFrom = mLevel.value();
+            const float lvTo = mLevel.step(levelTarget);
+            const float lvInc = (lvTo - lvFrom) / static_cast<float>(n);
+            const float baseL = dMs * 0.82f;
+            const float baseR = dMs * 1.18f;
+
+            float lv = lvFrom;
+            for (unsigned long i = done; i < done + n; ++i) {
+                const float inL = io.inL[i], inR = io.inR[i];
+                const float mono = 0.5f * (inL + inR);
+                const float modL = std::sin(static_cast<float>(mPhaseL) * kTwoPi);
+                const float modR = std::sin(static_cast<float>(mPhaseR) * kTwoPi);
+                mPhaseL += incL; if (mPhaseL >= 1.0) mPhaseL -= 1.0;
+                mPhaseR += incR; if (mPhaseR >= 1.0) mPhaseR -= 1.0;
+
+                const float tapL = clampf((baseL + excursionMs * modL) * 0.001f * mRate, 1.f, maxD);
+                const float tapR = clampf((baseR + excursionMs * modR) * 0.001f * mRate, 1.f, maxD);
+                const float rawL = tapLine(mBufL, mLen, mWrite, tapL);
+                const float rawR = tapLine(mBufR, mLen, mWrite, tapR);
+                mBufL[mWrite] = flush(mono);
+                mBufR[mWrite] = flush(mono);
+                mWrite = wrapInc(mWrite, mLen);
+
+                // Shape doubled voices (180 Hz HPF + Tone LPF) for mono-safe low-end & crisp center.
+                const float dL = mLp.process(0, mHp.process(0, rawL));
+                const float dR = mLp.process(1, mHp.process(1, rawR));
+                const float mid = 0.5f * (dL + dR);
+                const float side = 0.5f * (dL - dR);
+                const float wideL = mid * (1.f - 0.55f * width) + side * (0.4f + 1.1f * width);
+                const float wideR = mid * (1.f - 0.55f * width) - side * (0.4f + 1.1f * width);
+                const float blend = lv * 0.72f;
+                io.outL[i] = inL + blend * wideL;
+                io.outR[i] = inR + blend * wideR;
+                lv += lvInc;
+            }
+            done += n;
+        }
+    }
+};
+
+// 15: Zero-latency Vocal-Tract Formant Shaper (shifts perceived F1/F2/F3/F4 vocal resonance
+// darker/fuller or lighter/more intimate without altering fundamental pitch or timing).
+struct FormantShifter : EffectBase<8> {
+    enum Port { kShiftSt, kCharacter, kWarmth, kOutput, kInL, kInR, kOutL, kOutR };
+    Biquad mF[6], mWarm;
+    Smooth mShift, mChar, mWarmDb, mOutGain;
+
+    bool init(float rate) {
+        initBase(rate);
+        mShift.configure(mSmoothCoeff);
+        mChar.configure(mSmoothCoeff);
+        mWarmDb.configure(mSmoothCoeff);
+        mOutGain.configure(mSmoothCoeff);
+        activate();
+        return true;
+    }
+    void activate() {
+        for (int i = 0; i < 6; ++i) mF[i].reset();
+        mWarm.reset();
+        mSnap = true;
+    }
+    void run(unsigned long count) {
+        const auto io = ports();
+        if (!io.connected()) return;
+        const float shiftTarget = clampf(ctl(kShiftSt), -6.f, 6.f);
+        const float charTarget = clampf(ctl(kCharacter), 0.f, 100.f) * 0.01f;
+        const float warmTarget = clampf(ctl(kWarmth), -6.f, 6.f);
+        const float outTarget = dbToGain(clampf(ctl(kOutput), -12.f, 12.f));
+        snapAll({{&mShift, shiftTarget}, {&mChar, charTarget},
+                 {&mWarmDb, warmTarget}, {&mOutGain, outTarget}});
+
+        for (unsigned long done = 0; done < count;) {
+            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            const float st = mShift.step(shiftTarget);
+            const float ch = mChar.step(charTarget);
+            const float wm = mWarmDb.step(warmTarget);
+            const float gFrom = mOutGain.value();
+            const float gTo = mOutGain.step(outTarget);
+            const float gInc = (gTo - gFrom) / static_cast<float>(n);
+
+            const float ratio = std::pow(2.f, st / 12.f);
+            const float depth = (std::fabs(st) / 6.f) * (4.8f + 5.2f * ch);
+            const bool active = depth > 0.02f;
+            if (active) {
+                // Complementary vocal-tract spectral warp across F1 (550), F2 (1550), F3 (2900) Hz:
+                // cut original formant centers gently and lift target shifted centers.
+                constexpr float baseF[3] = {550.f, 1550.f, 2900.f};
+                constexpr float qVal[3] = {1.6f, 2.0f, 2.2f};
+                for (int k = 0; k < 3; ++k) {
+                    const float shifted = clampf(baseF[k] * ratio, 140.f, std::min(12000.f, .42f * mRate));
+                    mF[2 * k].setPeaking(baseF[k], -depth * 0.65f, qVal[k], mRate);
+                    mF[2 * k + 1].setPeaking(shifted, depth * 0.75f, qVal[k], mRate);
+                }
+            }
+            const bool warmOn = std::fabs(wm) > 0.02f;
+            if (warmOn) mWarm.setLowShelf(280.f, wm, mRate, 0.707f);
+
+            float g = gFrom;
+            for (unsigned long i = done; i < done + n; ++i) {
+                float l = io.inL[i], r = io.inR[i];
+                if (active) {
+                    for (int k = 0; k < 6; ++k) {
+                        l = mF[k].process(0, l);
+                        r = mF[k].process(1, r);
+                    }
+                }
+                if (warmOn) {
+                    l = mWarm.process(0, l);
+                    r = mWarm.process(1, r);
+                }
+                io.outL[i] = l * g;
+                io.outR[i] = r * g;
+                g += gInc;
+            }
+            done += n;
+        }
+    }
+};
+
+// 16: 3-Band Phase-Coherent Linkwitz-Riley Multiband Dynamics Compressor.
+struct MultibandComp : EffectBase<16> {
+    enum Port { kLowXo, kHighXo, kLowThresh, kLowRatio, kLowGain,
+                kMidThresh, kMidRatio, kMidGain, kHighThresh, kHighRatio, kHighGain, kOutput,
+                kInL, kInR, kOutL, kOutR };
+    // LR4 = two cascaded Butterworth 2nd-order sections (Q = 0.7071).
+    Biquad mLoLp1, mLoLp2, mLoHp1, mLoHp2;
+    Biquad mHiLp1, mHiLp2, mHiHp1, mHiHp2;
+    Biquad mLoAp; // phase-aligns Low band with High crossover
+    float mEnv[3]{};
+    Smooth mBandGain[3], mOutGain;
+    float mSetLo = -1.f, mSetHi = -1.f;
+
+    bool init(float rate) {
+        initBase(rate);
+        for (int b = 0; b < 3; ++b) mBandGain[b].configure(mSmoothCoeff);
+        mOutGain.configure(mSmoothCoeff);
+        activate();
+        return true;
+    }
+    void activate() {
+        mLoLp1.reset(); mLoLp2.reset(); mLoHp1.reset(); mLoHp2.reset();
+        mHiLp1.reset(); mHiLp2.reset(); mHiHp1.reset(); mHiHp2.reset();
+        mLoAp.reset();
+        mEnv[0] = mEnv[1] = mEnv[2] = 0.f;
+        mSetLo = mSetHi = -1.f;
+        mSnap = true;
+    }
+    void configureXover(float lo, float hi) {
+        configureBand(mLoLp1, 4, lo, 0.f, 0.70710678f, mRate);
+        configureBand(mLoLp2, 4, lo, 0.f, 0.70710678f, mRate);
+        configureBand(mLoHp1, 3, lo, 0.f, 0.70710678f, mRate);
+        configureBand(mLoHp2, 3, lo, 0.f, 0.70710678f, mRate);
+        configureBand(mHiLp1, 4, hi, 0.f, 0.70710678f, mRate);
+        configureBand(mHiLp2, 4, hi, 0.f, 0.70710678f, mRate);
+        configureBand(mHiHp1, 3, hi, 0.f, 0.70710678f, mRate);
+        configureBand(mHiHp2, 3, hi, 0.f, 0.70710678f, mRate);
+        setAllpass2(mLoAp, hi, mRate);
+        mSetLo = lo; mSetHi = hi;
+    }
+    static inline float compGain(float env, float threshDb, float ratio) {
+        if (ratio <= 1.001f) return 1.f;
+        const float envDb = 20.f * std::log10(std::max(env, 1e-7f));
+        const float over = envDb - threshDb;
+        if (over <= 0.f) return 1.f;
+        const float redDb = over * (1.f - 1.f / ratio);
+        return dbToGain(-clampf(redDb, 0.f, 24.f));
+    }
+    void run(unsigned long count) {
+        const auto io = ports();
+        if (!io.connected()) return;
+        const float lo = clampf(ctl(kLowXo), 80.f, 600.f);
+        const float hi = clampf(std::fmax(ctl(kHighXo), lo * 2.f), 1200.f, std::min(8000.f, .42f * mRate));
+        if (lo != mSetLo || hi != mSetHi) configureXover(lo, hi);
+
+        const float thresh[3] = {clampf(ctl(kLowThresh), -48.f, 0.f),
+                                 clampf(ctl(kMidThresh), -48.f, 0.f),
+                                 clampf(ctl(kHighThresh), -48.f, 0.f)};
+        const float ratio[3] = {clampf(ctl(kLowRatio), 1.f, 10.f),
+                                clampf(ctl(kMidRatio), 1.f, 10.f),
+                                clampf(ctl(kHighRatio), 1.f, 10.f)};
+        const float gTarget[3] = {dbToGain(clampf(ctl(kLowGain), -12.f, 12.f)),
+                                  dbToGain(clampf(ctl(kMidGain), -12.f, 12.f)),
+                                  dbToGain(clampf(ctl(kHighGain), -12.f, 12.f))};
+        const float outTarget = dbToGain(clampf(ctl(kOutput), -12.f, 12.f));
+        snapAll({{&mBandGain[0], gTarget[0]}, {&mBandGain[1], gTarget[1]},
+                 {&mBandGain[2], gTarget[2]}, {&mOutGain, outTarget}});
+        const float att[3] = {ballistic(12.f), ballistic(6.f), ballistic(3.f)};
+        const float rel[3] = {ballistic(130.f), ballistic(85.f), ballistic(55.f)};
+
+        for (unsigned long done = 0; done < count;) {
+            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            const float bg[3] = {mBandGain[0].step(gTarget[0]),
+                                 mBandGain[1].step(gTarget[1]),
+                                 mBandGain[2].step(gTarget[2])};
+            const float outFrom = mOutGain.value();
+            const float outTo = mOutGain.step(outTarget);
+            const float outInc = (outTo - outFrom) / static_cast<float>(n);
+            float og = outFrom;
+
+            for (unsigned long i = done; i < done + n; ++i) {
+                const float inL = io.inL[i], inR = io.inR[i];
+                // LR4 low/mid+high split, then LR4 mid/high split + all-pass on low band.
+                const float lowL = mLoAp.process(0, mLoLp2.process(0, mLoLp1.process(0, inL)));
+                const float lowR = mLoAp.process(1, mLoLp2.process(1, mLoLp1.process(1, inR)));
+                const float mhL = mLoHp2.process(0, mLoHp1.process(0, inL));
+                const float mhR = mLoHp2.process(1, mLoHp1.process(1, inR));
+                const float midL = mHiLp2.process(0, mHiLp1.process(0, mhL));
+                const float midR = mHiLp2.process(1, mHiLp1.process(1, mhR));
+                const float hiL = mHiHp2.process(0, mHiHp1.process(0, mhL));
+                const float hiR = mHiHp2.process(1, mHiHp1.process(1, mhR));
+
+                const float det[3] = {std::fmax(std::fabs(lowL), std::fabs(lowR)),
+                                      std::fmax(std::fabs(midL), std::fabs(midR)),
+                                      std::fmax(std::fabs(hiL), std::fabs(hiR))};
+                float cg[3];
+                for (int b = 0; b < 3; ++b) {
+                    mEnv[b] = flush(det[b] + (det[b] > mEnv[b] ? att[b] : rel[b]) * (mEnv[b] - det[b]));
+                    cg[b] = compGain(mEnv[b], thresh[b], ratio[b]) * bg[b];
+                }
+                io.outL[i] = (lowL * cg[0] + midL * cg[1] + hiL * cg[2]) * og;
+                io.outR[i] = (lowR * cg[0] + midR * cg[1] + hiR * cg[2]) * og;
+                og += outInc;
+            }
+            done += n;
+        }
+    }
+};
+
 /*** Descriptors ***********************************************************/
 
 constexpr LADSPA_PortDescriptor kCtlIn = LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL;
@@ -1186,6 +1786,109 @@ const LADSPA_PortDescriptor satP[]={kCtlIn,kCtlIn,kAudioIn,kAudioIn,kAudioOut,kA
 const char* const satN[]={"Drive (dB)","Output (dB)","In L","In R","Out L","Out R"};
 const LADSPA_PortRangeHint satH[]={{kBounded|LADSPA_HINT_DEFAULT_LOW,0,24},{kBounded|LADSPA_HINT_DEFAULT_HIGH,-24,0},{},{},{},{}};
 
+const LADSPA_PortDescriptor kDynEqPorts[DynamicEQ::kPortCount] = {
+        kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+        kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+const char* const kDynEqNames[DynamicEQ::kPortCount] = {
+        "Frequency (Hz)", "Q", "Max Gain (dB)", "Threshold (dB)",
+        "Attack (ms)", "Release (ms)", "Response (%)", "Output (dB)",
+        "In L", "In R", "Out L", "Out R"};
+const LADSPA_PortRangeHint kDynEqHints[DynamicEQ::kPortCount] = {
+        {kBoundedLog | LADSPA_HINT_DEFAULT_HIGH, 20.0f, 20000.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 0.4f, 12.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -18.0f, 12.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, -60.0f, 0.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 0.5f, 100.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 10.0f, 500.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 12.0f},
+        {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+const LADSPA_PortDescriptor kSoothePorts[ResonanceSuppressor::kPortCount] = {
+        kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+        kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+const char* const kSootheNames[ResonanceSuppressor::kPortCount] = {
+        "Intensity (%)", "Min Freq (Hz)", "Max Freq (Hz)", "Sensitivity (%)",
+        "Selectivity (%)", "Attack (ms)", "Release (ms)", "Max Cut (dB)",
+        "In L", "In R", "Out L", "Out R"};
+const LADSPA_PortRangeHint kSootheHints[ResonanceSuppressor::kPortCount] = {
+        {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_LOW, 80.0f, 4000.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_HIGH, 1500.0f, 16000.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 1.0f, 80.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 15.0f, 400.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 18.0f},
+        {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+const LADSPA_PortDescriptor kAirPorts[HarmonicExciter::kPortCount] = {
+        kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+        kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+const char* const kAirNames[HarmonicExciter::kPortCount] = {
+        "Mid Air (%)", "High Air (%)", "Harmonic Drive (%)", "De-Harsh (%)", "Output (dB)",
+        "In L", "In R", "Out L", "Out R"};
+const LADSPA_PortRangeHint kAirHints[HarmonicExciter::kPortCount] = {
+        {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 12.0f},
+        {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+const LADSPA_PortDescriptor kDoublerPorts[VocalDoubler::kPortCount] = {
+        kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+        kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+const char* const kDoublerNames[VocalDoubler::kPortCount] = {
+        "Delay (ms)", "Detune (ct)", "Modulation (%)", "Width (%)", "Tone (Hz)", "Double Level (%)",
+        "In L", "In R", "Out L", "Out R"};
+const LADSPA_PortRangeHint kDoublerHints[VocalDoubler::kPortCount] = {
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 5.0f, 35.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 24.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_HIGH, 0.0f, 100.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 2000.0f, 16000.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+        {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+const LADSPA_PortDescriptor kFormantPorts[FormantShifter::kPortCount] = {
+        kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+        kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+const char* const kFormantNames[FormantShifter::kPortCount] = {
+        "Formant Shift (st)", "Character (%)", "Warmth (dB)", "Output (dB)",
+        "In L", "In R", "Out L", "Out R"};
+const LADSPA_PortRangeHint kFormantHints[FormantShifter::kPortCount] = {
+        {kBounded | LADSPA_HINT_DEFAULT_0, -6.0f, 6.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -6.0f, 6.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 12.0f},
+        {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+const LADSPA_PortDescriptor kMbCompPorts[MultibandComp::kPortCount] = {
+        kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+        kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+        kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+const char* const kMbCompNames[MultibandComp::kPortCount] = {
+        "Low Xover (Hz)", "High Xover (Hz)",
+        "Low Thresh (dB)", "Low Ratio (:1)", "Low Gain (dB)",
+        "Mid Thresh (dB)", "Mid Ratio (:1)", "Mid Gain (dB)",
+        "High Thresh (dB)", "High Ratio (:1)", "High Gain (dB)",
+        "Output (dB)", "In L", "In R", "Out L", "Out R"};
+const LADSPA_PortRangeHint kMbCompHints[MultibandComp::kPortCount] = {
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 80.0f, 600.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 1200.0f, 8000.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_HIGH, -48.0f, 0.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_LOW, 1.0f, 10.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 12.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_HIGH, -48.0f, 0.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_LOW, 1.0f, 10.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 12.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_HIGH, -48.0f, 0.0f},
+        {kBoundedLog | LADSPA_HINT_DEFAULT_LOW, 1.0f, 10.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 12.0f},
+        {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 12.0f},
+        {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
 template <class T>
 LADSPA_Handle instantiateEffect(const LADSPA_Descriptor*, unsigned long rate) {
     T* self = new (std::nothrow) T();
@@ -1274,10 +1977,13 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
     static const auto eq=describe<StudioEQ>(0xD0B09,"nos_eq7","7-band Parametric EQ",eqP,eqN,eqH);
     static const auto ess=describe<DeEss>(0xD0B0A,"nos_ess","De-esser",essP,essN,essH);
     static const auto sat=describe<Saturation>(0xD0B0B,"nos_sat","Saturation",satP,satN,satH);
+    static const auto dyneq=describe<DynamicEQ>(0xD0B0C,"nos_dyneq","Dynamic EQ",kDynEqPorts,kDynEqNames,kDynEqHints);
+    static const auto soothe=describe<ResonanceSuppressor>(0xD0B0D,"nos_soothe","Resonance Suppressor",kSoothePorts,kSootheNames,kSootheHints);
+    static const auto air=describe<HarmonicExciter>(0xD0B0E,"nos_air","Harmonic Exciter",kAirPorts,kAirNames,kAirHints);
+    static const auto doubler=describe<VocalDoubler>(0xD0B0F,"nos_doubler","Vocal Doubler",kDoublerPorts,kDoublerNames,kDoublerHints);
+    static const auto formant=describe<FormantShifter>(0xD0B10,"nos_formant","Formant Shifter",kFormantPorts,kFormantNames,kFormantHints);
+    static const auto mbcomp=describe<MultibandComp>(0xD0B11,"nos_mbcomp","Multiband Dynamics",kMbCompPorts,kMbCompNames,kMbCompHints);
     switch (index) {
-        case 8: return &eq;
-        case 9: return &ess;
-        case 10: return &sat;
         case 0: return &kEq3;
         case 1: return &kComp;
         case 2: return &kDelay;
@@ -1286,6 +1992,15 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
         case 5: return &kGate;
         case 6: return &kLimiter;
         case 7: return &kFilter;
+        case 8: return &eq;
+        case 9: return &ess;
+        case 10: return &sat;
+        case 11: return &dyneq;
+        case 12: return &soothe;
+        case 13: return &air;
+        case 14: return &doubler;
+        case 15: return &formant;
+        case 16: return &mbcomp;
         default: return nullptr;
     }
 }

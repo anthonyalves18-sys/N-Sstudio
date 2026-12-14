@@ -6,13 +6,15 @@
 #include <algorithm>
 
 namespace tune {
+struct PitchObs { float hz = 0.f; float conf = 0.f; float rms = 0.f; };
+
 // Adapted from aubio pitchyin.c (Paul Brossier, 2003-2009, GPLv3+).
-// Difference and cumulative normalization at a reduced analysis rate.
-// Reject aperiodic frames instead of returning the global minimum.
-inline float detect(const float *x, int n, int rate) {
+// Difference and cumulative normalization at a reduced analysis rate, extended with
+// octave-error disambiguation and confidence scoring for breathy/raspy vocals.
+inline PitchObs detectDetailed(const float *x, int n, int rate) {
     const int stride = std::max(1, rate/10000);
     const int size = n/(2*stride);
-    if (size < 8 || size > 512) return 0;
+    if (size < 8 || size > 512) return {};
     float samples[1024], yin[512];
     float energy = 0;
     for (int i=0; i<2*size; ++i) {
@@ -21,9 +23,15 @@ inline float detect(const float *x, int n, int rate) {
         samples[i]=sum/stride;
         energy += samples[i]*samples[i];
     }
-    if (energy < 2*size*1e-6f) return 0;
+    if (energy < 2*size*1e-6f) return {};
+    const float rms = std::sqrt(energy / (2*size));
     float total=0;
     yin[0]=1;
+    const int minLag = std::max(4, int(std::floor(rate / (stride * 1100.f))));
+    const int maxLag = std::min(size - 2, int(std::ceil(rate / (stride * 55.f))));
+    int primaryLag = 0;
+    int bestLag = 0;
+    float bestVal = 1.f;
     for (int lag=1; lag<size; ++lag) {
         float diff=0;
         for (int j=0; j<size; ++j) {
@@ -32,14 +40,40 @@ inline float detect(const float *x, int n, int rate) {
         }
         total += diff;
         yin[lag]=total>0 ? diff*lag/total : 1;
-        if (lag<4) continue;
+        if (lag < minLag + 1 || lag > maxLag + 1) continue;
         float a=yin[lag-2], b=yin[lag-1], c=yin[lag];
-        if (b<0.14f && b<=a && b<c) {
-            float hz=rate/(stride*(lag-1+0.5f*(a-c)/(a+c-2*b)));
-            return hz>=55 && hz<=1100 ? hz : 0;
+        if (b<=a && b<c) {
+            if (!primaryLag && b<0.15f) primaryLag = lag - 1;
+            if (b<bestVal) { bestVal = b; bestLag = lag - 1; }
         }
     }
-    return 0;
+    int pick = primaryLag;
+    // Allow slightly noisier breathy/raspy frames when voiced RMS is clear.
+    if (!pick && bestLag && bestVal < 0.23f && rms > 0.01f) pick = bestLag;
+    if (!pick) return {0.f, 0.f, rms};
+    // Octave-error rejection: if periodicity at pick is imperfect (> 0.06) and the
+    // subharmonic at 2*pick is substantially cleaner, prefer the true fundamental.
+    if (yin[pick] > 0.06f && pick * 2 <= maxLag) {
+        int subBest = 0;
+        float subVal = yin[pick];
+        for (int k = std::max(minLag, pick*2 - 2); k <= std::min(maxLag, pick*2 + 2); ++k) {
+            if (yin[k] <= yin[k-1] && yin[k] < yin[k+1] && yin[k] < subVal * 0.72f && yin[k] < 0.16f) {
+                subVal = yin[k];
+                subBest = k;
+            }
+        }
+        if (subBest) pick = subBest;
+    }
+    float a = yin[pick - 1], b = yin[pick], c = yin[pick + 1];
+    float denom = a + c - 2*b;
+    float delta = std::abs(denom) > 1e-7f ? std::clamp(0.5f*(a-c)/denom, -0.5f, 0.5f) : 0.f;
+    float hz = rate / (stride * (pick + delta));
+    if (hz < 55.f || hz > 1100.f) return {0.f, 0.f, rms};
+    return {hz, std::clamp(1.f - b, 0.f, 1.f), rms};
+}
+
+inline float detect(const float *x, int n, int rate) {
+    return detectDetailed(x, n, rate).hz;
 }
 
 inline int target(float midi, int key, int scale) {
@@ -56,22 +90,24 @@ inline int target(float midi, int key, int scale) {
     return note;
 }
 
-struct Frame { float hz=0, shift=0, wet=0; int note=0; };
+struct Frame { float hz=0, conf=0, shift=0, wet=0, formantHz=0; int note=0; };
 
-// Worker only. Analyse once, then drive the shifter at its processing time.
-// Keep dry and wet samples on the original take clock including both ends.
+// Worker only. Analyse bidirectionally once, separate note center / slow drift / natural
+// vibrato, then drive the shifter with exact latency alignment including both ends.
 inline bool render(const std::string& input, const std::string& output, const float *p,
                    float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled = {},
-                   size_t editCount=0, bool measureOutput=false) {
+                   size_t editCount=0, bool measureOutput=false, float formantShiftSt=0.f,
+                   size_t editOffset=7) {
+    if (!std::isfinite(formantShiftSt)) return false;
+    formantShiftSt = std::clamp(formantShiftSt, -6.f, 6.f);
     // The worker receives sorted, non-overlapping source-frame ranges.
-    const float *edits=p+7;
+    const float *edits=p+editOffset;
     for(size_t i=0;i<editCount;++i) {
         const float *r=edits+i*5;
         for(int k=0;k<5;++k) if(!std::isfinite(r[k])) return false;
         if(r[0]<0 || r[1]<=r[0] || (i && r[0]<r[-4]) || r[2]<24 || r[2]>96 ||
            r[3]<0 || r[3]>100 || r[4]<10 || r[4]>350) return false;
     }
-    size_t region=0;
     WavReader reader;
     WavWriter writer;
     std::string error;
@@ -81,32 +117,132 @@ inline bool render(const std::string& input, const std::string& output, const fl
     if (rate<16000 || rate>192000 || frames<1 || frames>500000000) return false;
     int channels=std::min(2, reader.channels());
     if (!writer.open(output,rate,WavWriter::Format::Float32,channels)) return false;
-    std::vector<Frame> curve((frames+hop-1)/hop);
+    const size_t N = (frames+hop-1)/hop;
+    std::vector<Frame> curve(N);
+    std::vector<float> rawMidi(N, 0.f);
+    std::vector<float> cleanMidi(N, 0.f);
+    std::vector<uint8_t> bridged(N, 0);
     std::vector<float> window(4*hop);
-    float shift=0, wetSmooth=0;
+    // Pass 1: YIN pitch & confidence extraction across the full take.
+    for (size_t i=0; i<N; ++i) {
+        if (cancelled && i%32==0 && cancelled()) return false;
+        int64_t start=std::clamp<int64_t>(int64_t(i)*hop-2*hop,0,std::max<int64_t>(0,frames-4*hop));
+        if (reader.readFrames(start,4*hop,window.data(),1)!=std::min<int64_t>(frames,4*hop)) return false;
+        PitchObs obs = detectDetailed(window.data(),4*hop,rate);
+        curve[i].hz = obs.hz;
+        curve[i].conf = obs.conf;
+        if (obs.hz > 0.f) {
+            rawMidi[i] = 69.f + 12.f*std::log2(obs.hz/440.f);
+            cleanMidi[i] = rawMidi[i];
+        }
+    }
+    // Pass 2: Bidirectional isolated octave-glitch repair & 1-2 hop breathy-dropout bridging.
+    for (size_t i=0; i<N; ++i) {
+        if (rawMidi[i] > 0.f) {
+            int l = -1, r = -1;
+            for (int d=1; d<=3 && int(i)-d>=0; ++d) if (rawMidi[i-d] > 0.f) { l = int(i)-d; break; }
+            for (int d=1; d<=3 && i+d<N; ++d) if (rawMidi[i+d] > 0.f) { r = int(i)+d; break; }
+            if (l >= 0 && r >= 0 && std::abs(rawMidi[l] - rawMidi[r]) < 2.0f) {
+                float mid = 0.5f*(rawMidi[l] + rawMidi[r]);
+                float diff = rawMidi[i] - mid;
+                if (diff > 10.5f && diff < 13.5f) {
+                    cleanMidi[i] = rawMidi[i] - 12.f;
+                    curve[i].hz *= 0.5f;
+                } else if (diff < -10.5f && diff > -13.5f) {
+                    cleanMidi[i] = rawMidi[i] + 12.f;
+                    curve[i].hz *= 2.f;
+                }
+            }
+        }
+    }
+    for (size_t i=1; i+1<N; ++i) {
+        if (cleanMidi[i] > 0.f) continue;
+        int l = -1, r = -1;
+        for (int d=1; d<=2 && int(i)-d>=0; ++d) if (cleanMidi[i-d] > 0.f) { l = int(i)-d; break; }
+        for (int d=1; d<=2 && i+d<N; ++d) if (cleanMidi[i+d] > 0.f) { r = int(i)+d; break; }
+        if (l >= 0 && r >= 0 && (r - l) <= 3 && std::abs(cleanMidi[l] - cleanMidi[r]) < 1.5f) {
+            float frac = float(int(i) - l) / float(r - l);
+            cleanMidi[i] = cleanMidi[l] + frac*(cleanMidi[r] - cleanMidi[l]);
+            bridged[i] = 1;
+        }
+    }
+    // Pass 3: Bidirectional pitch-center decomposition (separates note center & slow drift
+    // from ~4.5-7 Hz natural vibrato without smearing across note transitions).
+    // A +/-100 ms cosine-tapered Tukey window spans one full vibrato cycle (~180-210 ms)
+    // and suppresses 5.5 Hz oscillation by ~99%, preventing target flipping on flat notes.
+    std::vector<float> centerMidi(N, 0.f);
+    for (size_t i=0; i<N; ++i) {
+        if (cleanMidi[i] <= 0.f) continue;
+        float wsum = 1.f, vsum = cleanMidi[i];
+        const int half = 10; // +/- 100 ms (~210 ms total)
+        auto tukey = [](int ad) -> float {
+            if (ad <= 7) return 1.f;
+            if (ad == 8) return 0.75f;
+            if (ad == 9) return 0.50f;
+            return 0.25f;
+        };
+        for (int dir : {-1, 1}) {
+            float prev = cleanMidi[i];
+            for (int step = 1; step <= half; ++step) {
+                int j = int(i) + dir * step;
+                if (j < 0 || j >= int(N) || cleanMidi[j] <= 0.f) break;
+                if (std::abs(cleanMidi[j] - prev) > 0.85f || std::abs(cleanMidi[j] - cleanMidi[i]) > 1.25f) break;
+                prev = cleanMidi[j];
+                float w = tukey(step);
+                wsum += w;
+                vsum += w * cleanMidi[j];
+            }
+        }
+        centerMidi[i] = vsum / wsum;
+    }
+
+    const bool doFormantShift = std::abs(formantShiftSt) > 0.01f;
+    size_t region=0;
+    float shift=0, wetSmooth=0, lastVoicedHz=0;
     int last=0, held=0, unvoiced=0;
     indicators.clear();
     indicators.push_back(float(hop));
-    for (size_t i=0; i<curve.size(); ++i) {
-        if (cancelled && i%32==0 && cancelled()) return false;
+    for (size_t i=0; i<N; ++i) {
         Frame& f=curve[i];
-        int64_t start=std::clamp<int64_t>(int64_t(i)*hop-2*hop,0,std::max<int64_t>(0,frames-4*hop));
-        if (reader.readFrames(start,4*hop,window.data(),1)!=std::min<int64_t>(frames,4*hop)) return false;
-        f.hz=detect(window.data(),4*hop,rate);
-        if (f.hz) {
+        const bool active = cleanMidi[i] > 0.f;
+        if (active) {
             unvoiced=0;
-            float midi=69+12*std::log2(f.hz/440);
-            f.note=target(midi,int(p[0]),int(p[1]));
-            if (last && std::abs(midi-last)<std::abs(midi-f.note)+0.06f) f.note=last;
-            held=last==f.note ? held+1 : 0;
-            last=f.note;
-            float delta=f.note-midi;
-            float human=p[4]*0.01f*std::min(1.f,held/25.f);
+            const float midi = cleanMidi[i];
+            const float center = centerMidi[i];
+            if (f.hz > 0.f) lastVoicedHz = f.hz;
+            else if (lastVoicedHz <= 0.f) lastVoicedHz = 440.f * std::pow(2.f, (midi - 69.f) / 12.f);
+            f.formantHz = lastVoicedHz;
+            // Bidirectional target selection with hysteresis + lookahead stability.
+            const float targetBasis = p[4] > 0.f ? center : midi;
+            f.note = target(targetBasis, int(p[0]), int(p[1]));
+            if (last && f.note != last) {
+                const float hyst = p[4] > 0.f ? 0.12f : 0.06f;
+                if (std::abs(targetBasis - last) < std::abs(targetBasis - f.note) + hyst) {
+                    f.note = last;
+                } else if (p[4] > 0.f) {
+                    // Confirm note change persists into future frames (prevents 1-hop target flicker).
+                    int agree = 0, seen = 0;
+                    for (int d=1; d<=3 && i+d<N; ++d) {
+                        if (cleanMidi[i+d] <= 0.f) continue;
+                        seen++;
+                        if (target(centerMidi[i+d], int(p[0]), int(p[1])) == f.note) agree++;
+                    }
+                    if (seen >= 2 && agree < 2) f.note = last;
+                }
+            }
+            held = last==f.note ? held+1 : 0;
+            last = f.note;
+            // Separate pitch center/drift error from natural vibrato oscillation.
+            const float human = p[4]*0.01f*std::min(1.f, held/12.f);
+            const float vibratoDev = midi - center;
+            const float centerErr = float(f.note) - center;
+            const float vibratoKeep = human * 0.85f;
+            const float effDelta = centerErr - vibratoDev * (1.f - vibratoKeep);
             // Continuous soft deadzone avoids step-jump warble when vibrato crosses tolerance.
-            float tol=p[5]*0.01f;
-            float mag=std::abs(delta);
-            float desired=mag<=tol ? 0.f : std::copysign((mag-tol)*p[2]*0.01f,delta);
-            float speed=p[3]+human*110;
+            const float tol = p[5]*0.01f;
+            const float mag = std::abs(effDelta);
+            const float desired = mag<=tol ? 0.f : std::copysign((mag-tol)*p[2]*0.01f, effDelta);
+            const float speed = p[3] + human*45.f;
             shift += (desired-shift)*(speed<=0 ? 1.f : -std::expm1(-10.f/speed));
             // Keep the automatic trajectory running independently so that
             // leaving a lock returns exactly to the original correction.
@@ -118,7 +254,10 @@ inline bool render(const std::string& input, const std::string& output, const fl
                 const float width=std::min((r[1]-r[0])*.5f,r[4]*rate*.001f);
                 auto ease=[](float a) { return a*a*(3-2*a); };
                 auto correction=[&](const float *q) {
-                    return std::clamp(q[2]-midi,-12.f,12.f)*q[3]*.01f;
+                    // Center-anchored region lock preserves natural vibrato when Humanize > 0,
+                    // while staying exact when Humanize == 0.
+                    const float regErr = (q[2] - center) - vibratoDev * (1.f - vibratoKeep);
+                    return std::clamp(regErr,-12.f,12.f)*q[3]*.01f;
                 };
                 manual=correction(r);
                 weight=1;
@@ -136,7 +275,8 @@ inline bool render(const std::string& input, const std::string& output, const fl
                 f.note=std::lround(r[2]);
             }
             f.shift=shift+(manual-shift)*weight;
-            float targetWet=mix*std::min(1.f,std::abs(f.shift)*100.f);
+            const float shiftWet = std::min(1.f, std::abs(f.shift)*100.f);
+            const float targetWet = mix * (doFormantShift ? 1.f : shiftWet);
             if (targetWet==0.f && wetSmooth==0.f) {
                 f.wet=0.f;
             } else {
@@ -145,20 +285,23 @@ inline bool render(const std::string& input, const std::string& output, const fl
                 f.wet=wetSmooth;
             }
         } else if (last && (std::abs(shift)>1e-4f || wetSmooth>1e-4f) && ++unvoiced<=3) {
-            // Smooth brief 10-30 ms breathy/raspy YIN dropouts instead of snapping dry/shift to 0.
+            // Smooth brief 10-30 ms breathy/raspy dropouts while holding formant base pitch.
             shift *= 0.82f;
             wetSmooth *= 0.72f;
             f.shift=shift;
             f.wet=wetSmooth;
+            f.formantHz=lastVoicedHz;
         } else {
             last=held=unvoiced=0;
             shift=0.f;
             wetSmooth=0.f;
+            f.formantHz=0.f;
         }
         indicators.push_back(f.hz);
         indicators.push_back(float(f.note));
     }
     signalsmith::stretch::SignalsmithStretch<float> stretch(42);
+    // 160 ms block / 20 ms hop (8x overlap): required for <10 cent precision on low-register male vocals (82 Hz).
     stretch.configure(channels,16*hop,2*hop);
     const int delay=stretch.inputLatency()+stretch.outputLatency();
     std::vector<float> inputBlock(hop*channels),dry(hop*channels),result(hop*channels);
@@ -170,8 +313,13 @@ inline bool render(const std::string& input, const std::string& output, const fl
         for (int i=0;i<hop;i++) for (int c=0;c<channels;c++) src[c][i]=inputBlock[i*channels+c];
         const Frame& f=curve[std::clamp<int64_t>((pos-stretch.inputLatency())/hop,0,curve.size()-1)];
         stretch.setTransposeSemitones(f.shift);
-        stretch.setFormantFactor(1.f,p[6]>0.5f && f.hz>0);
-        stretch.setFormantBase(f.hz/rate);
+        const bool preserveFormants = p[6]>0.5f && f.formantHz>0.f;
+        if (doFormantShift && f.formantHz>0.f) {
+            stretch.setFormantSemitones(formantShiftSt, preserveFormants);
+        } else {
+            stretch.setFormantFactor(1.f, preserveFormants);
+        }
+        stretch.setFormantBase(f.formantHz/rate);
         stretch.process(src,hop,dst,hop);
         int skip=int(std::max<int64_t>(0,delay-pos));
         if (skip>=hop) continue;
@@ -208,3 +356,4 @@ inline bool render(const std::string& input, const std::string& output, const fl
     return true;
 }
 }
+

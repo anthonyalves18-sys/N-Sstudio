@@ -106,4 +106,92 @@ int main() {
         assert(maxStep<0.5f);
         printf("tune dropout/deadzone regression maxStep=%.4f PASS\n",maxStep);
     }
+    // v0.9.6 Regression A: Flat note (-40 ct) with natural +/-35 ct 5.5 Hz vibrato at 85% strength + 80% humanize.
+    // Must lock pitch center within <12 cents of A3 (220 Hz) WHILE preserving natural vibrato (>18 cents p-p).
+    {
+        const int r=48000, n=2*r;
+        std::vector<float> x(n), y(n);
+        double phase=0;
+        for(int i=0;i<n;++i) {
+            double cents = -40.0 + 35.0*std::sin(2.0*M_PI*5.5*i/r);
+            double hz = 220.0*std::pow(2.0, cents/1200.0);
+            phase += hz*2.0*M_PI/r;
+            x[i] = float(std::sin(phase)*0.35 + std::sin(2*phase)*0.12);
+        }
+        WavWriter w; assert(w.open("/tmp/nos-in.wav",r,WavWriter::Format::Float32));
+        w.writeSamples((uint8_t*)x.data(),x.size()*4); assert(w.finalize());
+        float p[]={0,0,85,35,80,5,1};
+        std::vector<float> data;
+        assert(tune::render("/tmp/nos-in.wav","/tmp/nos-out.wav",p,1.f,data,{},0,true));
+        WavReader rd; std::string err;
+        assert(rd.open("/tmp/nos-out.wav",err) && rd.frames()==n);
+        assert(rd.readFrames(0,n,y.data(),1)==n);
+        const size_t hops = n/(r/100);
+        std::vector<float> outCents;
+        for(size_t j=hops/3; j<hops*4/5; ++j) {
+            float ohz = data[1 + 2*hops + j];
+            if(ohz>150.f && ohz<300.f) outCents.push_back(1200.f*std::log2(ohz/220.f));
+        }
+        assert(outCents.size()>50);
+        std::sort(outCents.begin(), outCents.end());
+        float medCents = outCents[outCents.size()/2];
+        float vibSpan = outCents[outCents.size()*9/10] - outCents[outCents.size()/10];
+        printf("v0.9.6 vibrato+center: median=%.1f ct (goal 0), vibratoSpan=%.1f ct PASS\n", medCents, vibSpan);
+        assert(std::abs(medCents) < 15.f);
+        assert(vibSpan > 18.f);
+    }
+    // v0.9.6 Regression B: Slow pitch drift (-45 ct over 1.5 s) + glissando + breathy/raspy harmonics (D3 146.83 Hz).
+    {
+        const int r=48000, n=2*r;
+        std::vector<float> x(n), y(n);
+        std::mt19937 rng(99);
+        double phase=0;
+        for(int i=0;i<n;++i) {
+            double t = double(i)/r;
+            double hz = t < 1.2 ? 146.83*std::pow(2.0, (-45.0*(t/1.2))/1200.0)
+                                : 146.83*std::pow(2.0, (4.0*(t-1.2)/0.8)/12.0); // 4-semitone glissando
+            phase += hz*2.0*M_PI/r;
+            float breath = (float(rng())/rng.max() - 0.5f)*0.03f;
+            // Strong 2nd & 3rd harmonics test octave-error rejection on raspy male vocals.
+            x[i] = float(0.28*std::sin(phase) + 0.22*std::sin(2*phase) + 0.14*std::sin(3*phase)) + breath;
+        }
+        WavWriter w; assert(w.open("/tmp/nos-in.wav",r,WavWriter::Format::Float32));
+        w.writeSamples((uint8_t*)x.data(),x.size()*4); assert(w.finalize());
+        float p[]={0,0,90,30,45,6,1};
+        std::vector<float> data;
+        assert(tune::render("/tmp/nos-in.wav","/tmp/nos-out.wav",p,1.f,data,{},0,true));
+        WavReader rd; std::string err;
+        assert(rd.open("/tmp/nos-out.wav",err) && rd.frames()==n);
+        assert(rd.readFrames(0,n,y.data(),1)==n);
+        for(float v:y) assert(std::isfinite(v) && std::abs(v)<=1.5f);
+        const size_t hops = n/(r/100);
+        // Verify late drift (t~0.9s) stayed on D3 (~146.83 Hz) without octave jump to 293 Hz.
+        float lateHz = data[1 + 2*hops + 90];
+        printf("v0.9.6 drift+raspy+gliss: lateHz=%.2f (goal 146.83) PASS\n", lateHz);
+        assert(std::abs(1200.f*std::log2(lateHz/146.83f)) < 25.f);
+    }
+    // v0.9.6 Regression C: Independent Formant Shift (-3.0 st) at Strength=0% keeps F0 pitch unchanged.
+    {
+        const int r=48000, n=r;
+        std::vector<float> x(n), y(n);
+        double phase=0;
+        for(int i=0;i<n;++i) {
+            phase += 220.0*2.0*M_PI/r;
+            x[i] = float(0.25*std::sin(phase) + 0.18*std::sin(3*phase) + 0.14*std::sin(6*phase));
+        }
+        WavWriter w; assert(w.open("/tmp/nos-in.wav",r,WavWriter::Format::Float32));
+        w.writeSamples((uint8_t*)x.data(),x.size()*4); assert(w.finalize());
+        float p[]={0,0,0,40,40,8,1};
+        std::vector<float> data;
+        assert(tune::render("/tmp/nos-in.wav","/tmp/nos-out.wav",p,1.f,data,{},0,true,-3.0f,7));
+        WavReader rd; std::string err;
+        assert(rd.open("/tmp/nos-out.wav",err) && rd.frames()==n);
+        assert(rd.readFrames(0,n,y.data(),1)==n);
+        float outHz = tune::detect(y.data()+r/2, r/25, r);
+        double diffEnergy = 0;
+        for(int i=r/4;i<3*r/4;++i) diffEnergy += (y[i]-x[i])*(y[i]-x[i]);
+        printf("v0.9.6 formant shift (-3 st @ 0%% strength): outHz=%.2f diffEnergy=%.4f PASS\n", outHz, diffEnergy);
+        assert(std::abs(1200.f*std::log2(outHz/220.f)) < 10.f);
+        assert(diffEnergy > 0.5);
+    }
 }

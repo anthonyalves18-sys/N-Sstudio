@@ -58,6 +58,9 @@ import org.paw.app.model.parseEffectCatalog
 import org.paw.app.model.trimmedLeft
 import org.paw.app.model.trimmedRight
 import org.paw.app.model.importTake
+import org.paw.app.model.shiftSlotsOnInsert
+import org.paw.app.model.shiftSlotsOnMove
+import org.paw.app.model.shiftSlotsOnRemove
 import org.paw.app.model.withFades
 
 /** Transport poll interval; also the reconciliation loop's cadence. */
@@ -649,14 +652,40 @@ class SongController(
         )
     }
 
+    private fun syncAutomation(track: Track) {
+        val lanes = track.automation.filter { it.points.isNotEmpty() }
+        if (lanes.isEmpty()) {
+            Engine.setTrackAutomation(gen, track.id, IntArray(0), IntArray(0), IntArray(0), IntArray(0), LongArray(0), FloatArray(0))
+            return
+        }
+        val total = lanes.sumOf { it.points.size }
+        val kinds = IntArray(lanes.size) { lanes[it].kind }
+        val slots = IntArray(lanes.size) { lanes[it].slot }
+        val ports = IntArray(lanes.size) { lanes[it].port }
+        val counts = IntArray(lanes.size) { lanes[it].points.size }
+        val frames = LongArray(total)
+        val values = FloatArray(total)
+        var off = 0
+        for (lane in lanes) {
+            for (pt in lane.points) {
+                frames[off] = pt.frame
+                values[off] = pt.value
+                off++
+            }
+        }
+        Engine.setTrackAutomation(gen, track.id, kinds, slots, ports, counts, frames, values)
+    }
+
     private fun syncAllToEngine() {
         for (t in song.tracks) {
             syncParams(t)
             syncClips(t)
             syncChain(t)
+            syncAutomation(t)
         }
         syncParams(song.master)
         syncChain(song.master)
+        syncAutomation(song.master)
     }
 
     /** Pushes only the slices that differ. A clip sync re-primes the ring
@@ -664,8 +693,9 @@ class SongController(
      *  re-push is audible. */
     private fun syncDiff(prev: Track?, next: Track) {
         if (prev == null || !paramsMatch(prev, next)) syncParams(next)
-        if (next.id != MASTER_TRACK_ID && (prev?.clips != next.clips || prev?.pitchRegions != next.pitchRegions)) syncClips(next)
+        if (next.id != MASTER_TRACK_ID && (prev?.clips != next.clips || prev.pitchRegions != next.pitchRegions)) syncClips(next)
         if (prev?.effects != next.effects) syncChain(next)
+        if (prev?.automation != next.automation || prev.effects != next.effects) syncAutomation(next)
     }
 
     /** Exactly the fields setTrackParams pushes, including the routing that
@@ -1213,11 +1243,15 @@ class SongController(
         val keepTune = track.effects.firstOrNull()?.pluginId==TUNE && chain.none { it.pluginId==TUNE }
         val slots = if(keepTune) track.effects.take(1)+chain else chain
         if (slots == track.effects) return true
+        val prependedTune = track.effects.firstOrNull()?.pluginId != TUNE &&
+            slots.firstOrNull()?.pluginId == TUNE && slots.drop(1) == track.effects
         val updated = track.copy(followKey=keepTune && track.followKey,
-            effects = slots.map { it.copy(values = it.values.toList()) })
+            effects = slots.map { it.copy(values = it.values.toList()) },
+            automation = if (prependedTune) track.automation.shiftSlotsOnInsert(0) else track.automation)
         pushUndo()
         commit(song.withTrack(updated))
         syncChain(updated)
+        if (prependedTune) syncAutomation(updated)
         return true
     }
 
@@ -1238,9 +1272,13 @@ class SongController(
     fun removeEffect(trackId: Int, index: Int) {
         val track = song.track(trackId) ?: return
         pushUndo()
-        val updated = track.copy(effects = track.effects.filterIndexed { i, _ -> i != index })
+        val updated = track.copy(
+            effects = track.effects.filterIndexed { i, _ -> i != index },
+            automation = track.automation.shiftSlotsOnRemove(index),
+        )
         commit(song.withTrack(updated))
         syncChain(updated)
+        syncAutomation(updated)
     }
 
     /** Move a chain slot one step; rebuilds the chain (brief state reset). */
@@ -1252,9 +1290,13 @@ class SongController(
         pushUndo()
         val effects = track.effects.toMutableList()
         effects[index] = effects[to].also { effects[to] = effects[index] }
-        val updated = track.copy(effects = effects)
+        val updated = track.copy(
+            effects = effects,
+            automation = track.automation.shiftSlotsOnMove(index, to),
+        )
         commit(song.withTrack(updated))
         syncChain(updated)
+        syncAutomation(updated)
     }
 
     /** Live bypass / wet-dry: writes the running chain slot, no rebuild.
@@ -1813,10 +1855,12 @@ class SongController(
                 try {
                     if(!dry) for(t in candidate.tracks) {
                         val fx=t.effects.firstOrNull()?.takeIf {it.pluginId==TUNE} ?: continue
-                        if(snapshot.track(t.id)?.effects?.firstOrNull()==fx) continue
+                        val prevTrack=snapshot.track(t.id)
+                        if(prevTrack?.effects?.firstOrNull()==fx && prevTrack.pitchRegions==t.pitchRegions) continue
                         for(take in t.clips.map {it.take}.distinct()) {
                             paths.remove(t.id to take)
-                            if(fx.bypass || fx.mix==0f || (fx.values[2]==0f && t.pitchRegions.isEmpty())) continue
+                            val hasFormant=kotlin.math.abs(fx.values.getOrElse(7) { 0f }) > 0.01f
+                            if(fx.bypass || fx.mix==0f || (fx.values[2]==0f && !hasFormant && t.pitchRegions.isEmpty())) continue
                             val file=File.createTempFile("tuned-", ".wav",dir)
                             temp.add(file)
                             val job=kotlinx.coroutines.currentCoroutineContext()
@@ -1920,5 +1964,28 @@ class SongController(
             track.effects.map { it.bypass }.toBooleanArray(),
             track.effects.map { it.mix }.toFloatArray(),
         )
+        val lanes = track.automation.filter { it.points.isNotEmpty() }
+        if (lanes.isNotEmpty()) {
+            val total = lanes.sumOf { it.points.size }
+            val frames = LongArray(total)
+            val values = FloatArray(total)
+            var off = 0
+            for (lane in lanes) {
+                for (pt in lane.points) {
+                    frames[off] = pt.frame
+                    values[off] = pt.value
+                    off++
+                }
+            }
+            Engine.mixdownSetTrackAutomation(
+                isMaster,
+                IntArray(lanes.size) { lanes[it].kind },
+                IntArray(lanes.size) { lanes[it].slot },
+                IntArray(lanes.size) { lanes[it].port },
+                IntArray(lanes.size) { lanes[it].points.size },
+                frames,
+                values,
+            )
+        }
     }
 }

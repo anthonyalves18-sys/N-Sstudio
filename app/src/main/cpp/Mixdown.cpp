@@ -91,16 +91,37 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
             return nullptr;
         });
 
+        constexpr int kAutoStep = 256;
         for (TrackState& st : states) {
             const MixdownTrack& t = *st.model;
             if (t.mute || (anySolo && !t.solo)) continue;
-            if (st.chain) st.chain->process(st.buf.data(), frames);
-            applyGainPan(st.buf.data(), frames, t.gain, t.pan);
+            if (t.automation.lanes.empty()) {
+                if (st.chain) st.chain->process(st.buf.data(), frames);
+                applyGainPan(st.buf.data(), frames, t.gain, t.pan);
+            } else {
+                for (int off = 0; off < frames; off += kAutoStep) {
+                    const int n = std::min(kAutoStep, frames - off);
+                    float g = t.gain, p = t.pan;
+                    applyAutomationAt(&t.automation, pos + off, g, p, st.chain.get());
+                    if (st.chain) st.chain->process(st.buf.data() + off * 2, n);
+                    applyGainPan(st.buf.data() + off * 2, n, g, p);
+                }
+            }
             for (int i = 0; i < frames * 2; ++i) mixBuf[i] += st.buf[i];
         }
 
-        if (masterChain) masterChain->process(mixBuf.data(), frames);
-        applyGainPan(mixBuf.data(), frames, master.gain, master.pan);
+        if (master.automation.lanes.empty()) {
+            if (masterChain) masterChain->process(mixBuf.data(), frames);
+            applyGainPan(mixBuf.data(), frames, master.gain, master.pan);
+        } else {
+            for (int off = 0; off < frames; off += kAutoStep) {
+                const int n = std::min(kAutoStep, frames - off);
+                float g = master.gain, p = master.pan;
+                applyAutomationAt(&master.automation, pos + off, g, p, masterChain.get());
+                if (masterChain) masterChain->process(mixBuf.data() + off * 2, n);
+                applyGainPan(mixBuf.data() + off * 2, n, g, p);
+            }
+        }
 
         // Master mute is applied here, on the samples, and nowhere else, so
         // there is only ever one mute rule.

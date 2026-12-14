@@ -850,7 +850,6 @@ void testInPlace() {
         inR[i] = noise(rng);
     }
 
-    // Non-default settings so every code path is doing something.
     const std::vector<std::vector<std::pair<unsigned long, float>>> params = {
             {{0, 9.0f}, {1, -6.0f}, {2, 2500.0f}, {3, 6.0f}},
             {{0, -24.0f}, {1, 6.0f}, {2, 3.0f}, {3, 150.0f}, {4, 6.0f}},
@@ -860,7 +859,13 @@ void testInPlace() {
             {{0, -30.0f}, {1, 2.0f}, {2, 50.0f}, {3, 120.0f}},
             {{0, -12.0f}, {1, -3.0f}, {2, 60.0f}},
             {{0, 1.0f}, {1, 900.0f}, {2, 4.0f}},
-            {{3, 6.f}}, {{0,6000.f}}, {{0,9.f}}};
+            {{3, 6.f}}, {{0,6000.f}}, {{0,9.f}},
+            {{0, 2800.f}, {1, 3.f}, {2, -9.f}, {3, -30.f}, {6, 80.f}},
+            {{0, 75.f}, {3, 70.f}, {4, 65.f}, {7, 12.f}},
+            {{0, 50.f}, {1, 60.f}, {2, 70.f}, {3, 60.f}},
+            {{0, 18.f}, {1, 10.f}, {2, 35.f}, {3, 85.f}, {5, 55.f}},
+            {{0, -2.5f}, {1, 70.f}, {2, 2.f}},
+            {{2, -24.f}, {3, 4.f}, {5, -24.f}, {6, 4.f}, {8, -24.f}, {9, 4.f}}};
 
     for (unsigned long i = 0; i < kPawBuiltinCount; ++i) {
         const LADSPA_Descriptor* d = pawBuiltinDescriptor(i);
@@ -882,6 +887,118 @@ void testInPlace() {
     }
 }
 
+void testVocalProductionFx() {
+    const unsigned long rate = 48000;
+    const size_t frames = rate;
+    // 1. Dynamic EQ: quiet 3 kHz tone passes near-unity; loud 3 kHz tone gets dynamically attenuated.
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(11);
+        auto runLevel = [&](float amp) {
+            std::vector<float> in = sine(frames, 3000.f, static_cast<float>(rate), amp);
+            std::vector<float> oL(frames), oR(frames);
+            Fx fx(d, rate);
+            fx.set(0, 3000.f); fx.set(1, 2.5f); fx.set(2, -12.f);
+            fx.set(3, -24.f); fx.set(4, 3.f); fx.set(5, 60.f); fx.set(6, 90.f);
+            fx.activate();
+            fx.process(in.data(), in.data(), oL.data(), oR.data(), frames, 128);
+            return 20.f * std::log10(std::max(1e-9f, rms(oL, frames / 2, frames) / rms(in, frames / 2, frames)));
+        };
+        const float quietDb = runLevel(0.01f);
+        const float loudDb = runLevel(0.5f);
+        check(std::fabs(quietDb) < 0.8f, "nos_dyneq: quiet below threshold stays near unity (%+.2f dB)", quietDb);
+        check(loudDb < -4.5f, "nos_dyneq: loud above threshold attenuates (%+.2f dB < -4.5)", loudDb);
+    }
+    // 2. Resonance Suppressor: reduces prominent narrowband 2.8 kHz resonance while preserving broadband noise.
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(12);
+        std::vector<float> noise = noiseBuf(frames, 0.12f, 71);
+        std::vector<float> spike = sine(frames, 2800.f, static_cast<float>(rate), 0.45f);
+        std::vector<float> resonant(frames);
+        for (size_t i = 0; i < frames; ++i) resonant[i] = noise[i] + spike[i];
+        std::vector<float> outNoiseL(frames), outNoiseR(frames), outResL(frames), outResR(frames);
+        Fx fxN(d, rate);
+        fxN.set(0, 85.f); fxN.set(1, 300.f); fxN.set(2, 9000.f); fxN.set(3, 75.f); fxN.set(4, 70.f); fxN.set(7, 14.f);
+        fxN.activate();
+        fxN.process(noise.data(), noise.data(), outNoiseL.data(), outNoiseR.data(), frames, 128);
+
+        Fx fxR(d, rate);
+        fxR.set(0, 85.f); fxR.set(1, 300.f); fxR.set(2, 9000.f); fxR.set(3, 75.f); fxR.set(4, 70.f); fxR.set(7, 14.f);
+        fxR.activate();
+        fxR.process(resonant.data(), resonant.data(), outResL.data(), outResR.data(), frames, 128);
+
+        const float noiseDeltaDb = 20.f * std::log10(rms(outNoiseL, frames / 2, frames) / rms(noise, frames / 2, frames));
+        const float resDeltaDb = 20.f * std::log10(rms(outResL, frames / 2, frames) / rms(resonant, frames / 2, frames));
+        check(noiseDeltaDb > -2.5f, "nos_soothe: broadband noise not dulled (%+.2f dB > -2.5)", noiseDeltaDb);
+        check(resDeltaDb < -3.0f, "nos_soothe: prominent 2.8 kHz resonance reduced (%+.2f dB < -3.0)", resDeltaDb);
+    }
+    // 3. Harmonic Exciter: generates upper harmonics from 3 kHz tone while remaining finite and gain-compensated.
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(13);
+        std::vector<float> in = sine(frames, 3000.f, static_cast<float>(rate), 0.35f);
+        std::vector<float> outL(frames), outR(frames);
+        Fx fx(d, rate);
+        fx.set(0, 70.f); fx.set(1, 80.f); fx.set(2, 80.f); fx.set(3, 50.f);
+        fx.activate();
+        fx.process(in.data(), in.data(), outL.data(), outR.data(), frames, 128);
+        // Project onto 6 kHz (2nd harmonic of 3 kHz) via DFT bin
+        double c = 0, s = 0;
+        for (size_t i = frames / 2; i < frames; ++i) {
+            double ph = 2.0 * 3.14159265358979 * 6000.0 * i / rate;
+            c += outL[i] * std::cos(ph); s += outL[i] * std::sin(ph);
+        }
+        const double h2 = 2.0 * std::hypot(c, s) / (frames / 2);
+        check(h2 > 0.002 && allFinite(outL), "nos_air: generates 6 kHz harmonic sheen (amp %.5f)", h2);
+    }
+    // 4. Vocal Doubler: adds stereo width (L != R) while preserving strong mono compatibility.
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(14);
+        std::vector<float> in = noiseBuf(frames, 0.25f, 83);
+        std::vector<float> outL(frames), outR(frames);
+        Fx fx(d, rate);
+        fx.set(0, 18.f); fx.set(1, 10.f); fx.set(2, 30.f); fx.set(3, 85.f); fx.set(4, 12000.f); fx.set(5, 65.f);
+        fx.activate();
+        fx.process(in.data(), in.data(), outL.data(), outR.data(), frames, 128);
+        std::vector<float> side(frames), monoSum(frames);
+        for (size_t i = 0; i < frames; ++i) {
+            side[i] = 0.5f * (outL[i] - outR[i]);
+            monoSum[i] = 0.5f * (outL[i] + outR[i]);
+        }
+        const float inRms = rms(in, frames / 2, frames);
+        const float sideRatio = rms(side, frames / 2, frames) / inRms;
+        const float monoRatio = rms(monoSum, frames / 2, frames) / inRms;
+        check(sideRatio > 0.15f, "nos_doubler: creates stereo width (side/in ratio %.3f)", static_cast<double>(sideRatio));
+        check(monoRatio > 0.85f, "nos_doubler: mono sum stays coherent (ratio %.3f)", static_cast<double>(monoRatio));
+    }
+    // 5. Formant Shifter: shift=0 is unity; negative shift tilts spectral balance darker.
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(15);
+        std::vector<float> hi = sine(frames, 2900.f, static_cast<float>(rate), 0.3f);
+        std::vector<float> out0L(frames), out0R(frames), outDarkL(frames), outDarkR(frames);
+        Fx fx0(d, rate); fx0.activate();
+        fx0.process(hi.data(), hi.data(), out0L.data(), out0R.data(), frames, 128);
+        check(maxDiff(hi, out0L) == 0.0f, "nos_formant: 0 st default is bit-exact unity");
+        Fx fxDark(d, rate); fxDark.set(0, -4.f); fxDark.set(1, 80.f); fxDark.activate();
+        fxDark.process(hi.data(), hi.data(), outDarkL.data(), outDarkR.data(), frames, 128);
+        const float darkDb = 20.f * std::log10(rms(outDarkL, frames / 2, frames) / rms(hi, frames / 2, frames));
+        check(darkDb < -1.5f, "nos_formant: -4 st darkens 2.9 kHz formant (%+.2f dB)", darkDb);
+    }
+    // 6. Multiband Dynamics: compresses loud high band independently without affecting quiet low band.
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(16);
+        std::vector<float> low = sine(frames, 120.f, static_cast<float>(rate), 0.04f);
+        std::vector<float> high = sine(frames, 5000.f, static_cast<float>(rate), 0.6f);
+        std::vector<float> outLowL(frames), outLowR(frames), outHighL(frames), outHighR(frames);
+        Fx fxL(d, rate); fxL.set(2, -12.f); fxL.set(3, 6.f); fxL.set(8, -24.f); fxL.set(9, 6.f); fxL.activate();
+        fxL.process(low.data(), low.data(), outLowL.data(), outLowR.data(), frames, 128);
+        Fx fxH(d, rate); fxH.set(2, -12.f); fxH.set(3, 6.f); fxH.set(8, -24.f); fxH.set(9, 6.f); fxH.activate();
+        fxH.process(high.data(), high.data(), outHighL.data(), outHighR.data(), frames, 128);
+        const float lowDb = 20.f * std::log10(rms(outLowL, frames / 2, frames) / rms(low, frames / 2, frames));
+        const float highDb = 20.f * std::log10(rms(outHighL, frames / 2, frames) / rms(high, frames / 2, frames));
+        check(std::fabs(lowDb) < 0.8f, "nos_mbcomp: quiet 120 Hz band passes near unity (%+.2f dB)", lowDb);
+        check(highDb < -6.0f, "nos_mbcomp: loud 5 kHz band compressed independently (%+.2f dB < -6)", highDb);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -897,6 +1014,7 @@ int main() {
     testGate();
     testLimiter();
     testFilter();
+    testVocalProductionFx();
     testDenormalFlush();
     testInPlace();
 

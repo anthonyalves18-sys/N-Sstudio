@@ -301,6 +301,16 @@ void EffectChain::setUnitState(size_t unitIdx, bool bypass, float mix) {
     unit.wetTarget.store(bypass ? 0.0f : clamped, std::memory_order_relaxed);
 }
 
+void EffectChain::setUnitMix(size_t unitIdx, float mix) {
+    auto slot = std::find_if(mUnits.begin(),mUnits.end(),[unitIdx](const auto& u){ return u->sourceIndex == unitIdx; });
+    if (slot == mUnits.end()) return;
+    EffectUnit& unit = **slot;
+    const float clamped = std::min(std::max(mix, 0.0f), 1.0f);
+    unit.mix.store(clamped, std::memory_order_relaxed);
+    unit.wetTarget.store(unit.bypass.load(std::memory_order_relaxed) ? 0.0f : clamped,
+                         std::memory_order_relaxed);
+}
+
 bool EffectChain::settled(const EffectUnit& unit) {
     if (unit.wet != unit.wetTarget.load(std::memory_order_relaxed)) return false;
     for (size_t ci = 0; ci < unit.controlValues.size(); ++ci) {

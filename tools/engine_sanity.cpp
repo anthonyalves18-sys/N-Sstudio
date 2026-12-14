@@ -599,6 +599,57 @@ static void testCrashRecovery() {
           "valid header with trailing bytes keeps its declared length");
 }
 
+static void testMixdownAutomation() {
+    const std::string take = "/tmp/ov_auto_take.wav";
+    const std::string out = "/tmp/ov_auto_mix.wav";
+    const int sr = 48000;
+    const int len = sr; // 1.0 s constant 440 Hz tone
+    std::vector<int16_t> pcm(len);
+    for (int i = 0; i < len; ++i)
+        pcm[i] = static_cast<int16_t>(std::lround(12000.0 * std::sin(2.0 * 3.14159265 * 440.0 * i / sr)));
+    WavWriter w;
+    w.open(take, sr, WavWriter::Format::I16, 1);
+    w.writeSamples(reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * 2);
+    w.finalize();
+
+    MixdownTrack t;
+    t.id = 1;
+    t.gain = 1.0f;
+    t.pan = 0.0f;
+    t.clips.push_back({take, 0, len, 0, 0, 0});
+    AutoLaneC gainLane;
+    gainLane.kind = kAutoGain;
+    gainLane.points = {{0, 0.2f}, {sr, 1.0f}};
+    AutoLaneC panLane;
+    panLane.kind = kAutoPan;
+    panLane.points = {{0, -1.0f}, {sr, 1.0f}};
+    t.automation.lanes.push_back(gainLane);
+    t.automation.lanes.push_back(panLane);
+
+    MixdownTrack master;
+    master.id = -1;
+    SampleBank bank;
+    HitList hits;
+    const std::string err = renderMixdown({t}, master, bank, hits, sr, out);
+    check(err.empty(), "mixdown with automation renders: " + err);
+
+    WavReader r;
+    std::string rerr;
+    check(r.open(out, rerr), "automated mixdown opens");
+    std::vector<float> early(4800 * 2), late(4800 * 2);
+    r.readFrames(2400, 4800, early.data(), 2);
+    r.readFrames(40000, 4800, late.data(), 2);
+    double eL = 0, eR = 0, lL = 0, lR = 0;
+    for (int i = 0; i < 4800; ++i) {
+        eL += early[2 * i] * early[2 * i];
+        eR += early[2 * i + 1] * early[2 * i + 1];
+        lL += late[2 * i] * late[2 * i];
+        lR += late[2 * i + 1] * late[2 * i + 1];
+    }
+    check(lL + lR > (eL + eR) * 8.0, "gain automation ramps energy cleanly");
+    check(eL > eR * 10.0 && lR > lL * 10.0, "pan automation sweeps left-to-right cleanly");
+}
+
 int main() {
     testWavRoundTrip();
     testCrashRecovery();
@@ -611,6 +662,7 @@ int main() {
     testPanLaw();
     testMixdown();
     testMixdownHits();
+    testMixdownAutomation();
     printf(gFailures ? "\n== %d FAILURE(S) ==\n" : "\n== ALL PASS ==\n", gFailures);
     return gFailures ? 1 : 0;
 }

@@ -13,8 +13,8 @@ android {
         applicationId = "com.anthonyalves.nosstudio"
         minSdk = 31
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.9.5"
+        versionCode = 15
+        versionName = "0.9.6"
 
         // arm64-v8a only; widen before a wider release.
         ndk { abiFilters += "arm64-v8a" }

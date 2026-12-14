@@ -786,5 +786,189 @@ class EngineerTest {
         assertTrue("Should cover pitch hotspot around 78 s",spans.any { it.covers(78L*RATE,79L*RATE) })
         assertTrue("Should cover climax/clipping hotspot around 140 s",spans.any { it.covers(140L*RATE,141L*RATE) })
     }
+
+    // --- v0.9.6 Vocal Production, Individual Pitch Editing, Automation & Analysis Tests ---
+
+    @Test fun v096_aiIndividualPitchEditingSharedTakeSafetyAndRollback()=runBlocking {
+        // Clip 7 uses take "voice.wav" [0..48000); split clip 8 uses disjoint [48000..96000) within 2 s fixture.
+        val splitSong=Song("vocal",tracks=listOf(Track(1,"Lead",
+            clips=listOf(Clip(7,"voice.wav",0,48000,0),Clip(8,"voice.wav",48000,48000,48000)),
+            effects=listOf(Effect(TUNE,tuningPlugin.ports.map {it.def})))))
+        var calls=0
+        val provider=Provider { _, _, _ ->
+            if(++calls==1) Answer(obj("verdict" to "keep","assessment" to "Sustained note at 0.2-0.8s is 40 cents flat",
+                "strategy" to "Lock individual note on clip 7 to A3 (MIDI 57) with 95% strength and shift formants -1.2 st",
+                "remaining" to "",
+                "edits" to JSONArray()
+                    .put(obj("op" to "pitch_set","track" to 1,"slot" to 7,"plugin" to "","port" to 95,
+                        "value" to 57.0,"start" to 0.2,"end" to 0.8,"aux" to 80,"reason" to "Fix flat note"))
+                    .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 7,
+                        "value" to -1.2,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Darker intimate formant")),
+                "regions" to JSONArray()),300,60)
+            else response("accept")
+        }
+        val pitchBounce=Bounce { s, f, _ ->
+            val hasEdit=s.tracks.single().pitchRegions.isNotEmpty()
+            tone(f,if(hasEdit) 0.85f else 1.0f)
+        }
+        val session=SessionRunner(splitSong,catalog,Brief(Mission.Mix,"Dark intimate alt-rock",null,false),
+            Budget(Limits(requests=6,passes=1),provider),dir,pitchBounce,{}).run()
+        val after=session.versions.last().song
+        val region=after.tracks.single().pitchRegions.single()
+        assertEquals("voice.wav",region.take)
+        assertEquals((0.2*RATE).roundToLong(),region.start)
+        assertEquals((0.8*RATE).roundToLong(),region.end)
+        assertEquals(57f,region.midi)
+        assertEquals(95,region.strength)
+        assertEquals(80,region.smoothMs)
+        assertEquals(-1.2f,after.tracks.single().effects.single().values[7])
+        // Snapshot restore and selective rollback handle pitchRegions cleanly.
+        assertEquals(splitSong,restoreMix(after,splitSong,catalog))
+        val rollbacks=rejections(splitSong,after,after,catalog)
+        assertTrue(rollbacks.any { it.first.contains("pitch edits") })
+        // Locked Vocal Tune blocks pitch_set cleanly.
+        val lockedRes=proposeTransactional(splitSong,JSONArray().put(
+            obj("op" to "pitch_set","track" to 1,"slot" to 7,"plugin" to "","port" to 90,
+                "value" to 57.0,"start" to 0.2,"end" to 0.8,"aux" to 70,"reason" to "Locked test")
+        ),catalog,false,true)
+        assertEquals(splitSong,lockedRes.song)
+        assertTrue(lockedRes.rejected.single().contains("Vocal Tune is locked"))
+        // Duplicate clip sharing overlapping source frames blocks unintended edit to unrelated occurrence.
+        val dupSong=splitSong.withTrack(splitSong.tracks.single().copy(
+            clips=listOf(Clip(7,"voice.wav",0,96000,0),Clip(9,"voice.wav",0,96000,192000))))
+        val dupRes=proposeTransactional(dupSong,JSONArray().put(
+            obj("op" to "pitch_set","track" to 1,"slot" to 7,"plugin" to "","port" to 90,
+                "value" to 57.0,"start" to 0.3,"end" to 1.1,"aux" to 70,"reason" to "Collision test")
+        ),catalog,false,false)
+        assertEquals(dupSong,dupRes.song)
+        assertTrue(dupRes.rejected.single().contains("overlaps shared take"))
+    }
+
+    @Test fun v096_flatDefaultPluginGuardRejectsUnconfiguredEqAndRepairs()=runBlocking {
+        val dynEq=PluginInfo("builtin:nos_dyneq","Dynamic EQ",true,listOf(
+            PluginPort("Frequency (Hz)",3556f,20f,20000f,true,false,false),
+            PluginPort("Q",2.19f,0.4f,12f,true,false,false),
+            PluginPort("Max Gain (dB)",0f,-18f,12f,false,false,false),
+            PluginPort("Threshold (dB)",-30f,-60f,0f,false,false,false),
+            PluginPort("Attack (ms)",7f,0.5f,100f,true,false,false),
+            PluginPort("Release (ms)",70f,10f,500f,true,false,false),
+            PluginPort("Response (%)",50f,0f,100f,false,false,false),
+            PluginPort("Output (dB)",0f,-12f,12f,false,false,false),
+        ))
+        var calls=0
+        val prompts=mutableListOf<String>()
+        val provider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            when(++calls) {
+                // Attempt 1: adds flat/default-only Dynamic EQ (Max Gain still 0 dB!) -> must be rolled back!
+                1 -> Answer(obj("verdict" to "keep","assessment" to "Harsh at 3 kHz","strategy" to "Add Dynamic EQ",
+                    "remaining" to "","edits" to JSONArray().put(edit("add",0.0,plugin=dynEq.id)),
+                    "regions" to JSONArray()),300,40)
+                // Attempt 2 (repair): adds Dynamic EQ AND configures Max Gain = -6 dB!
+                2 -> Answer(obj("verdict" to "keep","assessment" to "Configuring Dynamic EQ cut","strategy" to "Cut 3 kHz dynamically",
+                    "remaining" to "","edits" to JSONArray()
+                        .put(edit("add",0.0,plugin=dynEq.id))
+                        .put(obj("op" to "set","track" to 1,"slot" to 0,"plugin" to dynEq.id,"port" to 2,"value" to -6.0,"reason" to "Tame harshness")),
+                    "regions" to JSONArray()),300,50)
+                else -> response("accept")
+            }
+        }
+        val session=SessionRunner(song,catalog+dynEq,Brief(Mission.Mix,"Smooth vocal",null,true),
+            Budget(Limits(requests=6,passes=1),provider),dir,bounce,{}).run()
+        assertEquals(3,calls)
+        assertTrue(prompts[1].contains("flat/default-only"))
+        val appliedFx=session.versions.last().song.tracks.single().effects.single()
+        assertEquals(dynEq.id,appliedFx.pluginId)
+        assertEquals(-6f,appliedFx.values[2])
+    }
+
+    @Test fun v096_automationPersistenceInterpolationSlotRemapAndRollback()=runBlocking {
+        val reverb=PluginInfo("builtin:paw_reverb","PAW Reverb",true,listOf(
+            PluginPort("Size (%)",50f,0f,100f,false,false,false),
+            PluginPort("Damping (%)",50f,0f,100f,false,false,false),
+            PluginPort("Pre-delay (ms)",0f,0f,200f,false,false,false),
+            PluginPort("Mix (%)",25f,0f,100f,false,false,false),
+        ))
+        val edits=JSONArray()
+            .put(edit("add",0.0,plugin=reverb.id))
+            .put(obj("op" to "auto_set","track" to 1,"slot" to 0,"plugin" to "gain","port" to 0,"value" to 0.7,"start" to 0.0,"end" to 0.0,"aux" to 0.0,"reason" to "Intimate verse"))
+            .put(obj("op" to "auto_set","track" to 1,"slot" to 0,"plugin" to "gain","port" to 0,"value" to 1.0,"start" to 2.0,"end" to 0.0,"aux" to 0.0,"reason" to "Chorus lift"))
+            .put(obj("op" to "auto_set","track" to 1,"slot" to 0,"plugin" to "wet","port" to -1,"value" to 0.15,"start" to 0.0,"end" to 0.0,"aux" to 0.0,"reason" to "Dry verse"))
+            .put(obj("op" to "auto_set","track" to 1,"slot" to 0,"plugin" to "wet","port" to -1,"value" to 0.55,"start" to 2.0,"end" to 0.0,"aux" to 0.0,"reason" to "Lush chorus"))
+        val out=proposeTransactional(song,edits,catalog+reverb,false,true)
+        assertTrue(out.rejected.isEmpty())
+        val track=out.song.tracks.single()
+        assertEquals(2,track.automation.size)
+        val gainLane=track.automation.single { it.kind==AUTO_GAIN }
+        assertEquals(0.85f,gainLane.evaluate(RATE.toLong())!!,0.005f)
+        // JSON round-trip preserves automation and migrates legacy 7-port Tune effects cleanly.
+        val roundTripped=songFromJson(out.song.toJson())
+        assertEquals(out.song.tracks.single().automation,roundTripped.tracks.single().automation)
+        val legacyTuneJson=obj("plugin" to TUNE,"values" to JSONArray(listOf(0,0,85,45,40,8,1)),"bypass" to false,"mix" to 1.0)
+        assertEquals(8,effectFromJson(legacyTuneJson).values.size)
+        assertEquals(0f,effectFromJson(legacyTuneJson).values[7])
+        // Inserting an effect ahead of Reverb shifts Reverb's wet automation slot from 0 -> 1.
+        val shifted=proposeTransactional(out.song,JSONArray().put(edit("add",0.0,plugin=plugin.id)),catalog+reverb,false,true).song
+        assertEquals(1,shifted.tracks.single().automation.single { it.kind==AUTO_FX_WET }.slot)
+        // Restore and selective rollback cover automation.
+        assertEquals(song,restoreMix(out.song,song,catalog+reverb))
+        assertTrue(rejections(song,out.song,out.song,catalog+reverb).any { it.first.contains("automation") })
+    }
+
+    @Test fun v096_spectralResonanceStereoAndNoteSegmentationMeasurements()=runBlocking {
+        // Synthesize stereo signal with a sharp 2800 Hz resonance + slight L/R stereo width.
+        val f=File(dir,"resonant.wav")
+        val data=ByteBuffer.allocate(96000*4+44).order(ByteOrder.LITTLE_ENDIAN)
+        data.put(wavHeader(96000*4,48000,2))
+        val rng=java.util.Random(42)
+        repeat(96000) { i ->
+            val n=(rng.nextDouble()*2.0-1.0)*0.05
+            val res=0.35*sin(2*PI*2800.0*i/48000.0)
+            val l=((n+res)*32767).roundToInt().coerceIn(-32767,32767).toShort()
+            val r=((n*0.5+res*0.8)*32767).roundToInt().coerceIn(-32767,32767).toShort()
+            data.putShort(l); data.putShort(r)
+        }
+        f.writeBytes(data.array())
+        val m=measure(f)
+        val j=JSONObject(m.metrics)
+        assertEquals(6,j.getJSONArray("bandsDB_sub_lowMid_boxy_pres_harsh_air").length())
+        assertTrue(j.has("sideToMidDB") && j.has("monoCompatibilityLossDB") && j.has("airToMidDB"))
+        val peaks=j.getJSONArray("resonantPeaks")
+        assertTrue("Should detect 2.8 kHz resonant peak",peaks.length()>=1)
+        val topHz=peaks.getJSONObject(0).getInt("hz")
+        assertTrue("Top resonant peak ($topHz Hz) should be near 2800 Hz",topHz in 2200..3400)
+
+        // Verify note segmentation accurately detects a flat A3 (-40 ct) + sharp C4 (+35 ct) note.
+        val flatA3=(220.0*2.0.pow(-40.0/1200.0)).toFloat()
+        val sharpC4=(261.63*2.0.pow(35.0/1200.0)).toFloat()
+        val obs=List(10) { flatA3 } + List(3) { 0f } + List(10) { sharpC4 }
+        val summary=segmentPitchNotes(obs,key=0,scale=0)
+        assertEquals(2,summary.notes.size)
+        assertEquals(57,summary.notes[0].nearestMidi)
+        assertTrue("First note should be ~-40 ct flat (got ${summary.notes[0].errorCents})",summary.notes[0].errorCents in -46..-34)
+        assertEquals(60,summary.notes[1].nearestMidi)
+        assertTrue("Second note should be ~+35 ct sharp (got ${summary.notes[1].errorCents})",summary.notes[1].errorCents in 29..41)
+    }
+
+    @Test fun v096_stagedMultiPassWorkflowSeparatesPitchTonalAndCreativePasses()=runBlocking {
+        val prompts=mutableListOf<String>()
+        var calls=0
+        val provider=Provider { prompt, _, _ ->
+            prompts.add(prompt)
+            when(++calls) {
+                1 -> response("keep",edit("gain",0.88))
+                2 -> response("accept",edit("gain",0.82))
+                else -> response("accept")
+            }
+        }
+        val session=SessionRunner(song,catalog,Brief(Mission.Mix,"Julia Wolf dark shoegaze vocal",null,false),
+            Budget(Limits(requests=6,passes=2),provider),dir,bounce,{}).run()
+        assertEquals(3,calls)
+        assertTrue(prompts[0].contains("Stage A+B — Pitch & Tonal Foundation"))
+        assertTrue(prompts[1].contains("Stage C+D — Dynamics, Creative Texture & Section Automation"))
+        assertTrue(session.notes.any { it.contains("Verified ·") })
+        assertTrue(session.notes.any { it.contains("Intended strategy:") })
+        assertEquals(0.82f,session.versions.last().song.tracks.first().gain)
+    }
 }
 
