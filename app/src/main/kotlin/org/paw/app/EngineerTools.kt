@@ -12,7 +12,90 @@ internal enum class Mission(val label:String) {
 internal val categories=listOf("No adjustment necessary","Fixable through mixing","Potentially fixable through pitch correction",
     "Rerecording recommended","Rerecording strongly recommended")
 internal val commands=listOf("gain","pan","add","remove","move","bypass","wet","set",
-    "pitch_set","pitch_clear","auto_set","auto_clear")
+    "pitch_set","pitch_offset","pitch_adjust","pitch_clear","auto_set","auto_clear")
+private val pitchOps=setOf("pitch_set","pitch_offset","pitch_adjust","pitch_clear")
+private val noteIdRegex=Regex("^t(\\d+)_c(\\d+)_n(\\d+)$")
+
+internal enum class VocalEditStatus(val label:String) {
+    AppliedAndVerified("Applied and verified"),
+    AppliedNotAudioVerified("Applied but not audio-verified"),
+    SuggestedNotApplied("Suggested but not applied"),
+    BlockedByPermission("Blocked by permission"),
+    Failed("Failed"),
+}
+
+internal data class VocalEditRecord(
+    val trackId:Int,
+    val trackName:String,
+    val clipId:Int,
+    val startSec:Double,
+    val endSec:Double,
+    val originalPitch:String,
+    val newPitch:String,
+    val correctionType:String,
+    val status:VocalEditStatus,
+    val stateVerified:Boolean=false,
+    val persistenceVerified:Boolean=false,
+    val audioVerified:Boolean=false,
+    val detail:String="",
+) {
+    internal fun toJson():JSONObject = obj(
+        "trackId" to trackId,
+        "trackName" to trackName,
+        "clipId" to clipId,
+        "startSec" to startSec,
+        "endSec" to endSec,
+        "originalPitch" to originalPitch,
+        "newPitch" to newPitch,
+        "correctionType" to correctionType,
+        "status" to status.name,
+        "stateVerified" to stateVerified,
+        "persistenceVerified" to persistenceVerified,
+        "audioVerified" to audioVerified,
+        "detail" to detail,
+    )
+}
+
+internal fun vocalEditRecordFromJson(o:JSONObject):VocalEditRecord = VocalEditRecord(
+    trackId=o.optInt("trackId",-1),
+    trackName=o.optString("trackName","Vocal"),
+    clipId=o.optInt("clipId",-1),
+    startSec=o.optDouble("startSec",0.0),
+    endSec=o.optDouble("endSec",0.0),
+    originalPitch=o.optString("originalPitch","Unknown"),
+    newPitch=o.optString("newPitch","None"),
+    correctionType=o.optString("correctionType","note_target"),
+    status=runCatching { VocalEditStatus.valueOf(o.optString("status","Failed")) }.getOrDefault(VocalEditStatus.Failed),
+    stateVerified=o.optBoolean("stateVerified",false),
+    persistenceVerified=o.optBoolean("persistenceVerified",false),
+    audioVerified=o.optBoolean("audioVerified",false),
+    detail=o.optString("detail",""),
+)
+
+internal data class VocalEditExecution(
+    val trackId:Int,
+    val trackName:String,
+    val clipId:Int,
+    val take:String,
+    val startSec:Double,
+    val endSec:Double,
+    val srcStart:Long,
+    val srcEnd:Long,
+    val originalPitch:String,
+    val originalMidi:Double?,
+    val originalDriftCents:Int?,
+    val targetMidi:Float?,
+    val newPitch:String,
+    val correctionType:String,
+    val region:PitchRegion?,
+    val isClear:Boolean=false,
+    val blocked:Boolean=false,
+    val failed:Boolean=false,
+    val detail:String="",
+)
+
+private class PermissionBlockedException(message:String):IllegalArgumentException(message)
+
 private fun field(type:String)=obj("type" to type)
 private fun choice(items:List<String>)=field("string").put("enum",JSONArray(items))
 private fun record(vararg fields:Pair<String,JSONObject>)=obj("type" to "object",
@@ -78,7 +161,7 @@ private fun clipHasOverlappingSharedTake(track:Track,clip:Clip):Boolean {
 }
 
 private fun pluginPurpose(id:String):String = when(id) {
-    TUNE -> "Offline pitch correction, vibrato-preserving note tuning, individual pitch_set note locks, and zero-latency spectral Formant Shift (port 7)."
+    TUNE -> "Global AutoPitch settings (Key, Scale, Strength, Retune, Humanize, Tolerance, Formants, Formant Shift) AND host for individual Melodyne-style Vocal Editor note regions (pitch_set, pitch_offset, pitch_adjust, pitch_clear)."
     "builtin:nos_eq7" -> "7-band parametric EQ for static tonal shaping (HPF rumble cut, broad warmth/presence shelves, fixed cuts). MUST configure bands with 'set' after adding."
     "builtin:paw_eq3" -> "Simple 3-band EQ (Low, Mid, High). MUST configure gains with 'set' after adding."
     "builtin:nos_dyneq" -> "Dynamic EQ: attenuates or boosts a frequency only when its momentary energy exceeds Threshold (ideal for nasal 800-1400 Hz, boxy 250-500 Hz, or harsh 2.5-5 kHz peaks). MUST set Max Gain != 0."
@@ -105,10 +188,14 @@ internal fun trackInfo(
     editable:Boolean=true,
     pitchLocked:Boolean=true,
     catalog:List<PluginInfo> = emptyList(),
+    vocalEditorAllowed:Boolean=!pitchLocked,
+    manualRegions:List<PitchRegion> = emptyList(),
 )=obj("id" to t.id,"name" to t.name,"role" to role,"editableInThisStage" to editable,
     "gain" to t.gain.toDouble(),"pan" to t.pan.toDouble(),
     "mute" to t.mute,"solo" to t.solo,
+    "autoPitchLocked" to (pitchLocked && t.effects.any {it.pluginId==TUNE}),
     "tuneLocked" to (pitchLocked && t.effects.any {it.pluginId==TUNE}),
+    "vocalEditorAllowed" to (vocalEditorAllowed && t.id!=MASTER_TRACK_ID && t.kind==TRACK_AUDIO),
     "effects" to JSONArray(t.effects.mapIndexed { i, fx ->
         val info=catalog.find {it.id==fx.pluginId}
         val lockedFx=fx.pluginId==TUNE && pitchLocked
@@ -125,10 +212,13 @@ internal fun trackInfo(
             }
         }
     }),
-    "pitchRegions" to JSONArray(t.pitchRegions.map { r ->
+    "pitchRegions" to JSONArray(t.pitchRegions.mapIndexed { idx, r ->
         val clip=t.clips.firstOrNull { !it.isPattern && it.take==r.take && r.start>=it.srcStart && r.end<=it.srcStart+it.length }
-        obj("take" to r.take,"srcStart" to r.start,"srcEnd" to r.end,"midi" to r.midi.toDouble(),
-            "strength" to r.strength,"smoothMs" to r.smoothMs).apply {
+        val isManual=manualRegions.any { it.take==r.take && it.start==r.start && it.end==r.end }
+        obj("regionIndex" to idx,"take" to r.take,"srcStart" to r.start,"srcEnd" to r.end,
+            "midi" to r.midi.toDouble(),"note" to formatMidiName(r.midi.toDouble()),
+            "strength" to r.strength,"smoothMs" to r.smoothMs,
+            "origin" to if(isManual) "manual_existing" else "ai_session").apply {
             if(clip!=null) {
                 put("clip",clip.id)
                 put("startSec",(clip.start+(r.start-clip.srcStart)).toDouble()/RATE)
@@ -152,12 +242,18 @@ internal fun trackInfo(
         "fadeIn" to it.fadeIn.toDouble()/RATE,"fadeOut" to it.fadeOut.toDouble()/RATE,
         "sharedTakeOverlap" to clipHasOverlappingSharedTake(t,it)) }))
 
-internal fun catalogInfo(catalog:List<PluginInfo>,pitchLocked:Boolean=true)=JSONArray(catalog.map { p ->
+internal fun catalogInfo(
+    catalog:List<PluginInfo>,
+    pitchLocked:Boolean=true,
+    vocalEditorAllowed:Boolean=!pitchLocked,
+)=JSONArray(catalog.map { p ->
     val isEq7=p.id=="builtin:nos_eq7" && p.ports.size==35
     val isTune=p.id==TUNE
     val allowed=when {
-        isTune && pitchLocked -> emptyList()
-        isTune -> listOf("set","wet","bypass","pitch_set","pitch_clear")
+        isTune -> buildList {
+            if(!pitchLocked) addAll(listOf("set","wet","bypass"))
+            if(vocalEditorAllowed) addAll(listOf("pitch_set","pitch_offset","pitch_adjust","pitch_clear"))
+        }
         else -> listOf("add","remove","move","set","wet","bypass","auto_set","auto_clear")
     }
     obj("id" to p.id,"name" to p.name,"purpose" to pluginPurpose(p.id),"allowedOps" to JSONArray(allowed),"ports" to JSONArray(p.ports.mapIndexed { idx, v ->
@@ -170,7 +266,19 @@ internal fun catalogInfo(catalog:List<PluginInfo>,pitchLocked:Boolean=true)=JSON
         obj("index" to idx,"name" to label,"min" to v.min.toDouble(),"max" to v.max.toDouble(),"default" to v.def.toDouble(),
             "integer" to v.integer,"toggle" to v.toggled,"locked" to lockedPort)
     })).apply {
-        if(isTune) put("note",if(pitchLocked) "Locked; do not edit." else "Existing slot 0 only; cannot add/remove/move; ports 0..1 (Key/Scale) locked; adjust ports 2..7 (Strength, Retune, Humanize, Tolerance, Formants, Formant Shift st), wet, bypass, and individual note edits via pitch_set/pitch_clear.")
+        if(isTune) {
+            val noteText=when {
+                pitchLocked && vocalEditorAllowed ->
+                    "Global AutoPitch settings (ports 0..7, wet, bypass) are LOCKED; do not edit them. Individual Vocal Editor note edits (pitch_set, pitch_offset, pitch_adjust, pitch_clear) ARE AUTHORIZED and execute without altering Global AutoPitch."
+                !pitchLocked && vocalEditorAllowed ->
+                    "Global AutoPitch (ports 2..7, wet, bypass on slot 0; Key/Scale ports 0..1 locked) AND individual Vocal Editor note edits (pitch_set, pitch_offset, pitch_adjust, pitch_clear) are both authorized."
+                !pitchLocked && !vocalEditorAllowed ->
+                    "Global AutoPitch (ports 2..7, wet, bypass on slot 0) is unlocked, but individual Vocal Editor note edits (pitch_set/pitch_offset/pitch_adjust/pitch_clear) are DISABLED."
+                else ->
+                    "Both Global AutoPitch and Vocal Editor note edits are locked/disabled; do not emit tuning or pitch_* edits."
+            }
+            put("note",noteText)
+        }
     }
 })
 
@@ -180,6 +288,7 @@ internal data class ValidationOutcome(
     val applied:List<String>,
     val rejected:List<String>,
     val rolledBack:List<String>,
+    val vocalExecutions:List<VocalEditExecution> = emptyList(),
 )
 
 private val requiredEditKeys=setOf("op","track","plugin","slot","port","value","reason")
@@ -215,13 +324,107 @@ private fun resolveAutoTarget(
     }
 }
 
+private fun overlapFrames(a1:Long,b1:Long,a2:Long,b2:Long):Long = (minOf(b1,b2)-maxOf(a1,a2)).coerceAtLeast(0L)
+
+private fun findMatchingNote(
+    notes:List<DetectedNote>,
+    trackId:Int,
+    clipId:Int,
+    startSec:Double,
+    endSec:Double,
+    pluginField:String,
+):DetectedNote? {
+    val trimmed=pluginField.trim()
+    if(noteIdRegex.matches(trimmed)) {
+        val hit=notes.find { it.noteId==trimmed }
+            ?: throw IllegalArgumentException("Unknown note reference '$trimmed' on track $trackId clip $clipId.")
+        require(hit.trackId==trackId && hit.clipId==clipId) {
+            "Note reference '$trimmed' belongs to track ${hit.trackId} clip ${hit.clipId}, not track $trackId clip $clipId."
+        }
+        val overlap=minOf(endSec,hit.endSec)-maxOf(startSec,hit.startSec)
+        require(overlap>=0.01) {
+            "Range [%.2f, %.2f) s does not overlap note '$trimmed' [%.2f, %.2f) s."
+                .format(startSec,endSec,hit.startSec,hit.endSec)
+        }
+        return hit
+    }
+    return notes.filter { it.trackId==trackId && it.clipId==clipId }
+        .maxByOrNull { minOf(endSec,it.endSec)-maxOf(startSec,it.startSec) }
+        ?.takeIf { minOf(endSec,it.endSec)-maxOf(startSec,it.startSec)>=0.01 }
+}
+
+private fun inferCorrectionType(op:String,pluginField:String,matchedNote:DetectedNote?):String {
+    val p=pluginField.trim().lowercase()
+    return when {
+        op=="pitch_clear" -> "pitch_clear"
+        op=="pitch_adjust" -> "boundary_adjust"
+        op=="pitch_offset" -> if("drift" in p || (matchedNote!=null && abs(matchedNote.driftCents)>=30)) "drift_correction" else "pitch_offset"
+        "drift" in p -> "drift_correction"
+        "offset" in p -> "pitch_offset"
+        "boundary" in p -> "boundary_adjust"
+        matchedNote!=null && abs(matchedNote.driftCents)>=30 && abs(matchedNote.errorCents)<25 -> "drift_correction"
+        else -> "note_target"
+    }
+}
+
+private fun ensureVocalEditorHost(
+    song:Song,
+    t:Track,
+    chain:MutableList<Effect>,
+    auto:List<AutoLane>,
+    catalog:List<PluginInfo>,
+    autoPitchLocked:Boolean,
+):List<AutoLane> {
+    val existing=chain.firstOrNull()?.takeIf { it.pluginId==TUNE }
+    if(existing!=null) {
+        if(existing.bypass || existing.mix<=0f) {
+            val why=if(autoPitchLocked)
+                "Vocal Tune at slot 0 is bypassed or 0% wet while Global AutoPitch is locked; cannot enable it silently. Unbypass Vocal Tune or unlock Global AutoPitch."
+            else
+                "Vocal Tune at slot 0 is bypassed or 0% wet; enable Vocal Tune with nonzero wet mix before applying Vocal Editor note edits."
+            if(autoPitchLocked) throw PermissionBlockedException(why)
+            throw IllegalArgumentException(why)
+        }
+        return auto
+    }
+    // Insert a strictly neutral Vocal Editor host (0% global AutoPitch strength, 0 st formant shift)
+    // so only explicit PitchRegions are processed and untouched notes pass through bit-exact dry.
+    require(catalog.any { it.id==TUNE } && chain.size<12) {
+        "Track ${t.id} has no Vocal Tune host and cannot insert one (missing plugin or chain full)."
+    }
+    val neutralValues=listOf(
+        song.projectKey.toFloat(),
+        song.projectScale.toFloat(),
+        0f, // 0% global AutoPitch strength -> zero global auto-tuning
+        45f,
+        40f,
+        8f,
+        1f,
+        0f, // 0 st formant shift
+    )
+    chain.add(0,Effect(TUNE,neutralValues,bypass=false,mix=1f))
+    return auto.shiftSlotsOnInsert(0)
+}
+
+private fun cleanPitchRegions(regions:List<PitchRegion>):List<PitchRegion> =
+    regions.filter { it.end-it.start>=RATE/50L }.sortedWith(compareBy({it.take},{it.start}))
+
+private data class SingleEditResult(
+    val song:Song,
+    val detail:String?,
+    val vocalExec:VocalEditExecution?=null,
+)
+
 private fun applySingleEdit(
     song:Song,
     e:JSONObject,
     catalog:List<PluginInfo>,
     master:Boolean,
     locked:Boolean,
-):Pair<Song,String?> {
+    allowVocalEditor:Boolean=!locked,
+    manualBaseline:Map<Int,List<PitchRegion>> = emptyMap(),
+    detectedNotes:Map<Int,List<DetectedNote>> = emptyMap(),
+):SingleEditResult {
     val keys=e.keys().asSequence().toSet()
     require(keys.containsAll(requiredEditKeys) && allowedEditKeys.containsAll(keys)) { "Unexpected edit keys." }
     val op=e.words("op")
@@ -245,6 +448,7 @@ private fun applySingleEdit(
     val reason=e.optionalWords("reason","Adjustment")
     val prefix=t.name+" #"+id+" · "
     var label=""
+    var vocalExec:VocalEditExecution?=null
     val next=when(op) {
         "gain" -> {
             require(v in .001f..3.98f && t.gain>0f && v/t.gain in .25f..2f) { "Gain $v out of safe step range (0.25x..2x from ${t.gain}, max 3.98)." }
@@ -256,16 +460,17 @@ private fun applySingleEdit(
             label="pan "+t.pan+" → "+v
             t.copy(pan=v)
         }
-        "pitch_set" -> {
-            require(!master) { "Pitch region edits are not allowed on master -1." }
-            require(!locked) { "Vocal Tune is locked; cannot run 'pitch_set'. Advise unlocking Vocal Tune to edit individual notes." }
-            require(chain.firstOrNull()?.pluginId==TUNE) { "Track $id has no Vocal Tune at slot 0; cannot apply pitch_set." }
+        "pitch_set","pitch_offset","pitch_adjust" -> {
+            require(!master) { "Vocal Editor edits are not allowed on master -1." }
+            if(!allowVocalEditor) {
+                throw PermissionBlockedException("Vocal Editor note edits are disabled by permission; enable 'Allow AI Vocal Editor note edits' to run '$op'.")
+            }
             val clip=t.clips.find { !it.isPattern && it.id==slot }
-                ?: throw IllegalArgumentException("Unknown audio clip $slot on track $id for pitch_set.")
+                ?: throw IllegalArgumentException("Unknown audio clip $slot on track $id for $op.")
             val tlA=(startSec*RATE).roundToLong()
             val tlB=(endSec*RATE).roundToLong()
             require(tlA>=clip.start && tlB<=clip.end && tlB-tlA>=RATE/50L) {
-                "pitch_set range [%.2f, %.2f) s must lie inside clip $slot [%.2f, %.2f) s and be >= 20 ms."
+                "$op range [%.2f, %.2f) s must lie inside clip $slot [%.2f, %.2f) s and be >= 20 ms."
                     .format(startSec,endSec,clip.start.toDouble()/RATE,clip.end.toDouble()/RATE)
             }
             val srcA=clip.srcStart+(tlA-clip.start)
@@ -275,20 +480,118 @@ private fun applySingleEdit(
                     other.srcStart<srcB && (other.srcStart+other.length)>srcA
             }
             require(collidingClip==null) {
-                "pitch_set on clip $slot overlaps shared take '${clip.take}' source frames used by clip ${collidingClip!!.id}; skipped to avoid altering unrelated occurrences."
+                "$op on clip $slot overlaps shared take '${clip.take}' source frames used by clip ${collidingClip!!.id}; skipped to avoid altering unrelated occurrences."
             }
-            require(v in 24f..96f) { "pitch_set MIDI target $v out of range [24, 96]." }
-            require(port in 0..100) { "pitch_set strength (port=$port) out of range [0, 100]." }
+            val trackNotes=detectedNotes[id].orEmpty()
+            val matchedNote=findMatchingNote(trackNotes,id,slot,startSec,endSec,plugin)
+            val manualList=manualBaseline[id].orEmpty()
+            val overlappingManual=manualList.firstOrNull {
+                it.take==clip.take && overlapFrames(it.start,it.end,srcA,srcB)>=RATE/50L
+            }
+            val overlappingExisting=t.pitchRegions.filter {
+                it.take==clip.take && overlapFrames(it.start,it.end,srcA,srcB)>=RATE/50L
+            }
+            if(op!="pitch_adjust" && overlappingManual!=null) {
+                throw IllegalArgumentException(
+                    "$op on clip $slot [%.2f, %.2f) s conflicts with an existing manual Vocal Editor edit (%s); use 'pitch_adjust' to explicitly modify it."
+                        .format(startSec,endSec,formatMidiName(overlappingManual.midi.toDouble()))
+                )
+            }
+            if(op=="pitch_adjust") {
+                val nearExisting=overlappingExisting.ifEmpty {
+                    t.pitchRegions.filter { it.take==clip.take && it.start<=srcB+RATE/10L && it.end>=srcA-RATE/10L }
+                }
+                require(nearExisting.isNotEmpty()) {
+                    "pitch_adjust found no existing Vocal Editor region near clip $slot [%.2f, %.2f) s; use 'pitch_set' to create a new edit.".format(startSec,endSec)
+                }
+            }
+            require(port in 0..100) { "$op strength (port=$port) out of range [0, 100]." }
             val smooth=(if(auxVal<=0.0) 70 else auxVal.roundToInt())
-            require(smooth in 10..350) { "pitch_set smoothMs (aux=$smooth) out of range [10, 350]." }
-            val region=PitchRegion(clip.take,srcA,srcB,v,port,smooth)
-            label="Pitch edit clip $slot [%.2f, %.2f) s → MIDI %.2f (%d%%, %d ms)".format(startSec,endSec,v,port,smooth)
-            t.copy(pitchRegions=t.pitchRegions.overlay(region))
+            require(smooth in 10..350) { "$op smoothMs (aux=$smooth) out of range [10, 350]." }
+            val targetMidi:Float=when(op) {
+                "pitch_offset" -> {
+                    require(v in -6f..6f && abs(v)>=0.05f) {
+                        "pitch_offset value $v st must be in [-6, 6] st with |offset| >= 0.05 st."
+                    }
+                    // Anchor relative offsets to the ORIGINAL dry detected note pitch so repeated
+                    // calls never accumulate double shifts on top of prior AI edits.
+                    val anchorMidi=matchedNote?.medianMidi
+                        ?: throw IllegalArgumentException("pitch_offset requires a detected voiced note in clip $slot [%.2f, %.2f) s; provide a valid noteId or use pitch_set with an explicit MIDI target.".format(startSec,endSec))
+                    (anchorMidi+v.toDouble()).toFloat().coerceIn(24f,96f)
+                }
+                else -> {
+                    require(v in 24f..96f) { "$op MIDI target $v out of range [24, 96]." }
+                    v
+                }
+            }
+            // Idempotency / anti-accumulation check against existing AI regions on the same segment.
+            val sameExisting=t.pitchRegions.firstOrNull { old ->
+                if(old.take!=clip.take) return@firstOrNull false
+                val ov=overlapFrames(old.start,old.end,srcA,srcB)
+                val maxLen=maxOf(old.end-old.start,srcB-srcA).coerceAtLeast(1L)
+                val nearEdges=abs(old.start-srcA)<=RATE*3L/100L && abs(old.end-srcB)<=RATE*3L/100L
+                ov.toDouble()/maxLen.toDouble()>=0.75 || nearEdges
+            }
+            if(sameExisting!=null &&
+                abs(sameExisting.midi-targetMidi)<=0.05f &&
+                abs(sameExisting.strength-port)<=2 &&
+                abs(sameExisting.smoothMs-smooth)<=10 &&
+                abs(sameExisting.start-srcA)<=RATE*3L/100L &&
+                abs(sameExisting.end-srcB)<=RATE*3L/100L) {
+                return SingleEditResult(song,null,null)
+            }
+            auto=ensureVocalEditorHost(song,t,chain,auto,catalog,locked)
+            val region=PitchRegion(clip.take,srcA,srcB,targetMidi,port,smooth)
+            val baseRegions=when {
+                op=="pitch_adjust" -> {
+                    val replaceTargets=overlappingExisting.ifEmpty {
+                        t.pitchRegions.filter { it.take==clip.take && it.start<=srcB+RATE/10L && it.end>=srcA-RATE/10L }
+                    }.toSet()
+                    t.pitchRegions.filterNot { it in replaceTargets }
+                }
+                sameExisting!=null && sameExisting !in manualList ->
+                    t.pitchRegions.filterNot { it==sameExisting }
+                else -> t.pitchRegions
+            }
+            val updatedRegions=cleanPitchRegions(baseRegions.overlay(region))
+            val corrType=inferCorrectionType(op,plugin,matchedNote)
+            val origDesc=when {
+                matchedNote!=null -> {
+                    val driftTag=if(abs(matchedNote.driftCents)>=25) ", drift %+d ct".format(matchedNote.driftCents) else ""
+                    "${formatMidiName(matchedNote.medianMidi)}$driftTag"
+                }
+                overlappingExisting.isNotEmpty() -> "Existing ${formatMidiName(overlappingExisting.first().midi.toDouble())}"
+                else -> "Measured clip audio"
+            }
+            val newDesc="${formatMidiName(targetMidi.toDouble())} (MIDI %.2f, %d%%, %d ms)".format(targetMidi,port,smooth)
+            val offsetTag=if(op=="pitch_offset") " [%+.2f st]".format(v) else ""
+            label="Vocal Editor ($corrType) clip $slot [%.2f, %.2f) s: %s → %s%s"
+                .format(startSec,endSec,origDesc,newDesc,offsetTag)
+            vocalExec=VocalEditExecution(
+                trackId=id,
+                trackName=t.name,
+                clipId=slot,
+                take=clip.take,
+                startSec=startSec,
+                endSec=endSec,
+                srcStart=srcA,
+                srcEnd=srcB,
+                originalPitch=origDesc,
+                originalMidi=matchedNote?.medianMidi,
+                originalDriftCents=matchedNote?.driftCents,
+                targetMidi=targetMidi,
+                newPitch=newDesc,
+                correctionType=corrType,
+                region=region,
+                detail=reason,
+            )
+            t.copy(effects=chain,automation=auto,pitchRegions=updatedRegions)
         }
         "pitch_clear" -> {
-            require(!master) { "Pitch region edits are not allowed on master -1." }
-            require(!locked) { "Vocal Tune is locked; cannot run 'pitch_clear'." }
-            require(chain.firstOrNull()?.pluginId==TUNE) { "Track $id has no Vocal Tune at slot 0." }
+            require(!master) { "Vocal Editor edits are not allowed on master -1." }
+            if(!allowVocalEditor) {
+                throw PermissionBlockedException("Vocal Editor note edits are disabled by permission; enable 'Allow AI Vocal Editor note edits' to run 'pitch_clear'.")
+            }
             val clip=t.clips.find { !it.isPattern && it.id==slot }
                 ?: throw IllegalArgumentException("Unknown audio clip $slot on track $id for pitch_clear.")
             val tlA=(startSec*RATE).roundToLong()
@@ -299,7 +602,8 @@ private fun applySingleEdit(
             }
             val srcA=clip.srcStart+(tlA-clip.start)
             val srcB=clip.srcStart+(tlB-clip.start)
-            val kept=buildList {
+            val removed=t.pitchRegions.filter { it.take==clip.take && overlapFrames(it.start,it.end,srcA,srcB)>0L }
+            val kept=cleanPitchRegions(buildList {
                 for(old in t.pitchRegions) {
                     if(old.take!=clip.take || old.end<=srcA || old.start>=srcB) add(old)
                     else {
@@ -307,8 +611,29 @@ private fun applySingleEdit(
                         if(old.end>srcB) add(old.copy(start=srcB))
                     }
                 }
-            }.sortedWith(compareBy({it.take},{it.start}))
-            label="Pitch clear clip $slot [%.2f, %.2f) s".format(startSec,endSec)
+            })
+            if(kept==t.pitchRegions) return SingleEditResult(song,null,null)
+            val prevDesc=removed.firstOrNull()?.let { formatMidiName(it.midi.toDouble()) } ?: "Edited region"
+            label="Vocal Editor clear clip $slot [%.2f, %.2f) s".format(startSec,endSec)
+            vocalExec=VocalEditExecution(
+                trackId=id,
+                trackName=t.name,
+                clipId=slot,
+                take=clip.take,
+                startSec=startSec,
+                endSec=endSec,
+                srcStart=srcA,
+                srcEnd=srcB,
+                originalPitch=prevDesc,
+                originalMidi=removed.firstOrNull()?.midi?.toDouble(),
+                originalDriftCents=null,
+                targetMidi=null,
+                newPitch="Restored original pitch",
+                correctionType="pitch_clear",
+                region=null,
+                isClear=true,
+                detail=reason,
+            )
             t.copy(pitchRegions=kept)
         }
         "auto_set" -> {
@@ -348,7 +673,9 @@ private fun applySingleEdit(
             val p=catalog.singleOrNull {it.id==plugin && it.isBuiltin}
                 ?: throw IllegalArgumentException("Unknown or non-builtin plugin '$plugin'.")
             if(plugin==TUNE) {
-                require(!locked) { "Vocal Tune is locked; cannot run '$op' on builtin:nos_tune slot $slot. Leave Tune unchanged and advise unlocking Vocal Tune if needed." }
+                if(locked) {
+                    throw PermissionBlockedException("Global AutoPitch is locked; cannot run '$op' on builtin:nos_tune slot $slot. Leave Global AutoPitch settings unchanged.")
+                }
                 require(!master) { "Vocal Tune cannot be used on master -1." }
                 require(op in listOf("set","wet","bypass") && slot==0) {
                     "Tune edit not allowed ($op on slot $slot); only set/wet/bypass on existing slot 0."
@@ -406,17 +733,27 @@ private fun applySingleEdit(
             t.copy(effects=chain,automation=auto)
         }
     }
-    return song.withTrack(next) to (if(next!=t) prefix+label+"\n"+reason else null)
+    val changed=next!=t
+    return SingleEditResult(song.withTrack(next),if(changed) prefix+label+"\n"+reason else null,if(changed) vocalExec else null)
 }
 
-internal fun propose(start:Song,edits:JSONArray,catalog:List<PluginInfo>,master:Boolean,locked:Boolean):Proposal {
+internal fun propose(
+    start:Song,
+    edits:JSONArray,
+    catalog:List<PluginInfo>,
+    master:Boolean,
+    locked:Boolean,
+    allowVocalEditor:Boolean=!locked,
+    manualBaseline:Map<Int,List<PitchRegion>> = emptyMap(),
+    detectedNotes:Map<Int,List<DetectedNote>> = emptyMap(),
+):Proposal {
     require(edits.length()<=32) { "Too many edits (${edits.length()} > 32)." }
     var song=start
     val details=mutableListOf<String>()
     for(e in edits.rows()) {
-        val (next,detail)=applySingleEdit(song,e,catalog,master,locked)
-        if(detail!=null) details.add(detail)
-        song=next
+        val res=applySingleEdit(song,e,catalog,master,locked,allowVocalEditor,manualBaseline,detectedNotes)
+        if(res.detail!=null) details.add(res.detail)
+        song=res.song
     }
     return Proposal(song,details)
 }
@@ -427,11 +764,15 @@ internal fun proposeTransactional(
     catalog:List<PluginInfo>,
     master:Boolean,
     locked:Boolean,
+    allowVocalEditor:Boolean=!locked,
+    manualBaseline:Map<Int,List<PitchRegion>> = emptyMap(),
+    detectedNotes:Map<Int,List<DetectedNote>> = emptyMap(),
 ):ValidationOutcome {
     var song=start
     val applied=mutableListOf<String>()
     val rejected=mutableListOf<String>()
     val rolledBack=mutableListOf<String>()
+    val vocalExecs=mutableListOf<VocalEditExecution>()
     val failedAdditions=mutableSetOf<Pair<Int,String>>()
     val addedSnapshots=mutableMapOf<Pair<Int,String>,Pair<Song,Int>>()
     val newlyAdded=mutableListOf<Triple<Int,String,Int>>() // (trackId, pluginId, appliedIndex)
@@ -448,16 +789,51 @@ internal fun proposeTransactional(
         val beforeEdit=song
         val beforeCount=applied.size
         try {
-            val (next,detail)=applySingleEdit(song,e,catalog,master,locked)
+            val res=applySingleEdit(song,e,catalog,master,locked,allowVocalEditor,manualBaseline,detectedNotes)
             if(op=="add" && trackId!=null && plugin.isNotEmpty()) {
                 addedSnapshots[trackId to plugin]=beforeEdit to beforeCount
                 newlyAdded.add(Triple(trackId,plugin,beforeCount))
             }
-            if(detail!=null) applied.add(detail)
-            song=next
+            if(res.detail!=null) applied.add(res.detail)
+            if(res.vocalExec!=null) vocalExecs.add(res.vocalExec)
+            song=res.song
         } catch(ex:Exception) {
             val why=ex.message ?: ex.javaClass.simpleName
             rejected.add("Edit #${idx+1} ($op track=${trackId ?: "?"} plugin='$plugin'): $why")
+            if(op in pitchOps) {
+                val tid=trackId ?: -1
+                val tr=song.track(tid)
+                val cid=runCatching { e.int("slot") }.getOrDefault(-1)
+                val st=runCatching { e.optNum("start",0.0) }.getOrDefault(0.0)
+                val en=runCatching { e.optNum("end",0.0) }.getOrDefault(0.0)
+                val v=runCatching { e.optNum("value",0.0) }.getOrDefault(0.0)
+                val newDesc=when(op) {
+                    "pitch_clear" -> "Clear edit"
+                    "pitch_offset" -> "%+.2f st offset".format(v)
+                    else -> if(v in 24.0..96.0) formatMidiName(v) else "MIDI %.2f".format(v)
+                }
+                vocalExecs.add(VocalEditExecution(
+                    trackId=tid,
+                    trackName=tr?.name ?: "Track #$tid",
+                    clipId=cid,
+                    take="",
+                    startSec=st,
+                    endSec=en,
+                    srcStart=0L,
+                    srcEnd=0L,
+                    originalPitch="Unchanged",
+                    originalMidi=null,
+                    originalDriftCents=null,
+                    targetMidi=null,
+                    newPitch=newDesc,
+                    correctionType=inferCorrectionType(op,plugin,null),
+                    region=null,
+                    isClear=op=="pitch_clear",
+                    blocked=ex is PermissionBlockedException,
+                    failed=ex !is PermissionBlockedException,
+                    detail=why,
+                ))
+            }
             if(op=="add" && trackId!=null && plugin.isNotEmpty()) {
                 failedAdditions.add(trackId to plugin)
             } else if(trackId!=null && plugin.isNotEmpty() && (trackId to plugin) in addedSnapshots) {
@@ -496,7 +872,7 @@ internal fun proposeTransactional(
             rolledBack.add(msg)
         }
     }
-    return ValidationOutcome(song,applied,rejected,rolledBack)
+    return ValidationOutcome(song,applied,rejected,rolledBack,vocalExecs)
 }
 
 // Restore only mix, pitch-region, and automation fields. Never load old clips, paths, recording switches or transport state.

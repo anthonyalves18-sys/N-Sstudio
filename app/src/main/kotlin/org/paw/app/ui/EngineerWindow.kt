@@ -139,7 +139,9 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
     }
     OutlinedTextField(d.instruction,{d.instruction=it.take(1800)},Modifier.fillMaxWidth(),minLines=2,
         label={Text("Direction")},placeholder={Text("Bring the lead forward without losing its texture.")})
-    Toggle("Lock Vocal Tune",d.pitchLock,Colors.accent,{d.pitchLock=!d.pitchLock})
+    Toggle("Lock global AutoPitch settings",d.pitchLock,Colors.accent,{d.pitchLock=!d.pitchLock})
+    Toggle("Allow AI Vocal Editor note edits",d.vocalEdit,Colors.accent,{d.toggleVocalEdit()})
+    Text("Note edits are separate nondestructive pitch regions; they never change the AutoPitch settings.",style=DimStyle)
     if(c.song.loopEnd>c.song.loopStart) Toggle("Listen to loop only",d.focus,Colors.accent,{d.focus=!d.focus})
     Text(if(d.task==Mission.Review) "Reviews the entire selected range in synchronized windows. Timestamps are approximate."
         else "Sampled excerpts guide global changes. Use Review Vocal Performance for complete coverage. Local meters run on the full song.",style=DimStyle)
@@ -196,6 +198,22 @@ private fun stamp(frames:Long):String {
     Text("Accepted changes · "+report.changes.size,style=NameStyle)
     report.notes.filter {it.startsWith("Rejected ") || it.endsWith("retained the previous sound.")}.forEach {Text(it,style=DimStyle)}
     report.changes.forEach {Text(it,style=BodyStyle)}
+    if(report.vocalEdits.isNotEmpty()) {
+        Text("Vocal Editor note edits",style=NameStyle)
+        for(status in VocalEditStatus.entries) {
+            val rows=report.vocalEdits.filter {it.status==status}
+            if(rows.isEmpty()) continue
+            Text(status.label+" · "+rows.size,style=DimStyle)
+            rows.forEach {r->
+                HorizontalDivider()
+                Text(stamp((r.startSec*RATE).toLong())+" – "+stamp((r.endSec*RATE).toLong())+" · "+r.trackName+" #"+r.trackId+" / clip "+r.clipId,style=MonoStyle)
+                Text(r.correctionType+" · "+r.originalPitch+" → "+r.newPitch,style=BodyStyle)
+                if(status==VocalEditStatus.AppliedAndVerified || status==VocalEditStatus.AppliedNotAudioVerified)
+                    Text("state "+(if(r.stateVerified) "✓" else "✗")+" · saved "+(if(r.persistenceVerified) "✓" else "✗")+" · audio "+(if(r.audioVerified) "✓" else "✗"),style=DimStyle)
+                if(r.detail.isNotBlank()) Text(r.detail,style=DimStyle)
+            }
+        }
+    }
     AppButton(if(details) "Hide details" else "Measurements & decision history",{details=!details})
     if(details) {
         val last=report.versions.last()

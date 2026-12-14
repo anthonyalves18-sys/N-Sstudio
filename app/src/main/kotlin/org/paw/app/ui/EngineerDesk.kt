@@ -22,6 +22,11 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     var task by mutableStateOf(Mission.Both)
     var instruction by mutableStateOf("")
     var pitchLock by mutableStateOf(true)
+    var vocalEdit by mutableStateOf(prefs.getBoolean("vocalEditor",false))
+    fun toggleVocalEdit() {
+        vocalEdit=!vocalEdit
+        prefs.edit().putBoolean("vocalEditor",vocalEdit).apply()
+    }
     var focus by mutableStateOf(false)
     private val backingKey="backing_"+java.security.MessageDigest.getInstance("SHA-256")
         .digest(c.projectDir.absolutePath.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
@@ -135,7 +140,8 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         val brief=Brief(task,instruction,backingTrackId,pitchLock,
             if(focus) Span(c.song.loopStart,c.song.loopEnd) else null,
             if(task==Mission.Compare) listOfNotNull(clips.getOrNull(first),clips.getOrNull(second)) else emptyList(),
-            report?.let {it.notes.takeLast(5).joinToString("\n")+" "+it.changes.takeLast(6)}.orEmpty())
+            report?.let {it.notes.takeLast(5).joinToString("\n")+" "+it.changes.takeLast(6)}.orEmpty(),
+            allowVocalEditor=vocalEdit)
         launchWork {
             usage=""
             val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model,

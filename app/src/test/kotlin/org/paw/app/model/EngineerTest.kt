@@ -464,9 +464,9 @@ class EngineerTest {
         val repaired=SessionRunner(tuned,catalog,Brief(Mission.Mix,"Fix robotic vocals",null,true),
             Budget(Limits(requests=6,passes=1),repairProvider),dir,bounce,{}).run()
         assertEquals(3,calls)
-        assertTrue(prompts[0].contains("Vocal Tune status: LOCKED"))
+        assertTrue(prompts[0].contains("Global AutoPitch status: LOCKED"))
         assertTrue(prompts[0].contains("\"tuneLocked\":true"))
-        assertTrue(prompts[1].contains("Vocal Tune is locked"))
+        assertTrue(prompts[1].contains("Global AutoPitch is locked"))
         assertEquals(0.8f,repaired.versions.last().song.tracks.first().gain)
         assertEquals(tuningPlugin.ports.map {it.def},repaired.versions.last().song.tracks.first().effects.single().values)
 
@@ -514,7 +514,7 @@ class EngineerTest {
         val session=SessionRunner(tuned,catalog,Brief(Mission.Mix,"Natural pitch correction",null,false),
             Budget(Limits(requests=6,passes=1),provider),dir,tuneBounce,{}).run()
         assertEquals(2,calls)
-        assertTrue(prompts[0].contains("Vocal Tune status: UNLOCKED"))
+        assertTrue(prompts[0].contains("Global AutoPitch status: UNLOCKED"))
         val fx=session.versions.last().song.tracks.single().effects.single()
         assertEquals(tuningPlugin.ports[0].def,fx.values[0]) // Key port 0 stayed locked/protected
         assertEquals(55f,fx.values[2])
@@ -832,7 +832,7 @@ class EngineerTest {
                 "value" to 57.0,"start" to 0.2,"end" to 0.8,"aux" to 70,"reason" to "Locked test")
         ),catalog,false,true)
         assertEquals(splitSong,lockedRes.song)
-        assertTrue(lockedRes.rejected.single().contains("Vocal Tune is locked"))
+        assertTrue(lockedRes.rejected.single().contains("disabled by permission"))
         // Duplicate clip sharing overlapping source frames blocks unintended edit to unrelated occurrence.
         val dupSong=splitSong.withTrack(splitSong.tracks.single().copy(
             clips=listOf(Clip(7,"voice.wav",0,96000,0),Clip(9,"voice.wav",0,96000,192000))))
@@ -969,6 +969,242 @@ class EngineerTest {
         assertTrue(session.notes.any { it.contains("Verified ·") })
         assertTrue(session.notes.any { it.contains("Intended strategy:") })
         assertEquals(0.82f,session.versions.last().song.tracks.first().gain)
+    }
+
+    // --- v0.9.7 AI-controlled Vocal Editor corrections ---
+
+    private val tuneFx get()=Effect(TUNE,tuningPlugin.ports.map {it.def})
+    private val sharpMidi=57.45
+    private fun midiHz(m:Double)=440.0*2.0.pow((m-69.0)/12.0)
+
+    // Mock renderer whose pitch depends on the song's Vocal Editor regions (proves the pipeline consumes them).
+    private fun writePitchTone(file:File,s:Song,honorRegions:Boolean=true) {
+        val regions=if(honorRegions) s.tracks.first().pitchRegions else emptyList()
+        val data=ByteBuffer.allocate(96000*4+44).order(ByteOrder.LITTLE_ENDIAN)
+        data.put(wavHeader(96000*4,48000,2))
+        var phase=0.0
+        repeat(96000) {i->
+            val r=regions.firstOrNull {i.toLong()>=it.start && i.toLong()<it.end}
+            val m=if(r!=null) sharpMidi+(r.midi-sharpMidi)*r.strength/100.0 else sharpMidi
+            phase+=2*PI*midiHz(m)/48000.0
+            val v=(sin(phase)*8000).roundToInt().toShort()
+            data.putShort(v);data.putShort(v)
+        }
+        file.writeBytes(data.array())
+    }
+    private val pitchAwareBounce=Bounce {s,f,_->writePitchTone(f,s)}
+    private val deafBounce=Bounce {s,f,_->writePitchTone(f,s,honorRegions=false)}
+    private val notesJson=JSONArray().put(obj("startSec" to 0.5,"endSec" to 1.0,"medianMidi" to sharpMidi,"nearestMidi" to 57,
+        "errorCents" to 45,"driftCents" to 0,"vibratoCents" to 6,"isGlide" to false,"confidence" to 0.9))
+    private val analyzeWithNotes:suspend (File,Boolean,Reading)->Reading={ _,voice,r->
+        if(voice) Reading(r.lufs,r.peak,r.clipped,JSONObject(r.metrics).put("detectedNotes",notesJson).toString()) else r
+    }
+    private fun vocalSong(vararg ids:Int)=Song("vocal",tracks=ids.map {id->
+        Track(id,"Lead $id",clips=listOf(Clip(7+id,"voice.wav",0,96000,0)),effects=listOf(tuneFx))})
+    private fun noteEdit(track:Int,clip:Int,id:String,op:String="pitch_set",value:Double=57.0)=obj("op" to op,"track" to track,
+        "slot" to clip,"plugin" to id,"port" to 100,"value" to value,"start" to 0.5,"end" to 1.0,"aux" to 60,"reason" to "Fix sharp note")
+    private fun detected(track:Int,clip:Int,n:Int=1)=DetectedNote(0.5,1.0,sharpMidi,57,45,0,6,false,confidence=0.9,
+        noteId="t${track}_c${clip}_n$n",trackId=track,clipId=clip)
+    private fun pitchAnswer(edit:JSONObject)=Answer(obj("verdict" to "keep","assessment" to "Note at 0.5-1.0 s is 45 cents sharp",
+        "strategy" to "Correct note via Vocal Editor","remaining" to "","edits" to JSONArray().put(edit),"regions" to JSONArray()),300,40)
+    private fun pitchProvider(edit:JSONObject)=Provider {_,_,_->pitchAnswer(edit)}
+    private fun acceptingPitchProvider(edit:JSONObject):Provider {
+        var n=0
+        return Provider {_,_,_->if(++n==1) pitchAnswer(edit) else response("accept")}
+    }
+
+    @Test fun v097_lockedAutoPitchStillAllowsAuthorizedVocalEditorCorrectionAndVerifiesAudio()=runBlocking {
+        val s=vocalSong(1)
+        val session=SessionRunner(s,catalog,Brief(Mission.Mix,"Smooth",null,locked=true,allowVocalEditor=true),
+            Budget(Limits(requests=6,passes=1),acceptingPitchProvider(noteEdit(1,8,"t1_c8_n1"))),dir,pitchAwareBounce,{},analyzeWithNotes).run()
+        val after=session.versions.last().song.tracks.single()
+        assertEquals(s.tracks.single().effects,after.effects) // global AutoPitch settings untouched
+        val region=after.pitchRegions.single()
+        assertEquals(57f,region.midi)
+        assertEquals((0.5*RATE).roundToLong(),region.start)
+        val rec=session.vocalEdits.single()
+        assertEquals(VocalEditStatus.AppliedAndVerified,rec.status)
+        assertTrue(rec.stateVerified && rec.persistenceVerified && rec.audioVerified)
+        assertEquals(1,rec.trackId);assertEquals(8,rec.clipId)
+        assertEquals(1,session.changes.size)
+        // Save/reload retains edits (project JSON and session archive).
+        assertEquals(after.pitchRegions,songFromJson(session.versions.last().song.toJson()).tracks.single().pitchRegions)
+        val back=vocalEditRecordFromJson(rec.toJson())
+        assertEquals(rec,back)
+    }
+
+    @Test fun v097_noPermissionBlocksNoteEditsAndReportsBlocked()=runBlocking {
+        val s=vocalSong(1)
+        val session=SessionRunner(s,catalog,Brief(Mission.Mix,"Smooth",null,locked=true,allowVocalEditor=false),
+            Budget(Limits(requests=6,passes=1),pitchProvider(noteEdit(1,8,"t1_c8_n1"))),dir,pitchAwareBounce,{},analyzeWithNotes).run()
+        assertEquals(s,session.versions.last().song)
+        assertTrue(session.changes.isEmpty())
+        assertTrue(session.vocalEdits.isNotEmpty() && session.vocalEdits.all {it.status==VocalEditStatus.BlockedByPermission})
+    }
+
+    @Test fun v097_unappliedAudioMismatchIsNotClaimedAsVerified()=runBlocking {
+        val s=vocalSong(1)
+        val session=SessionRunner(s,catalog,Brief(Mission.Mix,"Smooth",null,locked=true,allowVocalEditor=true),
+            Budget(Limits(requests=6,passes=1),acceptingPitchProvider(noteEdit(1,8,"t1_c8_n1"))),dir,deafBounce,{},analyzeWithNotes).run()
+        val rec=session.vocalEdits.single()
+        assertEquals(VocalEditStatus.AppliedNotAudioVerified,rec.status)
+        assertTrue(rec.stateVerified && !rec.audioVerified)
+    }
+
+    @Test fun v097_rejectedCandidateReportsSuggestedNotApplied()=runBlocking {
+        val s=vocalSong(1)
+        var n=0
+        val provider=Provider {_,_,_->
+            if(++n==1) pitchAnswer(noteEdit(1,8,"t1_c8_n1")) else response("reject")
+        }
+        val session=SessionRunner(s,catalog,Brief(Mission.Mix,"Smooth",null,locked=true,allowVocalEditor=true),
+            Budget(Limits(requests=6,passes=1),provider),dir,pitchAwareBounce,{},analyzeWithNotes).run()
+        assertEquals(s,session.versions.last().song)
+        assertEquals(VocalEditStatus.SuggestedNotApplied,session.vocalEdits.single().status)
+        assertTrue(session.changes.isEmpty())
+    }
+
+    @Test fun v097_validationRejectsInvalidReferencesAndOutOfRangeEdits()=runBlocking {
+        val s=vocalSong(1)
+        val notes=mapOf(1 to listOf(detected(1,8)))
+        fun run(e:JSONObject)=proposeTransactional(s,JSONArray().put(e),catalog,false,true,true,emptyMap(),notes)
+        assertTrue(run(noteEdit(1,8,"t1_c8_n9")).rejected.single().contains("Unknown note reference"))
+        assertTrue(run(noteEdit(1,8,"t2_c8_n1")).rejected.single().isNotEmpty())
+        assertEquals(s,run(noteEdit(1,99,"")).song)
+        assertEquals(s,run(noteEdit(1,8,"t1_c8_n1",value=5.0)).song)
+        assertEquals(s,run(noteEdit(77,8,"")).song)
+        val outside=noteEdit(1,8,"t1_c8_n1").put("start",3.0).put("end",3.5)
+        assertEquals(s,run(outside).song)
+        assertEquals(s,run(noteEdit(1,8,"t1_c8_n1").put("op","pitch_offset").put("value",9.0)).song)
+    }
+
+    @Test fun v097_multipleVocalTracksOnlyEditTargetAndRepeatedCallsAreIdempotent()=runBlocking {
+        val s=vocalSong(1,2)
+        val notes=mapOf(1 to listOf(detected(1,8)),2 to listOf(detected(2,9)))
+        fun run(song:Song,e:JSONObject)=proposeTransactional(song,JSONArray().put(e),catalog,false,true,true,emptyMap(),notes)
+        val first=run(s,noteEdit(2,9,"t2_c9_n1"))
+        assertTrue(first.rejected.isEmpty())
+        assertEquals(s.tracks[0],first.song.tracks[0])
+        assertEquals(1,first.song.tracks[1].pitchRegions.size)
+        assertEquals(1,first.vocalExecutions.size)
+        val second=run(first.song,noteEdit(2,9,"t2_c9_n1"))
+        assertEquals(first.song,second.song)
+        assertTrue(second.applied.isEmpty())
+        // pitch_offset is anchored to the dry detected pitch, so repeating it never accumulates shifts.
+        val off1=run(s,noteEdit(1,8,"t1_c8_n1",op="pitch_offset",value=-0.45))
+        val off2=run(off1.song,noteEdit(1,8,"t1_c8_n1",op="pitch_offset",value=-0.45))
+        assertEquals(off1.song,off2.song)
+        assertEquals((sharpMidi-0.45).toFloat(),off1.song.tracks[0].pitchRegions.single().midi,0.01f)
+    }
+
+    @Test fun v097_manualEditsArePreservedUnlessExplicitlyAdjusted()=runBlocking {
+        val manual=PitchRegion("voice.wav",(0.6*RATE).roundToLong(),(0.9*RATE).roundToLong(),59f,100,60)
+        val s=vocalSong(1).let {it.withTrack(it.tracks.single().copy(pitchRegions=listOf(manual)))}
+        val notes=mapOf(1 to listOf(detected(1,8)))
+        val res=proposeTransactional(s,JSONArray().put(noteEdit(1,8,"t1_c8_n1")),catalog,false,true,true,mapOf(1 to listOf(manual)),notes)
+        assertEquals(s,res.song)
+        assertTrue(res.rejected.single().contains("pitch_adjust"))
+        val adj=proposeTransactional(s,JSONArray().put(noteEdit(1,8,"t1_c8_n1",op="pitch_adjust")),catalog,false,true,true,mapOf(1 to listOf(manual)),notes)
+        assertTrue(adj.rejected.isEmpty())
+        assertEquals(57f,adj.song.tracks.single().pitchRegions.single().midi)
+    }
+
+    @Test fun v097_globalAutoPitchSettingsStayLockedWhileNoteEditsAreAllowed()=runBlocking {
+        val s=vocalSong(1)
+        val notes=mapOf(1 to listOf(detected(1,8)))
+        val globalEdit=obj("op" to "set","track" to 1,"slot" to 0,"plugin" to TUNE,"port" to 2,"value" to 40.0,"reason" to "Soften")
+        val blocked=proposeTransactional(s,JSONArray().put(globalEdit),catalog,false,true,true,emptyMap(),notes)
+        assertEquals(s,blocked.song)
+        assertTrue(blocked.rejected.single().contains("AutoPitch is locked"))
+        val both=proposeTransactional(s,JSONArray().put(noteEdit(1,8,"t1_c8_n1")).put(globalEdit),catalog,false,true,true,emptyMap(),notes)
+        assertEquals(s.tracks.single().effects,both.song.tracks.single().effects)
+        assertEquals(1,both.song.tracks.single().pitchRegions.size)
+    }
+
+    @Test fun v097_noteEditsOnTrackWithoutTuneUseNeutralHostAndPrompt()=runBlocking {
+        val bare=Song("bare",tracks=listOf(Track(1,"Lead",clips=listOf(Clip(8,"voice.wav",0,96000,0)))))
+        val notes=mapOf(1 to listOf(detected(1,8)))
+        val res=proposeTransactional(bare,JSONArray().put(noteEdit(1,8,"t1_c8_n1")),catalog,false,true,true,emptyMap(),notes)
+        assertTrue(res.rejected.isEmpty())
+        val fx=res.song.tracks.single().effects.first()
+        assertEquals(TUNE,fx.pluginId)
+        assertEquals(0f,fx.values[2]) // neutral host: strength 0 so only explicit regions are processed
+        val prompts=mutableListOf<String>()
+        SessionRunner(vocalSong(1),catalog,Brief(Mission.Mix,"x",null,locked=true,allowVocalEditor=true),
+            Budget(Limits(requests=6,passes=1),Provider {p,_,_->prompts.add(p);response("keep")}),dir,pitchAwareBounce,{},analyzeWithNotes).run()
+        assertTrue(prompts.first().contains("Vocal Editor status: AUTHORIZED"))
+        assertTrue(prompts.first().contains("Global AutoPitch status: LOCKED"))
+        assertTrue(prompts.first().contains("t1_c8_n1"))
+    }
+
+    @Test fun v097_phraseEndDriftCorrectionTargetsSegmentAndVerifies()=runBlocking {
+        val s=vocalSong(1)
+        val driftNotes=JSONArray().put(obj("startSec" to 1.1,"endSec" to 1.8,"medianMidi" to 56.55,"nearestMidi" to 57,
+            "errorCents" to -45,"driftCents" to -52,"vibratoCents" to 8,"isGlide" to false,"confidence" to 0.88))
+        val analyzeDrift:suspend (File,Boolean,Reading)->Reading={ _,voice,r->
+            if(voice) Reading(r.lufs,r.peak,r.clipped,JSONObject(r.metrics).put("detectedNotes",driftNotes).toString()) else r
+        }
+        val driftBounce=Bounce { cand, f, _ ->
+            val regions=cand.tracks.first().pitchRegions
+            val data=ByteBuffer.allocate(96000*4+44).order(ByteOrder.LITTLE_ENDIAN)
+            data.put(wavHeader(96000*4,48000,2))
+            var phase=0.0
+            repeat(96000) { i ->
+                val r=regions.firstOrNull { i.toLong()>=it.start && i.toLong()<it.end }
+                val baseMidi=56.55
+                val m=if(r!=null) baseMidi+(r.midi-baseMidi)*r.strength/100.0 else baseMidi
+                phase+=2*PI*midiHz(m)/48000.0
+                val v=(sin(phase)*8000).roundToInt().toShort()
+                data.putShort(v); data.putShort(v)
+            }
+            f.writeBytes(data.array())
+        }
+        val driftEdit=obj("op" to "pitch_offset","track" to 1,"slot" to 8,"plugin" to "t1_c8_n1","port" to 90,
+            "value" to 0.45,"start" to 1.1,"end" to 1.8,"aux" to 80,"reason" to "Correct phrase-end downward drift")
+        val session=SessionRunner(s,catalog,Brief(Mission.Mix,"Fix phrase-end drift",null,locked=true,allowVocalEditor=true),
+            Budget(Limits(requests=6,passes=1),acceptingPitchProvider(driftEdit)),dir,driftBounce,{},analyzeDrift).run()
+        val after=session.versions.last().song.tracks.single()
+        assertEquals(s.tracks.single().effects,after.effects)
+        val region=after.pitchRegions.single()
+        assertEquals((1.1*RATE).roundToLong(),region.start)
+        assertEquals((1.8*RATE).roundToLong(),region.end)
+        assertEquals(57.0f,region.midi,0.02f)
+        val rec=session.vocalEdits.single()
+        assertEquals("drift_correction",rec.correctionType)
+        assertEquals(VocalEditStatus.AppliedAndVerified,rec.status)
+        assertTrue(rec.stateVerified && rec.persistenceVerified && rec.audioVerified)
+    }
+
+    @Test fun v097_reportDistinguishesVerifiedFailedAndSuggestedAndPersistsInStore()=runBlocking {
+        val s=vocalSong(1)
+        var calls=0
+        val provider=Provider { _, _, _ ->
+            if(++calls==1) Answer(obj("verdict" to "keep","assessment" to "Sharp note + unfixed phrase",
+                "strategy" to "Fix first note, attempt bad ref, recommend second region","remaining" to "",
+                "edits" to JSONArray()
+                    .put(noteEdit(1,8,"t1_c8_n1"))
+                    .put(noteEdit(1,8,"t1_c8_n99")), // invalid noteId -> Failed
+                "regions" to JSONArray()
+                    .put(obj("track" to 1,"clip" to 8,"start" to 1.2,"end" to 1.6,
+                        "category" to "Potentially fixable through pitch correction","severity" to "medium",
+                        "confidence" to 0.7,"issue" to "Slight flat tail","evidence" to "Heard flat",
+                        "solution" to "Manual pitch nudge","advice" to "Review tail"))),300,80)
+            else response("accept")
+        }
+        val session=SessionRunner(s,catalog,Brief(Mission.Mix,"Clean vocal",null,locked=true,allowVocalEditor=true),
+            Budget(Limits(requests=6,passes=1),provider),dir,pitchAwareBounce,{},analyzeWithNotes).run()
+        // Only the 1 actually applied edit is in accepted changes (never the failed or suggested ones).
+        assertEquals(1,session.changes.size)
+        val statuses=session.vocalEdits.map { it.status }.toSet()
+        assertTrue("Expected AppliedAndVerified in $statuses",VocalEditStatus.AppliedAndVerified in statuses)
+        assertTrue("Expected Failed in $statuses",VocalEditStatus.Failed in statuses)
+        assertTrue("Expected SuggestedNotApplied in $statuses",VocalEditStatus.SuggestedNotApplied in statuses)
+        // Session archive round-trip preserves vocalEdits cleanly.
+        val archive=EngineerStore(ApplicationProvider.getApplicationContext(),dir)
+        val workDir=archive.work()
+        archive.save(session,workDir)
+        val reloaded=archive.read(archive.sessions().first())
+        assertEquals(session.vocalEdits,reloaded.vocalEdits)
     }
 }
 

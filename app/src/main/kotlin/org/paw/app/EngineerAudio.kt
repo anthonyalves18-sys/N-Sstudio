@@ -185,6 +185,13 @@ internal suspend fun excerpt(file:File,span:Span):ByteArray {
     return output.array()
 }
 
+internal fun formatMidiName(midi:Double):String {
+    val n=midi.roundToInt()
+    val cents=((midi-n)*100.0).roundToInt()
+    val base=notes[n.mod(12)].substringBefore('/')+(n/12-1)
+    return if(cents==0) base else "$base (%+d ct)".format(cents)
+}
+
 internal data class DetectedNote(
     val startSec:Double,
     val endSec:Double,
@@ -194,16 +201,30 @@ internal data class DetectedNote(
     val driftCents:Int,
     val vibratoCents:Int,
     val isGlide:Boolean,
+    val startMidi:Double=medianMidi,
+    val endMidi:Double=medianMidi,
+    val confidence:Double=1.0,
+    val noteId:String="",
+    val trackId:Int=-1,
+    val clipId:Int=-1,
+    val alreadyEdited:Boolean=false,
 ) {
     fun toJson()=obj(
+        "noteId" to noteId,
+        "track" to trackId,
+        "clip" to clipId,
         "startSec" to rounded(startSec),
         "endSec" to rounded(endSec),
         "medianMidi" to rounded(medianMidi),
+        "note" to formatMidiName(medianMidi),
         "nearestMidi" to nearestMidi,
+        "target" to formatMidiName(nearestMidi.toDouble()),
         "errorCents" to errorCents,
         "driftCents" to driftCents,
         "vibratoCents" to vibratoCents,
         "isGlide" to isGlide,
+        "confidence" to rounded(confidence),
+        "alreadyEdited" to alreadyEdited,
     )
 }
 
@@ -216,7 +237,7 @@ internal data class PitchSummary(
 )
 
 // Segment 50 ms monophonic pitch observations into individual sung notes with center error,
-// slow drift, vibrato extent, and glide flags for AI individual note editing.
+// slow drift, vibrato extent, confidence, and glide flags for AI individual note editing.
 internal fun segmentPitchNotes(hz50ms:List<Float>,key:Int=0,scale:Int=0):PitchSummary {
     val midis=hz50ms.map { if(it>0f) 69.0+12.0*log2(it.toDouble()/440.0) else Double.NaN }
     val notes=mutableListOf<DetectedNote>()
@@ -240,6 +261,11 @@ internal fun segmentPitchNotes(hz50ms:List<Float>,key:Int=0,scale:Int=0):PitchSu
             }.sorted()
             val vibCents=(detrended[(detrended.size*3)/4]*2.0).roundToInt()
             val isGlide=abs(driftCents)>=150 && vals.size<=8
+            val spanSlots=(seg.last().first-seg.first().first+1).coerceAtLeast(1)
+            val density=vals.size.toDouble()/spanSlots.toDouble()
+            val durBoost=(vals.size/6.0).coerceIn(0.45,1.0)
+            val jitterPenalty=(detrended[detrended.size/2]/180.0).coerceIn(0.0,0.35)
+            val conf=(density*durBoost*(1.0-jitterPenalty)).coerceIn(0.1,0.99)
             notes.add(DetectedNote(
                 startSec=seg.first().first*0.05,
                 endSec=(seg.last().first+1)*0.05,
@@ -249,6 +275,9 @@ internal fun segmentPitchNotes(hz50ms:List<Float>,key:Int=0,scale:Int=0):PitchSu
                 driftCents=driftCents,
                 vibratoCents=vibCents,
                 isGlide=isGlide,
+                startMidi=firstMed,
+                endMidi=lastMed,
+                confidence=conf,
             ))
         }
         seg.clear()
@@ -271,6 +300,219 @@ internal fun segmentPitchNotes(hz50ms:List<Float>,key:Int=0,scale:Int=0):PitchSu
     val pctOk=if(errors.isEmpty()) 100.0 else rounded(100.0*errors.count { it<=25.0 }/errors.size)
     val meanVib=if(notes.isEmpty()) 0.0 else rounded(notes.map { it.vibratoCents.toDouble() }.average())
     return PitchSummary(rounded(voicedFrames*0.05),meanErr,pctOk,meanVib,notes)
+}
+
+// Parse the `detectedNotes` array the native profiler places in a reading's metrics JSON.
+internal fun notesFromMetrics(metrics:String):List<DetectedNote> {
+    val arr=runCatching { org.json.JSONObject(metrics).optJSONArray("detectedNotes") }.getOrNull() ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { i ->
+        val o=arr.optJSONObject(i) ?: return@mapNotNull null
+        if(!o.has("startSec") || !o.has("endSec") || !o.has("medianMidi")) return@mapNotNull null
+        val median=o.optDouble("medianMidi")
+        DetectedNote(
+            startSec=o.optDouble("startSec"),endSec=o.optDouble("endSec"),medianMidi=median,
+            nearestMidi=o.optInt("nearestMidi",median.roundToInt()),errorCents=o.optInt("errorCents",0),
+            driftCents=o.optInt("driftCents",0),vibratoCents=o.optInt("vibratoCents",0),
+            isGlide=o.optBoolean("isGlide",false),confidence=o.optDouble("confidence",0.8),
+        )
+    }.sortedBy { it.startSec }
+}
+
+// Bind segmented notes to concrete track & audio clip IDs, track key/scale, and existing manual edits.
+internal fun annotateTrackNotes(
+    raw:List<DetectedNote>,
+    track:org.paw.app.model.Track,
+    key:Int,
+    scale:Int,
+):List<DetectedNote> {
+    val clips=track.clips.filterNot { it.isPattern }.sortedBy { it.start }
+    if(clips.isEmpty()) return emptyList()
+    val out=mutableListOf<DetectedNote>()
+    val perClipCount=mutableMapOf<Int,Int>()
+    for(n in raw) {
+        val a=(n.startSec*RATE).roundToLong()
+        val b=(n.endSec*RATE).roundToLong()
+        val clip=clips.firstOrNull { a>=it.start && b<=it.end }
+            ?: clips.firstOrNull { minOf(b,it.end)-maxOf(a,it.start)>=(b-a)/2 }
+            ?: continue
+        val ca=maxOf(a,clip.start)
+        val cb=minOf(b,clip.end)
+        if(cb-ca<RATE/50L) continue
+        val srcA=clip.srcStart+(ca-clip.start)
+        val srcB=clip.srcStart+(cb-clip.start)
+        val edited=track.pitchRegions.any { it.take==clip.take && it.start<srcB && it.end>srcA }
+        val target=org.paw.app.model.snapped(n.medianMidi.toFloat(),key,scale).roundToInt()
+        val errCents=((n.medianMidi-target)*100.0).roundToInt()
+        val idx=(perClipCount[clip.id] ?: 0)+1
+        perClipCount[clip.id]=idx
+        out.add(n.copy(
+            startSec=ca.toDouble()/RATE,
+            endSec=cb.toDouble()/RATE,
+            nearestMidi=target,
+            errorCents=errCents,
+            noteId="t${track.id}_c${clip.id}_n$idx",
+            trackId=track.id,
+            clipId=clip.id,
+            alreadyEdited=edited,
+        ))
+    }
+    return out
+}
+
+internal data class PitchWindowReading(
+    val medianMidi:Double,
+    val startMidi:Double,
+    val endMidi:Double,
+    val driftCents:Int,
+    val voicedHops:Int,
+    val totalHops:Int,
+)
+
+// Pure-Kotlin YIN pitch detector on decimated mono samples (matches Tune.h detectDetailed).
+private fun yinDetectHz(samples:DoubleArray,rate:Double):Double {
+    val size=samples.size/2
+    if(size<12) return 0.0
+    var energy=0.0
+    for(v in samples) energy+=v*v
+    if(energy<samples.size*1e-6) return 0.0
+    val rms=sqrt(energy/samples.size)
+    val yin=DoubleArray(size)
+    yin[0]=1.0
+    val minLag=maxOf(4,floor(rate/1100.0).toInt())
+    val maxLag=minOf(size-2,ceil(rate/55.0).toInt())
+    var total=0.0
+    var primary=0
+    var bestLag=0
+    var bestVal=1.0
+    for(lag in 1 until size) {
+        var diff=0.0
+        for(j in 0 until size) {
+            val d=samples[j]-samples[j+lag]
+            diff+=d*d
+        }
+        total+=diff
+        yin[lag]=if(total>0.0) diff*lag/total else 1.0
+        if(lag<minLag+1 || lag>maxLag+1) continue
+        val a=yin[lag-2]; val b=yin[lag-1]; val c=yin[lag]
+        if(b<=a && b<c) {
+            if(primary==0 && b<0.15) primary=lag-1
+            if(b<bestVal) { bestVal=b; bestLag=lag-1 }
+        }
+    }
+    var pick=primary
+    if(pick==0 && bestLag>0 && bestVal<0.23 && rms>0.01) pick=bestLag
+    if(pick==0) return 0.0
+    if(yin[pick]>0.06 && pick*2<=maxLag) {
+        var subBest=0; var subVal=yin[pick]
+        for(k in maxOf(minLag,pick*2-2)..minOf(maxLag,pick*2+2)) {
+            if(yin[k]<=yin[k-1] && yin[k]<yin[k+1] && yin[k]<subVal*0.72 && yin[k]<0.16) {
+                subVal=yin[k]; subBest=k
+            }
+        }
+        if(subBest>0) pick=subBest
+    }
+    val a=yin[pick-1]; val b=yin[pick]; val c=yin[pick+1]
+    val denom=a+c-2.0*b
+    val delta=if(abs(denom)>1e-7) (0.5*(a-c)/denom).coerceIn(-0.5,0.5) else 0.0
+    val hz=rate/(pick+delta)
+    return if(hz in 55.0..1100.0) hz else 0.0
+}
+
+// Independently measure actual pitch & drift inside [span] from a rendered 48 kHz PCM16 stereo WAV.
+internal suspend fun measurePitchWindow(file:File,span:Span):PitchWindowReading? {
+    if(!file.isFile || span.size<RATE/50L) return null
+    return RandomAccessFile(file,"r").use { f ->
+        val totalFrames=(f.length()-44)/4
+        val from=span.from.coerceIn(0L,totalFrames)
+        val until=span.until.coerceIn(from,totalFrames)
+        val count=(until-from).toInt()
+        if(count<RATE/50) return@use null
+        // Pad window slightly on each side when available so 40 ms analysis fits short notes.
+        val pad=(RATE/50) // 20 ms
+        val readFrom=(from-pad).coerceAtLeast(0L)
+        val readUntil=(until+pad).coerceAtMost(totalFrames)
+        val readCount=(readUntil-readFrom).toInt()
+        f.seek(44+readFrom*4)
+        val raw=ByteArray(readCount*4)
+        f.readFully(raw)
+        val pcm=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val stride=5 // 48000 / 5 = 9600 Hz
+        val decLen=readCount/stride
+        val mono=DoubleArray(decLen)
+        for(i in 0 until decLen) {
+            var sum=0.0
+            val base=i*stride
+            for(k in 0 until stride) {
+                val idx=(base+k)*2
+                sum+=(pcm[idx]+pcm[idx+1])/(2.0*32768.0)
+            }
+            mono[i]=sum/stride
+        }
+        val decRate=RATE.toDouble()/stride
+        val winSize=384 // 40 ms at 9600 Hz
+        val hop=192 // 20 ms
+        if(mono.size<winSize) return@use null
+        val coreStart=((from-readFrom)/stride).toInt()
+        val coreEnd=((until-readFrom)/stride).toInt()
+        val midis=mutableListOf<Double>()
+        var totalHops=0
+        val job=currentCoroutineContext()
+        var pos=coreStart
+        while(pos<coreEnd) {
+            job.ensureActive()
+            val wStart=(pos-winSize/2).coerceIn(0,mono.size-winSize)
+            val slice=mono.copyOfRange(wStart,wStart+winSize)
+            val hz=yinDetectHz(slice,decRate)
+            totalHops++
+            if(hz>0.0) midis.add(69.0+12.0*log2(hz/440.0))
+            pos+=hop
+        }
+        if(midis.isEmpty()) return@use null
+        val sorted=midis.sorted()
+        val med=sorted[sorted.size/2]
+        val half=maxOf(1,midis.size/2)
+        val firstMed=midis.take(half).sorted().let { it[it.size/2] }
+        val lastMed=midis.takeLast(half).sorted().let { it[it.size/2] }
+        val drift=((lastMed-firstMed)*100.0).roundToInt()
+        PitchWindowReading(med,firstMed,lastMed,drift,midis.size,totalHops)
+    }
+}
+
+// Pure-Kotlin 50 ms pitch contour extraction fallback when native offlineProfile is unavailable (e.g. JVM tests).
+internal suspend fun scanPitchContour50ms(file:File):List<Float> {
+    if(!file.isFile || file.length()<=44) return emptyList()
+    return RandomAccessFile(file,"r").use { f ->
+        val totalFrames=((f.length()-44)/4).toInt()
+        val hopFrames=RATE/20 // 50 ms = 2400 frames
+        val winFrames=RATE/25 // 40 ms = 1920 frames
+        if(totalFrames<winFrames) return@use emptyList()
+        val raw=ByteArray(totalFrames*4)
+        f.seek(44)
+        f.readFully(raw)
+        val pcm=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val stride=5
+        val decRate=RATE.toDouble()/stride
+        val winDec=winFrames/stride
+        val out=mutableListOf<Float>()
+        val job=currentCoroutineContext()
+        var frame=0
+        while(frame+winFrames<=totalFrames) {
+            job.ensureActive()
+            val slice=DoubleArray(winDec)
+            for(i in 0 until winDec) {
+                var sum=0.0
+                val base=frame+i*stride
+                for(k in 0 until stride) {
+                    val idx=(base+k)*2
+                    sum+=(pcm[idx]+pcm[idx+1])/(2.0*32768.0)
+                }
+                slice[i]=sum/stride
+            }
+            out.add(yinDetectHz(slice,decRate).toFloat())
+            frame+=hopFrames
+        }
+        out
+    }
 }
 
 internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
