@@ -187,7 +187,7 @@ private fun ColumnScope.ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,
     }
     Row(Modifier.horizontalScroll(rememberScrollState()).height(38.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-    Box(Modifier.width(150.dp)) { Choice("Gesture",listOf("Pan / zoom","Start","End","Pitch"),mode) { mode=it } }
+    Box(Modifier.width(174.dp)) { Choice("Gesture",listOf("Pan / zoom","Start","End","Pitch"),mode) { mode=it } }
     if(mode==1 || mode==2) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         for(d in listOf(-1,1)) AppButton(if(d<0) "−10 ms" else "+10 ms",{
             val diff=d*sr/100L
@@ -195,7 +195,7 @@ private fun ColumnScope.ClipEditor(c:SongController,t:Track,fx:Effect,clip:Clip,
             if(mode==2 && r.start<end) selection=r.copy(end=(r.end+diff).coerceIn(r.start+1,end))
         })
     }
-    Box(Modifier.width(146.dp)) { Choice("Snap",listOf("In key","Semitone","Fine"),snap) { snap=it } }
+    Box(Modifier.width(170.dp)) { Choice("Snap",listOf("In key","Semitone","Fine"),snap) { snap=it } }
     Box(Modifier.width(126.dp)) { Choice("Strength",listOf("0%","25%","50%","75%","100%"),r.strength/25) { lock(r.copy(strength=it*25)) } }
     val timings=listOf(10,30,70,120,200,350)
     Box(Modifier.width(196.dp)) { Choice("Smooth transition",timings.map { "$it ms" },timings.indexOf(r.smoothMs)) { lock(r.copy(smoothMs=timings[it])) } }

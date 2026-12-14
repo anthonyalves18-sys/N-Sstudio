@@ -78,7 +78,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         return project+r.identity(clip?.take.orEmpty())
     }
     fun state(r:Advice):String {
-        revision
+        @Suppress("UNUSED_VARIABLE") val currentRevision=revision
         val id=issue(r)
         if(prefs.getBoolean("dismissed"+id,false)) return "Dismissed"
         return prefs.getString(sessions.getOrNull(selected)?.name+id,"Pending")!!
@@ -198,7 +198,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         val scopeRange=recheck?.let {Span(maxOf(0L,it.span.from-2*RATE),minOf(c.song.endFrame,it.span.until+2*RATE))}
         val before=report?.versions?.first()
         if(recheck!=null && (before?.file?.isFile!=true || before.song.track(recheck.track)?.clips!=c.song.track(recheck.track)?.clips ||
-            scopeRange!!.until>before.song.endFrame || scopeRange.size>110L*RATE)) {
+            scopeRange!!.until>before.song.endFrame || reviewRanges(scopeRange,tracks.size+1).size!=1)) {
             progress="Earlier print unavailable or clips changed. Review a timeline loop instead."
             return
         }
@@ -208,7 +208,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
             if(task==Mission.Compare) listOfNotNull(clips.getOrNull(first),clips.getOrNull(second)) else emptyList(),
             report?.let {session->session.regions.joinToString("\n") {state(it)+" "+it.span+" "+it.text.take(140)}}.orEmpty()+
                 (recheck?.let {" Compare this issue: "+it.text} ?: ""),
-            producer=kind==Mission.Review,comparePrint=if(recheck!=null) before?.file else null,
+            protectMelody=true,producer=kind==Mission.Review,comparePrint=if(recheck!=null) before?.file else null,
             allowVocalEditor=vocalEdit)
         launchWork {
             usage=""

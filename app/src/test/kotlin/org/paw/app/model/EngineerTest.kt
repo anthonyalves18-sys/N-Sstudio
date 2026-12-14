@@ -1206,5 +1206,69 @@ class EngineerTest {
         val reloaded=archive.read(archive.sessions().first())
         assertEquals(session.vocalEdits,reloaded.vocalEdits)
     }
-}
+    @Test fun fineTargetsStayRelativeAndRoundTrip() {
+        val raw=68.70f
+        var target=raw
+        repeat(25) {i->
+            val delta=((target-raw)*100).roundToInt()+1
+            target=relativeTarget(raw,delta)!!
+            assertEquals(i+1,((target-raw)*100).roundToInt())
+        }
+        assertEquals(68.95f,target,.00001f)
+        val r=PitchRegion("voice.wav",0,96000,target)
+        val updated=song.withTrack(song.tracks.first().copy(pitchRegions=listOf(r)))
+        assertEquals(r,songFromJson(JSONObject(updated.toJson().toString())).tracks.first().pitchRegions.single())
+        assertNull(relativeTarget(96f,1))
+    }
 
+    @Test fun pitchPreviewUsesSourceAndProtectsManualTargets() {
+        val trace=FloatArray(601) {if(it==0) 480f else if(it<401) 440f else 220f}
+        val tune=Effect(TUNE,tuningPlugin.ports.map {it.def})
+        val tuned=song.withTrack(song.tracks.single().copy(effects=listOf(tune)))
+        val r=Advice(1,7,Span(12000,48000),2,"Raise","Pitch","cents",25.0)
+        assertNull(previewChange(tuned,tuned,r,catalog,trace,false))
+        val after=previewChange(tuned,tuned,r,catalog,trace,true)!!.second
+        assertEquals(69.25f,after.tracks.single().pitchRegions.single().midi,0f)
+        assertEquals(tuned,after.withTrack(after.tracks.single().copy(pitchRegions=emptyList())))
+        assertNull(previewChange(after,after,r,catalog,trace,true))
+        assertEquals(57f,medianPitch(trace,0,48000,true)!!,0f)
+    }
+
+    @Test fun discoveryAndNoMandatoryTwelveRequestCap()=runBlocking {
+        fun row(id:String,method:String)=obj("name" to "models/"+id,"supportedGenerationMethods" to JSONArray().put(method))
+        val page=obj("models" to JSONArray().put(row("gemini-next","generateContent"))
+            .put(row("gemini-embed","embedContent")).put(row("gemini-../bad","generateContent")))
+        assertEquals(listOf("gemini-next"),candidates(page))
+        val budget=Budget(Limits(usd=Double.POSITIVE_INFINITY),Provider {_,_,_->response()})
+        repeat(15) {budget.call("test",emptyList(),connectionSchema)}
+        assertEquals(15,budget.count)
+    }
+
+    @Test fun producerWaitsAndComparesRealRenders()=runBlocking {
+        var calls=0
+        val review=Brief(Mission.Review,"intimate",null,true,Span(0,48000),producer=true)
+        val provider=Provider {_,audio,schema->
+            calls++
+            assertTrue(schema.toString().contains("topic"))
+            assertEquals(if(calls==1) 2 else 3,audio.size)
+            val item=obj("track" to 1,"clip" to 7,"start" to .1,"end" to .8,
+                "topic" to "Effects","category" to categories[1],"confidence" to .7,"severity" to "medium",
+                "issue" to "Quiet","evidence" to "Buried","solution" to "Raise","advice" to "Listen",
+                "action" to "gain","amount" to 1,"port" to 0,"slot" to 0)
+            response("keep",edit("gain",.4)).also {it.json.put("regions",JSONArray().put(item).put(item))}
+        }
+        suspend fun checkReview(s:Song,b:Brief)=SessionRunner(s,catalog,b,Budget(Limits(),provider),dir,bounce,{}).run()
+        val first=checkReview(song,review)
+        assertEquals(1,calls)
+        assertEquals(song,first.versions.single().song)
+        val proposal=previewChange(song,song,first.regions.single(),catalog,null,false)!!.second
+        assertTrue(proposal.tracks.single().gain>1f)
+        assertNull(previewChange(proposal,song,first.regions.single(),catalog,null,false))
+        val recheck=review.copy(comparePrint=first.versions.single().file)
+        assertTrue(runCatching {checkReview(song,recheck)}.exceptionOrNull() is EngineerError)
+        assertEquals(1,calls)
+        checkReview(proposal,recheck)
+        assertEquals(2,calls)
+    }
+
+}

@@ -29,6 +29,18 @@ jobs:
       - name: Build APK
         run: bash ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest --tests "org.paw.app.ui.*" --tests "org.paw.app.model.*"
 
+      - name: Report JVM regression totals
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          suites = [ET.parse(f).getroot() for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml")]
+          print("JVM totals", {k: sum(int(s.attrib[k]) for s in suites) for k in ("tests","errors","failures","skipped")})
+          for suite in suites:
+              for failure in suite.iter("failure"):
+                  print(failure.text[:700])
+          PY
+
       - name: Verify release signing with a disposable key
         run: |
           set -euo pipefail

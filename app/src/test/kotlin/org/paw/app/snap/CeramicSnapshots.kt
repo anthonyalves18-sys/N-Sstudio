@@ -160,6 +160,13 @@ class CeramicSnapshots : SnapshotBase() {
         settle()
         compose.onNodeWithTag("pitch-plot").performTouchInput { click(androidx.compose.ui.geometry.Offset(center.x*.8f,center.y)) }
         snap("10-editor")
+        val prior=c.song.track(2)!!.pitchRegions
+        compose.onNodeWithText("+1").performClick()
+        compose.runOnIdle {
+            check(c.song.track(2)!!.pitchRegions!=prior)
+            c.undo()
+            check(c.song.track(2)!!.pitchRegions==prior)
+        }
         c.stop()
     }
 

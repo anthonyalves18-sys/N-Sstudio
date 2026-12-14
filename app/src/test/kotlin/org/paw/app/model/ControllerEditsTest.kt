@@ -423,4 +423,30 @@ class ControllerEditsTest {
         assertTrue(runCatching { c.recall(version.copy(song=invalid)) }.isFailure)
         assertEquals(current,c.song)
     }
+
+    @Test fun isolateAndUndoPhrase() {
+        val clip=Clip(2,"audio/v.wav",24000,96000,48000,200,300)
+        val edits=listOf(PitchRegion(clip.take,44000,84000,57.25f))
+        val lanes=listOf(AutoLane(AUTO_GAIN,points=listOf(AutoPoint(60000,.7f))))
+        c.updateTrack(2) {it.copy(clips=listOf(clip),automation=lanes,pitchRegions=edits)}
+        val before=c.song.copy(nextClipId=3)
+        val r=org.paw.app.Advice(2,2,org.paw.app.Span(72000,96000),2,"Separate","Slice")
+        val after=org.paw.app.isolate(before,r)
+        val lane=after.tracks.last()
+        assertEquals(48000L,lane.clips.single().srcStart)
+        assertEquals(72000L,lane.clips.single().start)
+        assertEquals(clip.take,lane.clips.single().take)
+        assertEquals(edits,lane.pitchRegions)
+        assertEquals(lanes,lane.automation)
+        assertEquals(200L,after.track(2)!!.clips.first().fadeIn)
+        assertEquals(300L,after.track(2)!!.clips.last().fadeOut)
+        assertTrue(runCatching {org.paw.app.isolate(before,r.copy(span=org.paw.app.Span(48010,96000)))}.isFailure)
+        val original=c.song
+        c.approve(original,after)
+        c.undo()
+        assertEquals(original,c.song)
+        c.redo()
+        assertEquals(lane,c.song.tracks.last())
+    }
+
 }

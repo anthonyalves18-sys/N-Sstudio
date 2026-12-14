@@ -147,7 +147,7 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
         else->1
     }
     Text(c.song.name,style=TitleStyle)
-    Text(d.code+"   /   planned calls · "+required+" requests",style=MonoDimStyle)
+    Text(d.code+"   /   planned calls · "+required,style=MonoDimStyle)
     Choice("Operation",Mission.entries.map {it.label},d.task.ordinal) {d.task=Mission.entries[it]}
     Text(when(d.task) {
         Mission.Review -> "Recommendations only · nothing applied without approval"
@@ -167,7 +167,7 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
         label={Text("Direction")},placeholder={Text("Bring the lead forward without losing its texture.")})
     Toggle(if(d.pitchLock) "Global AutoPitch locked" else "Global AutoPitch unlocked",d.pitchLock,Colors.accent,{d.pitchLock=!d.pitchLock})
     Toggle(if(d.vocalEdit) "AI note edits allowed" else "AI note edits blocked",d.vocalEdit,Colors.accent,{d.toggleVocalEdit()})
-    Text("Note edits are separate nondestructive pitch regions; they never change the AutoPitch settings.",style=DimStyle)
+    Text("Note edits leave global controls alone. Automatic edits stay within the original note. Change melody manually in Vocal Editor.",style=DimStyle)
     if(c.song.loopEnd>c.song.loopStart) Toggle("Listen to loop only",d.focus,Colors.accent,{d.focus=!d.focus})
     Text(if(d.task==Mission.Review) "Reviews the entire selected range in synchronized windows. Timestamps are approximate."
         else "Sampled excerpts guide global changes. Use Review Vocal Performance for complete coverage. Local meters run on the full song.",style=DimStyle)
@@ -230,6 +230,8 @@ private fun stamp(frames:Long):String {
             }
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 AppButton("Recheck phrase",{checking=true},enabled=d.hasKey && d.limits()!=null && (d.model.priced || d.checked) && report.versions.first().file.isFile && d.c.engineerIdle())
+                AppButton("I hear improvement",{d.mark(r,"Verified improved")})
+                AppButton("Cannot verify",{d.mark(r,"Cannot verify")})
                 AppButton("Addressed",{d.mark(r,"Manually addressed")})
                 AppButton("Needs work",{d.mark(r,"Still needs attention")})
                 AppButton("Defer",{d.mark(r,"Deferred")})

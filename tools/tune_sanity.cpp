@@ -35,6 +35,20 @@ int main() {
             if(type==3) {
                 assert(std::abs(measured[401+65]-246.94f)<2);
                 assert(std::abs(measured[401+135]-220.f)<2);
+                // Same recorded tone and region, independently rendered 1 and 25 cent targets.
+                float previous=0;
+                for (float cents:{0.f,1.f,25.f}) {
+                    locked[9]=57.f+cents*.01f;
+                    std::vector<float> fine;
+                    assert(tune::render("/tmp/nos-in.wav","/tmp/nos-fine.wav",locked,1,fine,{},2,true));
+                    std::vector<float> plateau(fine.begin()+451,fine.begin()+486);
+                    std::sort(plateau.begin(),plateau.end());
+                    const float hz=plateau[plateau.size()/2];
+                    assert(std::abs(1200.f*std::log2(hz/220.f)-cents)<8.f);
+                    if(previous>0) assert(hz>previous);
+                    previous=hz;
+                    printf("target %.0f cents measured %.2f cents at %d Hz\n", cents,1200.f*std::log2(hz/220.f),r);
+                }
                 assert(measured[131]>225 && measured[132]==59);
             }
             if(type==0) for(size_t j=401;j<601;++j) assert(measured[j]==0);

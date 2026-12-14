@@ -10,7 +10,7 @@ import org.paw.app.model.*
 
 internal data class Brief(val task:Mission,val instructions:String,val backing:Int?,val locked:Boolean,
     val focus:Span?=null,val compare:List<Pair<Int,Int>> = emptyList(),val history:String="",
-    val allowVocalEditor:Boolean=!locked,val producer:Boolean=false,val comparePrint:File?=null)
+    val allowVocalEditor:Boolean=!locked,val producer:Boolean=false,val comparePrint:File?=null,val protectMelody:Boolean=false)
 internal data class Version(val name:String,val song:Song,val file:File,val reading:Reading)
 internal data class Session(val versions:List<Version>,val notes:List<String>,val changes:List<String>,
     val regions:List<Advice>,val vocalEdits:List<VocalEditRecord> = emptyList())
@@ -396,6 +396,8 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 val allowedCatalog=catalog.filter { it.isBuiltin && (!brief.locked || vocalOk || it.id!=TUNE) && (!masterStage || it.id!=TUNE) }
                 appendLine("Allowed plugins: "+catalogInfo(allowedCatalog,brief.locked,vocalOk))
             } else appendLine("Evaluation/analysis only. edits MUST be an empty array [].")
+            if(brief.protectMelody) appendLine("Protect melody and existing note edits. Where authorized use only pitch_offset up to 0.5 semitones within the same nearest chromatic note and supplied noteId boundaries. No pitch_set, pitch_adjust or pitch_clear.")
+
         }
         status("Gemini · "+stage+" · request "+(budget.count+1))
         val answer=budget.call(prompt,input,if(producer) producerSchema else decisionSchema)
@@ -537,7 +539,23 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
     private var pendingVocal:List<VocalEditExecution> = emptyList()
 
     private fun proposeVocalAware(start:Song,edits:JSONArray,master:Boolean):ValidationOutcome =
-        proposeTransactional(start,edits,catalog,master,brief.locked,brief.allowVocalEditor && !master,manualBaseline,detectedByTrack)
+        proposeTransactional(start,if(brief.protectMelody) protectedEdits(edits) else edits,
+            catalog,master,brief.locked,brief.allowVocalEditor && !master,manualBaseline,detectedByTrack)
+
+    private fun protectedEdits(edits:JSONArray):JSONArray {
+        val safe=JSONArray()
+        for(e in edits.rows()) {
+            val op=e.optString("op")
+            if(!op.startsWith("pitch_")) {safe.put(e);continue}
+            val note=detectedByTrack[e.optInt("track")]?.find {it.noteId==e.optString("plugin")}
+            val delta=e.optDouble("value")
+            if(op=="pitch_offset" && note!=null && !note.alreadyEdited &&
+                e.optDouble("start")>=note.startSec && e.optDouble("end")<=note.endSec &&
+                abs(delta)<=.5 && Math.round(note.medianMidi)==Math.round(note.medianMidi+delta)) safe.put(e)
+            else notes.add("Skipped a pitch change. Audition the intended note in Vocal Editor first.")
+        }
+        return safe
+    }
 
     private fun addVocal(r:VocalEditRecord) {
         val dup=vocalRecords.any {
@@ -695,6 +713,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             clarifyVocalRegionsIfNeeded(best,name,extra,decision,allowOnMix=true)
         }
         var emptyFollowUpDone=false
+        val attemptedSongs=mutableSetOf(initial.song)
         for(pass in 1..budget.limits.passes) {
             var outcome=proposeVocalAware(best.song,decision.getJSONArray("edits"),master)
             noteVocalOutcome(outcome)
@@ -759,9 +778,19 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 }
             }
             if(outcome.song==best.song) break
+            if(!attemptedSongs.add(outcome.song)) {
+                notes.add("Stopped before repeating an earlier configuration.")
+                break
+            }
             pendingVocal=outcome.vocalExecutions.filter { !it.blocked && !it.failed }
             attempted++
             val trial=render("$name pass $pass",outcome.song)
+            if(brief.protectMelody && windows.all {excerpt(best.file,it).contentEquals(excerpt(trial.file,it))}) {
+                dropPending("The reviewed audio did not change.")
+                notes.add("No difference in the reviewed excerpts. Kept previous settings.")
+                trial.file.delete()
+                break
+            }
             val peakLimit=if(master) -1.0 else maxOf(0.5,best.reading.estimatedPeakDB()+1.5)
             val clipOk=if(master) trial.reading.clipped==0L else trial.reading.clipped<=maxOf(best.reading.clipped,64L)
             val levelOk=trial.reading.lufs>-70.0 && trial.reading.lufs>=best.reading.lufs-18.0
