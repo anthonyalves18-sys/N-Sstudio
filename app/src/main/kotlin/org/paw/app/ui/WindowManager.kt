@@ -132,7 +132,7 @@ class PluginWindowManager {
             "builtin:nos_dyneq" -> 580f to 440f
             "builtin:nos_soothe" -> 580f to 468f
             "builtin:paw_comp" -> 590f to 424f
-            "builtin:nos_mbcomp" -> 600f to 435f
+            "builtin:nos_mbcomp" -> 840f to 435f
             "builtin:nos_air" -> 540f to 386f
             "builtin:nos_doubler" -> 540f to 388f
             "builtin:nos_formant" -> 510f to 345f

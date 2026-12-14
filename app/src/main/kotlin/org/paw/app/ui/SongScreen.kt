@@ -234,8 +234,8 @@ fun SongScreen(
                     // Optional collapsible bottom Console Mixer dock with draggable horizontal splitter
                     if (ui.showBottomMixer && ui.mode == SongMode.Tracks && !compact && !short) {
                         val dens = LocalDensity.current.density
-                        val maxDockH = (screenH.value * 0.56f).coerceAtLeast(200f)
-                        val clampedDockH = ui.bottomMixerHeightDp.coerceIn(190f, maxDockH)
+                        val maxDockH = (screenH.value * 0.56f).coerceAtLeast(240f)
+                        val clampedDockH = ui.bottomMixerHeightDp.coerceIn(240f, maxDockH)
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -244,7 +244,7 @@ fun SongScreen(
                                 .pointerInput(dens, maxDockH) {
                                     detectVerticalDragGestures { change, dy ->
                                         change.consume()
-                                        ui.bottomMixerHeightDp = (ui.bottomMixerHeightDp - dy / dens).coerceIn(190f, maxDockH)
+                                        ui.bottomMixerHeightDp = (ui.bottomMixerHeightDp - dy / dens).coerceIn(240f, maxDockH)
                                     }
                                 },
                             contentAlignment = Alignment.Center,

@@ -112,7 +112,14 @@ internal fun ConsoleMixerContent(
         val inspectorW = if (sideInspector) 236.dp else 0.dp
         val availableForStrips = (maxWidth - inspectorW).coerceAtLeast(220.dp)
         val stripW = computeStripWidth(availableForStrips, short, tracks.size, widthMode)
-        val insertCount = if (docked) 3 else 5
+        // Keep the fader usable as the splitter moves. The FX shortcut remains
+        // available when the rack cannot fit, and expanding restores the choice.
+        val insertCount = when {
+            short || maxHeight < 260.dp -> 0
+            maxHeight < 290.dp -> 2
+            docked || maxHeight < 360.dp -> 3
+            else -> 5
+        }
 
         Column(Modifier.fillMaxSize()) {
             // Industrial desktop console toolbar
@@ -138,7 +145,7 @@ internal fun ConsoleMixerContent(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                if (!short) {
+                if (insertCount > 0) {
                     AppButton(
                         if (showInserts) "Hide inserts" else "Show inserts",
                         onClick = { showInserts = !showInserts },
@@ -209,7 +216,7 @@ internal fun ConsoleMixerContent(
                             width = stripW,
                             selected = controller.selectedTrack == track.id,
                             master = false,
-                            showInserts = showInserts && !short,
+                            showInserts = showInserts && insertCount > 0,
                             insertSlots = insertCount,
                             onSelect = { selectTrack(controller, ui, track.id) },
                             onOpen = { openTrack(track.id) },
@@ -236,7 +243,7 @@ internal fun ConsoleMixerContent(
                         width = (stripW + 6.dp).coerceAtMost(142.dp),
                         selected = controller.selectedTrack == MASTER_TRACK_ID,
                         master = true,
-                        showInserts = showInserts && !short,
+                        showInserts = showInserts && insertCount > 0,
                         insertSlots = insertCount,
                         onSelect = { selectTrack(controller, ui, MASTER_TRACK_ID) },
                         onOpen = { openTrack(MASTER_TRACK_ID) },
@@ -618,13 +625,17 @@ private fun FaderDbScale(modifier: Modifier = Modifier) {
         val pad = 8.dp
         val travel = (h - pad * 2).coerceAtLeast(1.dp)
         for ((db, label) in marks) {
+            if (db == -6f && travel < 156.dp) continue
+            if ((db == 12f || db == -12f) && travel < 78.dp) continue
+            if (db == -24f && travel < 40.dp) continue
+            if (db != 0f && travel < 22.dp) continue
             val pos = ((db + 60f) / 72f).coerceIn(0f, 1f)
             val y = pad + travel * (1f - pos) - 6.dp
             Text(
                 label,
                 style = MonoDimStyle.copy(
-                    fontSize = 8.sp,
-                    color = if (db == 0f) Colors.accent else Colors.muted,
+                    fontSize = 9.5.sp,
+                    color = if (db == 0f) Colors.accent else Colors.dim,
                     textAlign = TextAlign.End,
                 ),
                 maxLines = 1,

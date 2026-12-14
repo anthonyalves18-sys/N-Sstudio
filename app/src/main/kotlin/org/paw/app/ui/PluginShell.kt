@@ -322,7 +322,8 @@ private fun FloatingDesktopPluginWindow(
             } else {
                 val shallow = clampedH < 330f
                 // Keep fixed hardware decks reachable when resized below their design width.
-                val deckWidth = minOf(PluginWindowManager.defaultWindowSize(pid).first, 540f)
+                val designWidth = PluginWindowManager.defaultWindowSize(pid).first
+                val deckWidth = if (pid == "builtin:nos_mbcomp") designWidth else minOf(designWidth, 540f)
                 val bodyWidth = maxOf(clampedW, deckWidth).dp
                 Column(
                     Modifier

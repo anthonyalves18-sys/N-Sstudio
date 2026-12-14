@@ -104,4 +104,47 @@ class ProducerDesktopSnapshots : SnapshotBase() {
         compose.runOnIdle {check(ui.plugin==null)}
         c.stop()
     }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test @Config(qualifiers="w1280dp-h760dp-160dpi")
+    fun mouseAndScaleExtremes() {
+        val c=controller()
+        val ui=SongUi()
+        val before=c.song
+        var factor by mutableFloatStateOf(1f)
+        ui.windows.open(OpenFx(1,0,"builtin:paw_comp"))
+        content {
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(factor)) {
+                SongScreen(c,{},{},ui=ui)
+            }
+        }
+        settle()
+        val knob=compose.onNodeWithContentDescription("Threshold")
+        knob.assertIsDisplayed().performMouseInput {
+            moveTo(center)
+            scroll(1f)
+        }
+        compose.runOnIdle {
+            check(c.song.track(1)!!.effects[0].values[0]!=before.track(1)!!.effects[0].values[0])
+            c.undo()
+            check(c.song==before)
+            factor=1.5f
+        }
+        snap("real-13-scale150")
+        knob.assertIsDisplayed()
+        compose.runOnIdle {
+            factor=.75f
+            AppPrefs.of(app).updateDarkTheme(false)
+        }
+        snap("real-14-scale75-light")
+        knob.assertIsDisplayed()
+        compose.runOnIdle {
+            check(!StudioTheme.dark)
+            AppPrefs.of(app).updateDarkTheme(true)
+            check(StudioTheme.dark)
+            check(c.song==before)
+        }
+        c.stop()
+    }
 }
