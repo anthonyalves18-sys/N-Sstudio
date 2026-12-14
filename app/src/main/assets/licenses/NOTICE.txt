@@ -9,3 +9,6 @@ Manrope and IBM Plex Mono (SIL Open Font License 1.1, see Manrope-OFL.txt and Pl
 Lucide vector icons bc3f40176b3c9a1a1a926652a1c4de414d8d6356, ISC and Feather MIT. See Lucide.txt.
 OkHttp 4.12.0 and transitive Okio (Square, Inc.), Apache License 2.0.
 https://github.com/square/okhttp and https://github.com/square/okio
+SwiftF0 v0.3.0 (d1ba77f) pitch-detection architecture and pretrained weights,
+Copyright (c) 2025-2026 Lars Nieradzik, MIT (see SwiftF0-MIT.txt).
+

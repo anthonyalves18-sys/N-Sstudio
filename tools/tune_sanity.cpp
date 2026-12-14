@@ -208,4 +208,137 @@ int main() {
         assert(std::abs(1200.f*std::log2(outHz/220.f)) < 10.f);
         assert(diffEnergy > 0.5);
     }
+    // v0.10.0 Studio Engines Regression: Studio PSOLA (1) & Studio Stretch (2) across 44.1 & 48 kHz.
+    for (int eng : {tune::kEngineStudioPsola, tune::kEngineStudioStretch}) {
+        const char* ename = eng == tune::kEngineStudioPsola ? "StudioPSOLA" : "StudioStretch";
+        // A. Silence, white noise, and impulse must pass through bit-exact (zero distortion on unvoiced).
+        for (int r : {44100, 48000}) {
+            for (int kind = 0; kind < 3; ++kind) {
+                std::vector<float> x(r, 0.f), y(r, 0.f);
+                std::mt19937 rng(77 + kind);
+                if (kind == 1) for (int i = 0; i < r; ++i) x[i] = (float(rng()) / rng.max() - 0.5f) * 0.2f;
+                if (kind == 2) x[r / 2] = 0.8f;
+                WavWriter w; assert(w.open("/tmp/nos-in.wav", r, WavWriter::Format::Float32));
+                w.writeSamples((uint8_t*)x.data(), x.size() * 4); assert(w.finalize());
+                float p[] = {0, 0, 100, 0, 0, 0, 1, 0, float(eng)};
+                std::vector<float> data;
+                assert(tune::render("/tmp/nos-in.wav", "/tmp/nos-out.wav", p, 1.f, data, {}, 0, true, 0.f, 9, eng));
+                WavReader rd; std::string err;
+                assert(rd.open("/tmp/nos-out.wav", err) && rd.frames() == r);
+                assert(rd.readFrames(0, r, y.data(), 1) == r);
+                assert(x == y);
+            }
+        }
+        // B. Low male raspy/harmonic vocal (84 Hz -> E2 82.41 Hz) with strong 2nd/3rd harmonics + /s/ consonant + PitchRegion (+25 ct).
+        {
+            const int r = 48000, n = 2 * r;
+            std::vector<float> x(n, 0.f), y(n, 0.f);
+            std::mt19937 rng(42);
+            double ph = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double t = double(i) / r;
+                if (t < 0.25) {
+                    // Unvoiced high-frequency /s/ consonant burst (must stay bit-exact dry!)
+                    float n1 = float(rng()) / rng.max() - 0.5f;
+                    x[i] = 0.15f * ((i & 1) ? n1 : -n1);
+                } else {
+                    const double env = std::min(1.0, (t - 0.25) / 0.03) * std::min(1.0, (2.0 - t) / 0.03);
+                    ph += 84.0 * 2.0 * M_PI / r;
+                    // Weak fundamental, strong 2nd & 3rd harmonics (classic octave-error trap)
+                    x[i] = float(env * (0.12 * std::sin(ph) + 0.28 * std::sin(2 * ph) + 0.22 * std::sin(3 * ph)));
+                }
+            }
+            WavWriter w; assert(w.open("/tmp/nos-in.wav", r, WavWriter::Format::Float32));
+            w.writeSamples((uint8_t*)x.data(), x.size() * 4); assert(w.finalize());
+            float p[] = {0, 0, 100, 0, 0, 0, 1, 0, float(eng)};
+            std::vector<float> data;
+            assert(tune::render("/tmp/nos-in.wav", "/tmp/nos-out.wav", p, 1.f, data, {}, 0, true, 0.f, 9, eng));
+            const size_t hops = n / (r / 100);
+            assert(data.size() == 1 + 3 * hops);
+            WavReader rd; std::string err;
+            assert(rd.open("/tmp/nos-out.wav", err) && rd.frames() == n);
+            assert(rd.readFrames(0, n, y.data(), 1) == n);
+            for (float v : y) assert(std::isfinite(v) && std::abs(v) <= 1.5f);
+            // Leading /s/ consonant [0..0.20s] must be strictly bit-exact dry!
+            for (int i = 0; i < r / 5; ++i) assert(y[i] == x[i]);
+            // Tuned low male E2 (82.41 Hz) across [0.60..1.70s] must have zero octave jumps and < 8 ct error.
+            std::vector<float> e2Cents;
+            for (size_t j = 60; j < 170; ++j) {
+                float ohz = data[1 + 2 * hops + j];
+                if (ohz > 40.f) {
+                    assert(ohz > 65.f && ohz < 105.f);  // strictly no octave jump!
+                    e2Cents.push_back(1200.f * std::log2(ohz / 82.4069f));
+                }
+            }
+            assert(e2Cents.size() > 80);
+            std::sort(e2Cents.begin(), e2Cents.end());
+            float medCt = e2Cents[e2Cents.size() / 2];
+            assert(std::abs(medCt) < 8.f);
+
+            // C. Vocal Editor PitchRegion authority (no double-correction: global 100%, region locks A2+25ct = 45.25).
+            float pReg[] = {0, 0, 100, 35, 0, 0, 1, 0, float(eng), 0.50f * r, 1.70f * r, 40.25f, 100.f, 50.f};
+            std::vector<float> regData;
+            assert(tune::render("/tmp/nos-in.wav", "/tmp/nos-locked.wav", pReg, 1.f, regData, {}, 1, true, 0.f, 9, eng));
+            std::vector<float> regCents;
+            for (size_t j = 70; j < 150; ++j) {
+                float ohz = regData[1 + 2 * hops + j];
+                if (ohz > 40.f) regCents.push_back(1200.f * std::log2(ohz / 82.4069f));
+            }
+            assert(regCents.size() > 50);
+            std::sort(regCents.begin(), regCents.end());
+            float regMed = regCents[regCents.size() / 2];
+            assert(std::abs(regMed - 25.f) < 10.f);
+            printf("%s low-male(84->82.41Hz)=%+.2f ct, PitchRegion(+25ct)=%+.2f ct, /s/=exact PASS\n",
+                   ename, medCt, regMed);
+        }
+        // D. Flat (-40 ct) + 5.5 Hz vibrato preservation + independent formant shift (-3 st @ 0% strength).
+        {
+            const int r = 48000, n = 2 * r;
+            std::vector<float> x(n), y(n);
+            double ph = 0.0;
+            for (int i = 0; i < n; ++i) {
+                double cents = -40.0 + 35.0 * std::sin(2.0 * M_PI * 5.5 * i / r);
+                double hz = 220.0 * std::pow(2.0, cents / 1200.0);
+                ph += hz * 2.0 * M_PI / r;
+                x[i] = float(0.30 * std::sin(ph) + 0.16 * std::sin(2 * ph) + 0.12 * std::sin(3 * ph));
+            }
+            WavWriter w; assert(w.open("/tmp/nos-in.wav", r, WavWriter::Format::Float32));
+            w.writeSamples((uint8_t*)x.data(), x.size() * 4); assert(w.finalize());
+            float p[] = {0, 0, 85, 35, 80, 5, 1, 0, float(eng)};
+            std::vector<float> data;
+            assert(tune::render("/tmp/nos-in.wav", "/tmp/nos-out.wav", p, 1.f, data, {}, 0, true, 0.f, 9, eng));
+            const size_t hops = n / (r / 100);
+            std::vector<float> outCents;
+            for (size_t j = hops / 3; j < hops * 4 / 5; ++j) {
+                float ohz = data[1 + 2 * hops + j];
+                if (ohz > 150.f && ohz < 300.f) outCents.push_back(1200.f * std::log2(ohz / 220.f));
+            }
+            assert(outCents.size() > 50);
+            std::sort(outCents.begin(), outCents.end());
+            float medCents = outCents[outCents.size() / 2];
+            float vibSpan = outCents[outCents.size() * 9 / 10] - outCents[outCents.size() / 10];
+            assert(std::abs(medCents) < 15.f && vibSpan > 25.f);
+
+            // Stereo coherence + Formant Shift (-3 st @ 0% strength)
+            std::vector<float> stIn(n * 2), stOut(n * 2);
+            for (int i = 0; i < n; ++i) { stIn[2 * i] = x[i]; stIn[2 * i + 1] = x[i] * 0.8f; }
+            WavWriter ws; assert(ws.open("/tmp/nos-st-in.wav", r, WavWriter::Format::Float32, 2));
+            ws.writeSamples((uint8_t*)stIn.data(), stIn.size() * 4); assert(ws.finalize());
+            float pFmt[] = {0, 0, 0, 40, 40, 8, 1, -3.f, float(eng)};
+            std::vector<float> fData;
+            assert(tune::render("/tmp/nos-st-in.wav", "/tmp/nos-st-out.wav", pFmt, 1.f, fData, {}, 0, false, -3.f, 9, eng));
+            WavReader rs; std::string err;
+            assert(rs.open("/tmp/nos-st-out.wav", err) && rs.channels() == 2 && rs.frames() == n);
+            assert(rs.readFrames(0, n, stOut.data(), 2) == n);
+            double diffE = 0.0, lrDiff = 0.0;
+            for (int i = r / 4; i < 3 * r / 4; ++i) {
+                diffE += double(stOut[2 * i] - stIn[2 * i]) * (stOut[2 * i] - stIn[2 * i]);
+                lrDiff += double(stOut[2 * i + 1] - 0.8f * stOut[2 * i]) * (stOut[2 * i + 1] - 0.8f * stOut[2 * i]);
+            }
+            assert(diffE > 0.5);
+            assert(lrDiff < 1e-2);  // stereo channels stay phase-coherent!
+            printf("%s vibrato(med=%+.1fct, span=%.1fct) + stereo formantShift(-3st) PASS\n",
+                   ename, medCents, vibSpan);
+        }
+    }
 }

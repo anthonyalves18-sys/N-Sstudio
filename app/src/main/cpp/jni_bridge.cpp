@@ -510,13 +510,15 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_tuneTake(
         auto p = toFloatVector(env, settings);
         std::vector<float> data;
         size_t header = 0;
-        if (p.size()>=8 && (p.size()-8)%5==0) header = 8;
+        if (p.size()>=9 && (p.size()-9)%5==0) header = 9;
+        else if (p.size()>=8 && (p.size()-8)%5==0) header = 8;
         else if (p.size()>=7 && (p.size()-7)%5==0) header = 7;
         else return nullptr;
-        const float formantShift = header==8 ? p[7] : 0.f;
+        const float formantShift = header>=8 ? p[7] : 0.f;
+        const int engine = header>=9 ? std::clamp(int(std::lround(p[8])), 0, 2) : tune::kEngineLegacy;
         if (!tune::render(toStdString(env,input), toStdString(env,output),
                           p.data(), mix, data, [=]{return env->CallBooleanMethod(stop,method);},
-                          (p.size()-header)/5, true, formantShift, header)) return nullptr;
+                          (p.size()-header)/5, true, formantShift, header, engine)) return nullptr;
         auto a = env->NewFloatArray(data.size());
         if (a) env->SetFloatArrayRegion(a,0,data.size(),data.data());
         return a;

@@ -36,6 +36,7 @@ import org.paw.app.model.PluginInfo
 import org.paw.app.model.Track
 import org.paw.app.notes
 import org.paw.app.scales
+import org.paw.app.tuneEngines
 
 data class OpenFx(val trackId: Int, val slot: Int, val id: String)
 
@@ -426,6 +427,57 @@ private fun PluginControls(c: SongController, track: Track, index: Int, plugin: 
     }
     if (plugin.id == TUNE) {
         TuneReading(c, track)
+        if (plugin.ports.size > 8) {
+            val activeEngine = (fx.values.getOrNull(8) ?: 0f).toInt().coerceIn(0, tuneEngines.lastIndex)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Colors.well)
+                    .border(1.dp, Colors.line, RoundedCornerShape(4.dp))
+                    .padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    "ENGINE",
+                    style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim, letterSpacing = 0.8.sp),
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+                tuneEngines.forEachIndexed { ei, name ->
+                    val selected = ei == activeEngine
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (selected) Colors.accentFill else Colors.raised)
+                            .border(
+                                1.dp,
+                                if (selected) Colors.accent else Colors.line,
+                                RoundedCornerShape(3.dp),
+                            )
+                            .clickable {
+                                if (!selected) {
+                                    c.beginGesture()
+                                    c.setEffectValue(id, index, 8, ei.toFloat())
+                                }
+                            }
+                            .padding(vertical = 5.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            name,
+                            style = MonoStyle.copy(
+                                fontSize = 10.sp,
+                                color = if (selected) Colors.accent else Colors.text,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 460.dp
             val choices: @Composable () -> Unit = {

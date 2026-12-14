@@ -10,6 +10,7 @@ import org.paw.app.model.*
 internal const val TUNE = "builtin:nos_tune"
 internal val notes = listOf("C","C♯/D♭","D","D♯/E♭","E","F","F♯/G♭","G","G♯/A♭","A","A♯/B♭","B")
 internal val scales = listOf("Chromatic","Major","Natural minor")
+internal val tuneEngines = listOf("Legacy", "Studio PSOLA", "Studio Stretch")
 private fun option(name: String, def: Int, max: Int, discrete: Boolean = false) =
     PluginPort(name, def.toFloat(), 0f, max.toFloat(), false, discrete, false)
 
@@ -18,6 +19,7 @@ internal val tuningPlugin = PluginInfo(TUNE, "Vocal Tune · experimental", true,
     option("Retune (ms)", 45, 400), option("Humanize (%)", 40, 100),
     option("Tolerance (ct)", 8, 50), option("Formants", 1, 1, true),
     PluginPort("Formant Shift (st)", 0f, -6f, 6f, false, false, false),
+    option("Engine", 1, 2, true),
 ))
 
 private data class Request(val takes: Set<String>, val fx: Effect,val regions:List<PitchRegion>)
@@ -129,26 +131,30 @@ internal class Tuning(private val dir: File, private val project: File) {
 
     fun indicator(track: Track, frame: Long): String {
         val id = track.id
-        if (id !in requests) return "Dry"
-        if (failed[id] == true) return "Render failed · bypass or change settings to retry"
-        val map = rendered[id] ?: return "Rendering · dry playback until ready"
+        val engIdx = (track.effects.firstOrNull { it.pluginId == TUNE }?.values?.getOrNull(8) ?: 0f)
+            .toInt().coerceIn(0, tuneEngines.lastIndex)
+        val eng = tuneEngines[engIdx]
+        if (id !in requests) return "$eng · Dry"
+        if (failed[id] == true) return "$eng · Render failed · bypass or change settings to retry"
+        val map = rendered[id] ?: return "$eng · Rendering · dry playback until ready"
         val clip = track.clips.lastOrNull { frame >= it.start && frame < it.end }
         val data = clip?.let { map[it.take]?.readings }
-        if (clip == null || data == null) return "Ready · move playhead over a vocal"
+        if (clip == null || data == null) return "$eng · Ready · move playhead over a vocal"
         val i = 1 + 2 * ((frame - clip.start + clip.srcStart) / data[0].toLong()).toInt()
         val hz = if(i<1+2*((data.size-1)/3)) data[i] else 0f
-        if (hz == 0f) return "Unvoiced · dry"
+        if (hz == 0f) return "$eng · Unvoiced · dry"
         val note = data[i+1].toInt()
-        return "%.1f Hz → %s%d".format(hz, notes[note % 12], note/12 - 1)
+        return "$eng · %.1f Hz → %s%d".format(hz, notes[note % 12], note/12 - 1)
     }
 }
 
 internal fun tuneSettings(fx:Effect,regions:List<PitchRegion>,take:String):FloatArray {
     val edits=regions.filter {it.take==take}.sortedBy {it.start}
-    val params=FloatArray(8+5*edits.size)
-    for(i in 0 until minOf(8,fx.values.size)) params[i]=fx.values[i]
+    val params=FloatArray(9+5*edits.size)
+    for(i in 0 until minOf(9,fx.values.size)) params[i]=fx.values[i]
+    if (fx.values.size < 9) params[8] = 0f
     edits.forEachIndexed { i,r ->
-        val k=8+i*5
+        val k=9+i*5
         params[k]=r.start.toFloat()
         params[k+1]=r.end.toFloat()
         params[k+2]=r.midi

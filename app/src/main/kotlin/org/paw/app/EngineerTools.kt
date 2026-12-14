@@ -590,6 +590,7 @@ private fun ensureVocalEditorHost(
         8f,
         1f,
         0f, // 0 st formant shift
+        tuningPlugin.ports[8].def, // Studio PSOLA default for newly created neutral hosts
     )
     chain.add(0,Effect(TUNE,neutralValues,bypass=false,mix=1f))
     return auto.shiftSlotsOnInsert(0)

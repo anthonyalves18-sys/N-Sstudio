@@ -329,9 +329,11 @@ private:
     struct RecordTarget {
         int trackId = 0;
         int mode = kInputCh1;
+        bool writeFloat = false;
         std::string path;
         WavWriter wav;
         std::vector<uint8_t> staging;
+        std::vector<float> floatStaging;
         int64_t frames = 0;
     };
 
@@ -439,6 +441,7 @@ private:
     int mInBytesPerFrame = 0;
     int mInBytesPerSample = 0;
     oboe::AudioFormat mInFormat = oboe::AudioFormat::Invalid;
+    bool mBuiltinMic = false;  // under mControlMutex; built-in mic uses software boost
     // Fixed capacity, written in place by openStreams with the streams down:
     // the callback reads both every burst and nothing may ever move them.
     std::array<uint8_t, static_cast<size_t>(kInBufFrames) * kMaxInFrameBytes> mInBuf{};

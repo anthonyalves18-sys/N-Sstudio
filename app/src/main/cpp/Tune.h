@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "WavFile.h"
+#include "StudioPitch.h"
+#include "StudioPsola.h"
 #include "vendor/signalsmith-stretch.h"
 #include <cmath>
 #include <algorithm>
 
 namespace tune {
+enum EngineMode : int {
+    kEngineLegacy = 0,
+    kEngineStudioPsola = 1,
+    kEngineStudioStretch = 2,
+};
+
 struct PitchObs { float hz = 0.f; float conf = 0.f; float rms = 0.f; };
 
 // Adapted from aubio pitchyin.c (Paul Brossier, 2003-2009, GPLv3+).
@@ -92,12 +100,10 @@ inline int target(float midi, int key, int scale) {
 
 struct Frame { float hz=0, conf=0, shift=0, wet=0, formantHz=0; int note=0; };
 
-// Worker only. Analyse bidirectionally once, separate note center / slow drift / natural
-// vibrato, then drive the shifter with exact latency alignment including both ends.
-inline bool render(const std::string& input, const std::string& output, const float *p,
-                   float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled = {},
-                   size_t editCount=0, bool measureOutput=false, float formantShiftSt=0.f,
-                   size_t editOffset=7) {
+// Legacy engine (v0.9.6/v0.10.0) preserved intact for A/B comparison & existing projects.
+inline bool renderLegacy(const std::string& input, const std::string& output, const float *p,
+                         float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled,
+                         size_t editCount, bool measureOutput, float formantShiftSt, size_t editOffset) {
     if (!std::isfinite(formantShiftSt)) return false;
     formantShiftSt = std::clamp(formantShiftSt, -6.f, 6.f);
     // The worker receives sorted, non-overlapping source-frame ranges.
@@ -355,5 +361,269 @@ inline bool render(const std::string& input, const std::string& output, const fl
     }
     return true;
 }
+
+// Studio-grade offline vocal tuning (SwiftF0 + 48 kHz sub-cent refiner + consonant guard +
+// note-aware contour + selectable TD-PSOLA or vocal-tuned Signalsmith Stretch backend).
+inline bool renderStudio(const std::string& input, const std::string& output, const float *p,
+                         float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled,
+                         size_t editCount, bool measureOutput, float formantShiftSt, size_t editOffset,
+                         int engine, bool hfAirSplit = false) {
+    if (!std::isfinite(formantShiftSt) || !std::isfinite(mix)) return false;
+    formantShiftSt = std::clamp(formantShiftSt, -6.f, 6.f);
+    mix = std::clamp(mix, 0.f, 1.f);
+
+    const float *edits = p + editOffset;
+    for (size_t i = 0; i < editCount; ++i) {
+        const float *r = edits + i * 5;
+        for (int k = 0; k < 5; ++k) if (!std::isfinite(r[k])) return false;
+        if (r[0] < 0 || r[1] <= r[0] || (i && r[0] < r[-4]) || r[2] < 24 || r[2] > 96 ||
+            r[3] < 0 || r[3] > 100 || r[4] < 10 || r[4] > 350) return false;
+    }
+
+    WavReader reader;
+    WavWriter writer;
+    std::string error;
+    if (!reader.open(input, error)) return false;
+    const int rate = reader.sampleRate();
+    const int64_t frames = reader.frames();
+    if (rate < 16000 || rate > 192000 || frames < 1 || frames > 500000000) return false;
+    const int channels = std::min(2, reader.channels());
+    if (!writer.open(output, rate, WavWriter::Format::Float32, channels)) return false;
+
+    // Load full take into de-interleaved channels + mono sum for non-causal analysis & GCI tracking
+    std::vector<std::vector<float>> inCh(channels, std::vector<float>(frames, 0.f));
+    std::vector<float> mono(frames, 0.f);
+    {
+        constexpr int64_t kChunk = 65536;
+        std::vector<float> inter(size_t(kChunk) * channels);
+        for (int64_t pos = 0; pos < frames; pos += kChunk) {
+            if (cancelled && cancelled()) return false;
+            const int64_t cnt = std::min<int64_t>(kChunk, frames - pos);
+            if (reader.readFrames(pos, cnt, inter.data(), channels) != cnt) return false;
+            if (channels == 1) {
+                std::copy(inter.data(), inter.data() + cnt, inCh[0].data() + pos);
+                std::copy(inter.data(), inter.data() + cnt, mono.data() + pos);
+            } else {
+                for (int64_t i = 0; i < cnt; ++i) {
+                    const float l = inter[2 * i];
+                    const float r = inter[2 * i + 1];
+                    inCh[0][pos + i] = l;
+                    inCh[1][pos + i] = r;
+                    mono[pos + i] = 0.5f * (l + r);
+                }
+            }
+        }
+    }
+
+    // 1. Studio Hybrid Analysis: SwiftF0 v0.3.0 + 48 kHz Sub-Cent Refiner + Consonant/Plosive Guard
+    studio_pitch::AnalysisResult analysis = studio_pitch::analyzeStudioHybrid(
+            mono.data(), size_t(frames), rate, cancelled);
+    if (cancelled && cancelled()) return false;
+
+    // 2. Note-Aware Target Selection, Drift/Vibrato Separation & Vocal Editor Region Override
+    studio_pitch::ContourParams cp;
+    cp.key = int(std::lround(p[0]));
+    cp.scale = int(std::lround(p[1]));
+    cp.strengthPct = p[2];
+    cp.retuneMs = p[3];
+    cp.humanizePct = p[4];
+    cp.toleranceCt = p[5];
+    cp.preserveFormants = p[6] > 0.5f;
+    cp.formantShiftSt = formantShiftSt;
+    std::vector<studio_pitch::ContourFrame> contour = studio_pitch::computeStudioContour(
+            analysis, cp, edits, editCount);
+
+    // Populate indicators on the standard 10 ms grid (identical layout to Legacy for PitchPlot & UI)
+    const int outHop = std::max(1, rate / 100);
+    const size_t nOut = size_t((frames + outHop - 1) / outHop);
+    indicators.clear();
+    indicators.reserve(1 + nOut * (measureOutput ? 3 : 2));
+    indicators.push_back(float(outHop));
+    for (size_t j = 0; j < nOut; ++j) {
+        const size_t k = std::min(contour.size() - 1,
+                                  size_t(int64_t(j) * outHop / std::max(1, analysis.hop)));
+        const auto& cf = contour[k];
+        indicators.push_back(cf.voiced ? cf.inHz : 0.f);
+        indicators.push_back(cf.voiced ? float(cf.targetNote) : 0.f);
+    }
+
+    // 3. Resynthesis: Studio TD-PSOLA (engine==1) or Vocal-Tuned Studio Stretch (engine==2)
+    std::vector<std::vector<float>> outCh;
+    if (engine == kEngineStudioPsola) {
+        if (!studio_psola::render(mono, inCh, rate, analysis.hop, contour,
+                                  cp.preserveFormants, formantShiftSt, mix, outCh,
+                                  cancelled, hfAirSplit)) {
+            return false;
+        }
+    } else {
+        // Studio Stretch: same StudioPitch front-end + vocal-tuned Signalsmith Stretch
+        // (80 ms block / 10 ms hop = 8x overlap, 8 kHz tonality limit, continuous formantBase,
+        // NO mid-vowel shiftWet comb-filtering, bit-exact dry passthrough on consonants/unvoiced).
+        outCh = inCh;
+        const bool doFormantShift = std::abs(formantShiftSt) > 0.01f;
+        const size_t N = contour.size();
+
+        // Build per-frame active-island mask (1.0 continuously across voiced islands that need shift/formant)
+        std::vector<uint8_t> activeFrame(N, 0);
+        bool anyActive = false;
+        for (size_t i = 0; i < N;) {
+            if (!contour[i].voiced) { ++i; continue; }
+            size_t end = i;
+            float maxAbsShift = 0.f;
+            while (end < N && contour[end].voiced) {
+                maxAbsShift = std::max(maxAbsShift, std::abs(contour[end].shiftSt));
+                ++end;
+            }
+            if (maxAbsShift >= 1e-4f || doFormantShift) {
+                for (size_t k = i; k < end; ++k) activeFrame[k] = 1;
+                anyActive = true;
+            }
+            i = end;
+        }
+
+        if (anyActive && mix > 1e-5f) {
+            // Smooth per-sample wet envelope: 1.0 throughout active voiced islands, 0.0 on unvoiced,
+            // with 10 ms raised-cosine transitions strictly at island boundaries.
+            std::vector<float> wetEnv(frames, 0.f);
+            const int64_t fadeLen = std::clamp<int64_t>(int64_t(std::lround(rate * 0.010)), 16, 1024);
+            for (size_t i = 0; i < N;) {
+                if (!activeFrame[i]) { ++i; continue; }
+                size_t end = i;
+                while (end < N && activeFrame[end]) ++end;
+                const int64_t s0 = std::max<int64_t>(0, int64_t(i) * analysis.hop);
+                const int64_t s1 = std::min<int64_t>(frames, int64_t(end) * analysis.hop);
+                const bool touchStart = (i == 0);
+                const bool touchEnd = (end >= N);
+                const int64_t len = s1 - s0;
+                const int64_t fIn = touchStart ? 0 : std::min(fadeLen, len / 2);
+                const int64_t fOut = touchEnd ? 0 : std::min(fadeLen, len / 2);
+                for (int64_t n = 0; n < len; ++n) {
+                    float w = 1.f;
+                    if (fIn > 0 && n < fIn) {
+                        w = std::min(w, 0.5f * (1.f - std::cos(studio_pitch::kPi * float(n) / float(fIn))));
+                    }
+                    if (fOut > 0 && (len - 1 - n) < fOut) {
+                        w = std::min(w, 0.5f * (1.f - std::cos(studio_pitch::kPi * float(len - 1 - n) / float(fOut))));
+                    }
+                    wetEnv[s0 + n] = std::max(wetEnv[s0 + n], w * mix);
+                }
+                i = end;
+            }
+
+            signalsmith::stretch::SignalsmithStretch<float> stretch(42);
+            const int blockSamples = std::max(512, int(std::lround(rate * 0.120)));
+            const int intervalSamples = std::max(64, int(std::lround(rate * 0.015)));
+            stretch.configure(channels, blockSamples, intervalSamples);
+            const int inLat = stretch.inputLatency();
+            const int delay = inLat + stretch.outputLatency();
+            const int procHop = std::max(1, analysis.hop);  // 5 ms control updates
+            const float tonalityLimit = std::min(0.45f, 8000.f / float(rate));
+
+            std::vector<std::vector<float>> src(channels, std::vector<float>(procHop));
+            std::vector<std::vector<float>> dst(channels, std::vector<float>(procHop));
+            float holdShift = 0.f;
+            float holdFormantHz = contour.empty() ? 200.f : contour[0].formantHz;
+
+            for (int64_t pos = 0; pos < frames + delay; pos += procHop) {
+                if (cancelled && ((pos / procHop) & 31) == 0 && cancelled()) return false;
+                for (int c = 0; c < channels; ++c) {
+                    for (int i = 0; i < procHop; ++i) {
+                        const int64_t idx = pos + i;
+                        src[c][i] = (idx < frames) ? inCh[c][idx] : 0.f;
+                    }
+                }
+                // Align contour lookup to the STFT analysis center (pos - inputLatency)
+                const int64_t ctrlSample = std::clamp<int64_t>(pos - inLat + procHop / 2, 0, frames - 1);
+                const size_t cIdx = std::min(N - 1, size_t(ctrlSample / analysis.hop));
+                const auto& cf = contour[cIdx];
+                if (cf.voiced) {
+                    holdShift = cf.shiftSt;
+                    if (cf.formantHz > 40.f) holdFormantHz = cf.formantHz;
+                } else {
+                    holdShift *= 0.85f;  // smooth decay in unused unvoiced frames
+                }
+                stretch.setTransposeSemitones(holdShift, tonalityLimit);
+                const bool preserve = cp.preserveFormants && holdFormantHz > 40.f;
+                if (doFormantShift && holdFormantHz > 40.f) {
+                    stretch.setFormantSemitones(formantShiftSt, preserve);
+                } else {
+                    stretch.setFormantFactor(1.f, preserve);
+                }
+                if (holdFormantHz > 40.f) stretch.setFormantBase(holdFormantHz / float(rate));
+
+                stretch.process(src, procHop, dst, procHop);
+
+                const int skip = int(std::max<int64_t>(0, delay - pos));
+                if (skip >= procHop) continue;
+                const int64_t at = pos - delay + skip;
+                const int count = int(std::min<int64_t>(frames - at, procHop - skip));
+                for (int i = 0; i < count; ++i) {
+                    const float w = wetEnv[at + i];
+                    if (w <= 0.f) continue;
+                    for (int c = 0; c < channels; ++c) {
+                        const float dry = inCh[c][at + i];
+                        const float v = dry + w * (dst[c][i + skip] - dry);
+                        if (!std::isfinite(v)) return false;
+                        outCh[c][at + i] = v;
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Write rendered Float32 WAV
+    {
+        constexpr int64_t kChunk = 65536;
+        std::vector<float> inter(size_t(kChunk) * channels);
+        for (int64_t pos = 0; pos < frames; pos += kChunk) {
+            if (cancelled && cancelled()) return false;
+            const int64_t cnt = std::min<int64_t>(kChunk, frames - pos);
+            if (channels == 1) {
+                std::copy(outCh[0].data() + pos, outCh[0].data() + pos + cnt, inter.data());
+            } else {
+                for (int64_t i = 0; i < cnt; ++i) {
+                    inter[2 * i] = outCh[0][pos + i];
+                    inter[2 * i + 1] = outCh[1][pos + i];
+                }
+            }
+            writer.writeSamples(reinterpret_cast<const uint8_t*>(inter.data()),
+                                size_t(cnt) * channels * sizeof(float));
+        }
+    }
+    if (!writer.finalize()) return false;
+
+    // 5. Independent high-precision output pitch trace for PitchPlot / Vocal Editor
+    if (measureOutput) {
+        std::vector<float> outMono(frames);
+        if (channels == 1) {
+            outMono = outCh[0];
+        } else {
+            for (int64_t i = 0; i < frames; ++i) outMono[i] = 0.5f * (outCh[0][i] + outCh[1][i]);
+        }
+        studio_pitch::AnalysisResult outAna = studio_pitch::analyzeStudioHybrid(
+                outMono.data(), size_t(frames), rate, cancelled);
+        if (cancelled && cancelled()) return false;
+        for (size_t j = 0; j < nOut; ++j) {
+            const size_t k = std::min(outAna.frames.size() - 1,
+                                      size_t(int64_t(j) * outHop / std::max(1, outAna.hop)));
+            indicators.push_back(outAna.frames[k].voiced ? outAna.frames[k].hz : 0.f);
+        }
+    }
+    return true;
 }
+
+// Worker entry point. Preserves Legacy (engine == 0) bit-for-bit; routes engine 1/2 to Studio DSP.
+inline bool render(const std::string& input, const std::string& output, const float *p,
+                   float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled = {},
+                   size_t editCount=0, bool measureOutput=false, float formantShiftSt=0.f,
+                   size_t editOffset=7, int engine = kEngineLegacy, bool hfAirSplit = false) {
+    if (engine == kEngineStudioPsola || engine == kEngineStudioStretch) {
+        return renderStudio(input, output, p, mix, indicators, cancelled, editCount,
+                            measureOutput, formantShiftSt, editOffset, engine, hfAirSplit);
+    }
+    return renderLegacy(input, output, p, mix, indicators, cancelled, editCount,
+                        measureOutput, formantShiftSt, editOffset);
+}
+}
+
 

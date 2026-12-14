@@ -191,6 +191,7 @@ std::string AudioEngine::openStreams(int inputDeviceId, int outputDeviceId, int 
             return msg;
         }
         mInFormat = mInStream->getFormat();
+        mBuiltinMic = builtinMic;
         mInDeviceId.store(mInStream->getDeviceId(), std::memory_order_relaxed);
         mInBytesPerFrame = mInStream->getBytesPerFrame();
         mInBytesPerSample = mInStream->getBytesPerSample();
@@ -253,6 +254,7 @@ void AudioEngine::closeStreamsLocked() {
         mOutStream->close();
         mOutStream.reset();
     }
+    mBuiltinMic = false;
     mInputOpen.store(false, std::memory_order_release);
     mStreamsOpen.store(false, std::memory_order_release);
     PAW_RT_FORGET_THREAD();  // that callback thread is gone
@@ -1231,7 +1233,18 @@ std::string AudioEngine::startRecordLocked(const std::string& dir, const std::st
         target->path = dir + "/" + baseName + "_t" + std::to_string(id) + ".wav";
         // A stereo take needs a stereo source; the phone mic gives one channel.
         const int channels = (mode == kInputStereo && inCh >= 2) ? 2 : 1;
-        if (!target->wav.open(target->path, rate, wavFormatFor(mInFormat), channels)) {
+        // Software input boost on an integer-PCM mic stream (e.g. phone mic +16 dB) would
+        // irreversibly hard-clip peaks above -boostDb into flat-topped integer WAVs.
+        // Write 32-bit float WAV whenever software boost or the built-in mic is active;
+        // USB interfaces at unity gain keep their native bit-exact hardware format.
+        const bool needFloatHeadroom =
+                mInFormat != oboe::AudioFormat::Float &&
+                (mBuiltinMic ||
+                 std::fabs(mInputGain.load(std::memory_order_relaxed) - 1.0f) > 1e-4f);
+        target->writeFloat = needFloatHeadroom;
+        const WavWriter::Format recFmt = needFloatHeadroom ? WavWriter::Format::Float32
+                                                           : wavFormatFor(mInFormat);
+        if (!target->wav.open(target->path, rate, recFmt, channels)) {
             return "cannot create " + target->path;
         }
         session->targets.push_back(std::move(target));
@@ -1357,19 +1370,32 @@ void AudioEngine::demuxAppend(RecordSession& s, const uint8_t* data, size_t byte
             for (size_t f = 0; f < frames; ++f)
                 std::memcpy(dst + f * sampleBytes, data + f * frameBytes + srcOff, sampleBytes);
         }
-        // Input boost (phone mic). Exactly 1.0 leaves the bytes untouched so
-        // interface takes stay bit-perfect.
+        // Input boost (phone mic). Float32 targets keep full unclipped headroom above
+        // 0 dBFS so software boost never bakes flat-topped integer clipping into the take;
+        // integer targets at exactly 1.0 leave the bytes untouched (bit-perfect interfaces).
         const float gain = mInputGain.load(std::memory_order_relaxed);
-        if (gain != 1.0f) {
+        if (target->writeFloat) {
             const bool fl = mInFormat == oboe::AudioFormat::Float;
-            for (size_t off = 0; off + mInBytesPerSample <= target->staging.size();
-                 off += mInBytesPerSample) {
-                uint8_t* p = target->staging.data() + off;
-                floatToPcm(gain * pcmSampleToFloat(p, mInBytesPerSample, fl), p,
-                           mInBytesPerSample, fl);
+            const size_t nSamples = target->staging.size() / mInBytesPerSample;
+            target->floatStaging.resize(nSamples);
+            for (size_t sIdx = 0; sIdx < nSamples; ++sIdx) {
+                const uint8_t* p = target->staging.data() + sIdx * mInBytesPerSample;
+                target->floatStaging[sIdx] = gain * pcmSampleToFloat(p, mInBytesPerSample, fl);
             }
+            target->wav.writeSamples(reinterpret_cast<const uint8_t*>(target->floatStaging.data()),
+                                     nSamples * sizeof(float));
+        } else {
+            if (gain != 1.0f) {
+                const bool fl = mInFormat == oboe::AudioFormat::Float;
+                for (size_t off = 0; off + mInBytesPerSample <= target->staging.size();
+                     off += mInBytesPerSample) {
+                    uint8_t* p = target->staging.data() + off;
+                    floatToPcm(gain * pcmSampleToFloat(p, mInBytesPerSample, fl), p,
+                               mInBytesPerSample, fl);
+                }
+            }
+            target->wav.writeSamples(target->staging.data(), target->staging.size());
         }
-        target->wav.writeSamples(target->staging.data(), target->staging.size());
         target->frames += static_cast<int64_t>(frames);
     }
 }

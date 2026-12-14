@@ -392,7 +392,11 @@ internal fun effectFromJson(o: JSONObject): Effect {
     val values = o.getJSONArray("values")
     val id = o.getString("plugin")
     val list = (0 until values.length()).map { values.getDouble(it).toFloat() }
-    val migrated = if (id == "builtin:nos_tune" && list.size == 7) list + 0f else list
+    val migrated = when {
+        id == "builtin:nos_tune" && list.size == 7 -> list + listOf(0f, 0f)
+        id == "builtin:nos_tune" && list.size == 8 -> list + 0f
+        else -> list
+    }
     return Effect(
         pluginId = id,
         values = migrated,

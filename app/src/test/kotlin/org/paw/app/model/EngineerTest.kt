@@ -905,8 +905,9 @@ class EngineerTest {
         val roundTripped=songFromJson(out.song.toJson())
         assertEquals(out.song.tracks.single().automation,roundTripped.tracks.single().automation)
         val legacyTuneJson=obj("plugin" to TUNE,"values" to JSONArray(listOf(0,0,85,45,40,8,1)),"bypass" to false,"mix" to 1.0)
-        assertEquals(8,effectFromJson(legacyTuneJson).values.size)
+        assertEquals(9,effectFromJson(legacyTuneJson).values.size)
         assertEquals(0f,effectFromJson(legacyTuneJson).values[7])
+        assertEquals(0f,effectFromJson(legacyTuneJson).values[8])
         // Inserting an effect ahead of Reverb shifts Reverb's wet automation slot from 0 -> 1.
         val shifted=proposeTransactional(out.song,JSONArray().put(edit("add",0.0,plugin=plugin.id)),catalog+reverb,false,true).song
         assertEquals(1,shifted.tracks.single().automation.single { it.kind==AUTO_FX_WET }.slot)
@@ -1857,7 +1858,20 @@ class EngineerTest {
             "nextTrackId":2,"nextClipId":2
         }""")
         val loadedSong=songFromJson(legacyProjectJson)
-        assertEquals(8,loadedSong.track(1)!!.effects[0].values.size) // 7-port tune migrated to 8-port
+        assertEquals(9,loadedSong.track(1)!!.effects[0].values.size) // 7-port tune migrated to 9-port
+        assertEquals(0f,loadedSong.track(1)!!.effects[0].values[7],0f) // Formant Shift = 0 st
+        assertEquals(0f,loadedSong.track(1)!!.effects[0].values[8],0f) // Legacy engine preserved
+        // Legacy 8-port (v0.9.6/v0.10.0) JSON also migrates to 9-port Legacy engine (0f).
+        val legacy8Json=JSONObject("""{"plugin":"builtin:nos_tune","values":[2,1,85,45,40,8,1,-1.5],"bypass":false,"mix":1.0}""")
+        val migrated8=effectFromJson(legacy8Json)
+        assertEquals(9,migrated8.values.size)
+        assertEquals(-1.5f,migrated8.values[7],1e-5f)
+        assertEquals(0f,migrated8.values[8],0f)
+        // New Vocal Tune instances default to Studio PSOLA (1f) and tuneSettings packs a 9-float header.
+        assertEquals(1f,tuningPlugin.ports[8].def,0f)
+        val packed=tuneSettings(migrated8,listOf(PitchRegion("audio/vox.wav",0,48000,60f)),"audio/vox.wav")
+        assertEquals(14,packed.size)
+        assertEquals(0f,packed[8],0f)
         assertTrue(compatibleChain(loadedSong.track(1)!!.effects,fullCat))
         assertEquals(loadedSong,songFromJson(loadedSong.toJson()))
         val restored=restoreMix(loadedSong,loadedSong,fullCat)
