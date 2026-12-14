@@ -1,5 +1,7 @@
 package org.paw.app.snap
 
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
@@ -150,6 +152,11 @@ class DesktopUiSnapshots : SnapshotBase() {
             }
         }
         snap(name)
+        if (pid == "builtin:paw_comp") {
+            for (label in listOf("Threshold", "Ratio", "Attack", "Release", "Makeup")) {
+                compose.onNodeWithContentDescription(label).assertIsDisplayed()
+            }
+        }
         c.stop()
     }
 

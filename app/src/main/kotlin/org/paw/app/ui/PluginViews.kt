@@ -47,7 +47,18 @@ internal fun PurposeBuiltPluginView(
     val knob = if (shallow) 48.dp else 54.dp
     when (plugin.id) {
         "builtin:paw_comp" -> {
-            CompressorView(c, id, index, plugin, fx, shallow)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (shallow || maxWidth < 510.dp) {
+                    // In a short dock keep every parameter and the live GR visible at once.
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReductionMeter(c, id, index)
+                        KnobStrip(c, id, index, plugin, fx, listOf(0, 1, 2, 3, 4),
+                            dial = if (shallow) 52.dp else 62.dp)
+                    }
+                } else {
+                    CompressorView(c, id, index, plugin, fx)
+                }
+            }
             return true
         }
         "builtin:nos_soothe" -> {
@@ -148,15 +159,15 @@ private fun KnobStrip(
 // -------------------------------------------- Compressor (SERIES-C + Concept A Metering) --
 
 @Composable
-private fun CompressorView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+private fun CompressorView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect) {
     val thr = fx.values.getOrElse(0) { -15f }
     val ratio = fx.values.getOrElse(1) { 4f }.coerceAtLeast(1f)
     val makeup = fx.values.getOrElse(4) { 0f }
     val grid = Colors.line.copy(alpha = 0.45f)
     val accent = Colors.accent
     val warn = Colors.warn
-    val primaryKnob = if (shallow) 62.dp else 80.dp
-    val secondaryKnob = if (shallow) 48.dp else 58.dp
+    val primaryKnob = 80.dp
+    val secondaryKnob = 58.dp
 
     // Asymmetric split chassis (Concept C): Left optical core + output; Right primary + envelope decks
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
