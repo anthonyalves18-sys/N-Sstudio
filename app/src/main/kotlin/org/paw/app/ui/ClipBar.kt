@@ -61,35 +61,48 @@ internal fun ClipBar(
     val track = song.track(trackId) ?: return
     val clip = track.clips.find { it.id == clipId } ?: return
     var page by remember(sel) { mutableStateOf(ClipPage.Main) }
-    val rowH = 38.dp
+    val rowH = 30.dp
 
     BoxWithConstraints(
         modifier
-            .background(Colors.panel)
-            .background(Colors.accent.copy(alpha = 0.07f))
-            .drawBehind { drawLine(Colors.accent.copy(alpha = 0.6f), Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
+            .background(Colors.surface)
+            .drawBehind { drawLine(Colors.accent.copy(alpha = 0.65f), Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
     ) {
         val oneRow = maxWidth >= ONE_ROW_W
         when (page) {
             ClipPage.Main -> {
-                // The clip's own actions first, then the ones that move it or
-                // act around it.
                 val first: @Composable RowScope.() -> Unit = {
                     IconButton(CloseGlyph, onClick = { controller.selectedClip = null }, tint = Colors.dim)
+                    if (oneRow) {
+                        val b0 = song.barBeatAt(clip.start)
+                        val b1 = song.barBeatAt(clip.end)
+                        Text(
+                            "${track.name} · ${b0.bar}.${b0.beat}–${b1.bar}.${b1.beat}",
+                            style = MonoStyle.copy(color = Colors.accent, fontSize = 11.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                        )
+                    }
                     if (clip.isPattern) PatternMain(controller, ui, track, clip) { page = it }
                     else EditActions(controller, ui, track, clip)
                 }
                 val second: @Composable RowScope.() -> Unit = {
                     if (clip.isPattern) EditActions(controller, ui, track, clip)
-                    else AppButton("Sample to kit", accent = Colors.accent, fontSize = 12.sp, padding = 6.dp,
-                        modifier = Modifier.weight(1.5f),
-                        onClick = { ui.open(SongPanel.SampleToKit(track.id, clip.id)) })
+                    else AppButton(
+                        "Sample to kit",
+                        accent = Colors.accent,
+                        height = 24.dp,
+                        fontSize = 10.sp,
+                        padding = 8.dp,
+                        onClick = { ui.open(SongPanel.SampleToKit(track.id, clip.id)) },
+                    )
                     PlaceActions(controller, track, clip) { page = it }
                 }
                 if (oneRow) {
                     BarRow(rowH) { first(); second() }
                 } else {
-                    Column(Modifier.padding(bottom = 4.dp)) {
+                    Column(Modifier.padding(bottom = 2.dp)) {
                         BarRow(rowH, content = first)
                         BarRow(rowH, content = second)
                     }
@@ -104,14 +117,15 @@ internal fun ClipBar(
 /** Split, Duplicate and Delete. */
 @Composable
 private fun RowScope.EditActions(controller: SongController, ui: SongUi, track: Track, clip: Clip) {
-    val at=controller.song.snapFrame(controller.playheadFrame,ui.snap)
-    Tool(R.drawable.lc_scissors,"Split at playhead",ink=Ceramic.ink,size=34.dp,
-        enabled=at>clip.start+MIN_CLIP_FRAMES && at<clip.end-MIN_CLIP_FRAMES) {
-        controller.splitClip(track.id,clip.id,at)
+    val at = controller.song.snapFrame(controller.playheadFrame, ui.snap)
+    Tool(
+        R.drawable.lc_scissors, "Split at playhead", ink = Colors.text, size = 24.dp,
+        enabled = at > clip.start + MIN_CLIP_FRAMES && at < clip.end - MIN_CLIP_FRAMES,
+    ) {
+        controller.splitClip(track.id, clip.id, at)
     }
-    Tool(R.drawable.lc_copy,"Duplicate",ink=Ceramic.ink,size=34.dp) {controller.duplicateClip(track.id,clip.id)}
-    Tool(R.drawable.lc_trash,"Delete clip",ink=Ceramic.red,size=34.dp) {controller.deleteClip(track.id,clip.id)}
-
+    Tool(R.drawable.lc_copy, "Duplicate", ink = Colors.text, size = 24.dp) { controller.duplicateClip(track.id, clip.id) }
+    Tool(R.drawable.lc_trash, "Delete clip", ink = Colors.red, size = 24.dp) { controller.deleteClip(track.id, clip.id) }
 }
 
 /** Loop over the clip, move it a track up or down, and the takes under it. */
@@ -119,15 +133,22 @@ private fun RowScope.EditActions(controller: SongController, ui: SongUi, track: 
 private fun RowScope.PlaceActions(controller: SongController, track: Track, clip: Clip, go: (ClipPage) -> Unit) {
     val song = controller.song
     val idx = song.tracks.indexOfFirst { it.id == track.id }
-    // A clip only moves to a neighbour that holds its kind.
     fun canMoveTo(i: Int) = song.tracks.getOrNull(i)?.kind == track.kind
     val under = controller.clipsUnder(track.id, clip.id)
-    AppButton("Loop clip", fontSize = 12.sp, padding = 4.dp, modifier = Modifier.weight(1.3f),
-        onClick = { controller.setLoopRegion(clip.start, clip.end) })
-    AppButton("▲", enabled = canMoveTo(idx - 1), fontSize = 12.sp, padding = 0.dp,
-        modifier = Modifier.width(Dimens.touch).semantics { contentDescription = "Move up a track" },
-        onClick = { controller.moveClipToTrack(track.id, clip.id, -1) })
-    AppButton("▼", enabled = canMoveTo(idx + 1), fontSize = 12.sp, padding = 0.dp,
+    AppButton(
+        "Loop clip",
+        height = 24.dp,
+        fontSize = 10.sp,
+        padding = 8.dp,
+        onClick = { controller.setLoopRegion(clip.start, clip.end) },
+    )
+    AppButton(
+        "▲", enabled = canMoveTo(idx - 1), height = 24.dp, fontSize = 10.sp, padding = 0.dp,
+        modifier = Modifier.width(24.dp).semantics { contentDescription = "Move up a track" },
+        onClick = { controller.moveClipToTrack(track.id, clip.id, -1) },
+    )
+    AppButton(
+        "▼", enabled = canMoveTo(idx + 1), height = 24.dp, fontSize = 10.sp, padding = 0.dp,
         modifier = Modifier.width(Dimens.touch).semantics { contentDescription = "Move down a track" },
         onClick = { controller.moveClipToTrack(track.id, clip.id, 1) })
     if (under.isNotEmpty()) {

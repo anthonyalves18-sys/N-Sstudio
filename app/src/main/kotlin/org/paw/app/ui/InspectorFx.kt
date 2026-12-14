@@ -82,9 +82,9 @@ internal fun InspectorFxTab(controller: SongController, ui: SongUi, trackId: Int
 
 @Composable
 private fun EffectPicker(controller: SongController, track: org.paw.app.model.Track, onPick: (PluginInfo) -> Unit, onCancel: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Add effect", style = NameStyle, modifier = Modifier.weight(1f))
-        AppButton("Cancel", accent = Colors.dim, onClick = onCancel)
+    Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Insert Effect", style = NameStyle, modifier = Modifier.weight(1f))
+        AppButton("Cancel", accent = Colors.dim, onClick = onCancel, height = 24.dp, fontSize = 10.sp)
     }
     val catalog = controller.catalog.filter { it.id != TUNE }
     if (catalog.isEmpty()) {
@@ -92,14 +92,25 @@ private fun EffectPicker(controller: SongController, track: org.paw.app.model.Tr
         return
     }
     val (builtins, external) = catalog.partition { it.isBuiltin }
-    Column(Modifier.fillMaxWidth().panel()) {
-        builtins.forEachIndexed { i, it ->
-            if (i > 0) RowLine()
-            PickRow(it, onPick)
+    val eqIds = setOf("builtin:nos_eq7", "builtin:nos_dyneq", "builtin:nos_soothe", "builtin:nos_formant", "builtin:paw_eq3", "builtin:paw_filter")
+    val dynIds = setOf("builtin:paw_comp", "builtin:nos_mbcomp", "builtin:nos_ess", "builtin:paw_limiter", "builtin:paw_gate")
+    val groups = listOf(
+        "EQ & Tonal" to builtins.filter { it.id in eqIds },
+        "Dynamics" to builtins.filter { it.id in dynIds },
+        "Color & Space" to builtins.filter { it.id !in eqIds && it.id !in dynIds },
+    )
+    for ((title, items) in groups) {
+        if (items.isEmpty()) continue
+        SectionLabel(title, Modifier.padding(top = 8.dp, bottom = 4.dp))
+        Column(Modifier.fillMaxWidth().panel()) {
+            items.forEachIndexed { i, it ->
+                if (i > 0) RowLine()
+                PickRow(it, onPick)
+            }
         }
     }
     if (external.isNotEmpty()) {
-        SectionLabel("Effects folder", Modifier.padding(top = 16.dp, bottom = 6.dp))
+        SectionLabel("External Effects", Modifier.padding(top = 12.dp, bottom = 4.dp))
         Column(Modifier.fillMaxWidth().panel()) {
             external.forEachIndexed { i, it ->
                 if (i > 0) RowLine()
@@ -119,9 +130,9 @@ private fun PickRow(plugin: PluginInfo, onPick: (PluginInfo) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(32.dp)
             .clickable { onPick(plugin) }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -132,11 +143,11 @@ private fun PickRow(plugin: PluginInfo, onPick: (PluginInfo) -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            if (plugin.id == TUNE) "Offline" else "${plugin.ports.size} controls · ${if (plugin.stereo) "stereo" else "mono"}",
+            "${plugin.ports.size}p",
             style = MonoDimStyle,
         )
-        HSpace(12.dp)
-        Text("+", style = TitleStyle.copy(color = Colors.accent))
+        HSpace(8.dp)
+        Text("+ Add", style = MonoStyle.copy(color = Colors.accent, fontSize = 10.sp))
     }
 }
 
@@ -149,24 +160,70 @@ private fun EffectCard(controller: SongController, ui: SongUi, trackId: Int, ind
     val plugin = controller.plugin(effect.pluginId)
     val bypassed = effect.bypass
     var more by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().height(36.dp),verticalAlignment=Alignment.CenterVertically) {
-        Tool(R.drawable.lc_power,"Bypass",!bypassed && plugin!=null,Ceramic.ink,26.dp,plugin!=null) {
-            controller.setEffectState(trackId,index,!bypassed,effect.mix)
+    val wetPct = (effect.mix * 100f).toInt()
+    val slotNum = "%02d".format(track.effects.take(index + 1).count { it.pluginId != TUNE })
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .height(34.dp)
+            .background(if (bypassed) Colors.surface else Colors.raised, androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
+            .border(1.dp, Colors.line, androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        // Bypass LED button
+        androidx.compose.foundation.layout.Box(
+            Modifier
+                .width(18.dp)
+                .height(18.dp)
+                .clickable(enabled = plugin != null, onClickLabel = "Bypass") {
+                    controller.setEffectState(trackId, index, !bypassed, effect.mix)
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .width(8.dp)
+                    .height(8.dp)
+                    .background(if (!bypassed && plugin != null) Colors.green else Colors.muted, androidx.compose.foundation.shape.CircleShape),
+            )
         }
-        Text(plugin?.let {effectName(it.name)} ?: "Missing "+effect.pluginId,
-            Modifier.weight(1f).clickable(enabled=plugin!=null) {ui.plugin=OpenFx(trackId,index,effect.pluginId)}.padding(6.dp),
-            style=NameStyle.copy(fontSize=12.sp,color=if(bypassed) Colors.dim else Colors.text),
-            maxLines=1,overflow=TextOverflow.Ellipsis)
-        Tool(R.drawable.lc_chevron_up,"Move up",ink=Ceramic.ink,size=24.dp,
-            enabled=index>0 && track.effects[index-1].pluginId!=TUNE) {controller.moveEffect(trackId,index,-1)}
-        Tool(R.drawable.lc_chevron_down,"Move down",ink=Ceramic.ink,size=24.dp,
-            enabled=index<track.effects.lastIndex) {controller.moveEffect(trackId,index,1)}
+        Text(slotNum, style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted))
+        Text(
+            plugin?.let { effectName(it.name) } ?: "Missing ${effect.pluginId}",
+            Modifier
+                .weight(1f)
+                .clickable(enabled = plugin != null) { ui.windows.open(OpenFx(trackId, index, effect.pluginId)) }
+                .padding(vertical = 4.dp),
+            style = NameStyle.copy(fontSize = 11.sp, color = if (bypassed) Colors.dim else Colors.text),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            if (bypassed) "BYP" else "$wetPct%",
+            style = MonoStyle.copy(fontSize = 10.sp, color = if (bypassed) Colors.muted else Colors.accent),
+        )
+        Tool(
+            R.drawable.lc_chevron_up, "Move up", ink = Colors.dim, size = 20.dp,
+            enabled = index > 0 && track.effects[index - 1].pluginId != TUNE,
+        ) { controller.moveEffect(trackId, index, -1) }
+        Tool(
+            R.drawable.lc_chevron_down, "Move down", ink = Colors.dim, size = 20.dp,
+            enabled = index < track.effects.lastIndex,
+        ) { controller.moveEffect(trackId, index, 1) }
         androidx.compose.foundation.layout.Box {
-            Tool(R.drawable.lc_ellipsis,"Effect menu",ink=Ceramic.ink,size=26.dp) {more=true}
-            androidx.compose.material3.DropdownMenu(more,{more=false}) {
-                androidx.compose.material3.DropdownMenuItem(text={Text("Remove")},onClick={
-                    more=false
-                    controller.removeEffect(trackId,index)
+            Tool(R.drawable.lc_ellipsis, "Effect menu", ink = Colors.dim, size = 20.dp) { more = true }
+            androidx.compose.material3.DropdownMenu(more, { more = false }, containerColor = Colors.panel) {
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Open window", style = BodyStyle) }, onClick = {
+                    more = false
+                    if (plugin != null) ui.windows.open(OpenFx(trackId, index, effect.pluginId))
+                })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Remove", style = BodyStyle.copy(color = Colors.red)) }, onClick = {
+                    more = false
+                    controller.removeEffect(trackId, index)
                 })
             }
         }

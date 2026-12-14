@@ -1,31 +1,11 @@
 package org.paw.app.ui
-import org.paw.app.R
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.foundation.layout.Box
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,19 +14,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.log10
+import org.paw.app.R
 import org.paw.app.SongController
 import org.paw.app.TRANSPORT_RECORDING
 import org.paw.app.TRANSPORT_STOPPED
 import org.paw.app.model.MASTER_TRACK_ID
 import org.paw.app.model.barBeatAt
+import org.paw.app.notes
+import org.paw.app.scales
 
-// One scrollable transport rail across every workspace.
-
-// ---------------------------------------------------------------- transport --
+// Unified Graphite Console transport bar across every workspace.
 
 @Composable
 internal fun TransportBar(
@@ -58,55 +39,172 @@ internal fun TransportBar(
     val song = controller.song
     val rolling = status.transport != TRANSPORT_STOPPED
 
-    // Every start of the transport follows the playhead again, whatever a
-    // pan during the last take turned off.
     LaunchedEffect(controller, tl) {
         snapshotFlow { controller.status.transport != TRANSPORT_STOPPED }
             .collect { if (it) tl.follow = true }
     }
 
-    Row(Modifier.fillMaxWidth().height(42.dp).horizontalScroll(rememberScrollState()),
-        horizontalArrangement=Arrangement.spacedBy(3.dp,Alignment.CenterHorizontally),
-        verticalAlignment=Alignment.CenterVertically) {
-        Tool(R.drawable.lc_skip_back,"Return to start") {
-            tl.follow=true
-            controller.seek(0)
-            if(!rolling) tl.originFrame=0
+    Column(Modifier.fillMaxWidth().background(Colors.surface)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 680.dp
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Tool(R.drawable.lc_skip_back, "Return to start", ink = Colors.text, size = 26.dp) {
+                    tl.follow = true
+                    controller.seek(0)
+                    if (!rolling) tl.originFrame = 0
+                }
+                Tool(
+                    if (rolling) R.drawable.lc_square else R.drawable.lc_play,
+                    if (rolling) "Stop" else "Play",
+                    active = rolling,
+                    ink = Colors.text,
+                    size = 26.dp,
+                ) { controller.playPause() }
+                Tool(
+                    R.drawable.lc_circle,
+                    if (status.recording) "Recording" else "Record",
+                    active = status.recording,
+                    ink = Colors.red,
+                    size = 26.dp,
+                ) { controller.toggleRecord() }
+                Tool(R.drawable.lc_repeat, "Loop", song.loopEnabled, ink = Colors.text, size = 26.dp) {
+                    toggleLoop(controller)
+                }
+                Tool(R.drawable.lc_metronome, "Metronome", controller.clickEnabled, ink = Colors.text, size = 26.dp) {
+                    controller.setClick(!controller.clickEnabled)
+                }
+
+                Spacer(Modifier.width(4.dp))
+                // Recessed desktop LCD readout (position + time + BPM + meter + key)
+                TransportLcd(controller, ui, wide)
+                Spacer(Modifier.width(4.dp))
+
+                Tool(R.drawable.lc_undo_2, "Undo", enabled = controller.canUndo, ink = Colors.text, size = 26.dp) {
+                    controller.undo()
+                }
+                Tool(R.drawable.lc_redo_2, "Redo", enabled = controller.canRedo, ink = Colors.text, size = 26.dp) {
+                    controller.redo()
+                }
+                Tool(R.drawable.lc_folder_open, "Takes and import", ink = Colors.text, size = 26.dp) {
+                    ui.open(SongPanel.Takes)
+                }
+                Tool(R.drawable.lc_zoom_out, "Zoom out", ink = Colors.text, size = 26.dp) {
+                    tl.zoom(1 / 1.6f, tl.laneWidthPx / 2f)
+                }
+                Tool(R.drawable.lc_zoom_in, "Zoom in", ink = Colors.text, size = 26.dp) {
+                    tl.zoom(1.6f, tl.laneWidthPx / 2f)
+                }
+                if (wide) {
+                    Spacer(Modifier.width(4.dp))
+                    MasterMiniMeter(controller)
+                }
+            }
         }
-        Tool(if(rolling) R.drawable.lc_square else R.drawable.lc_play,if(rolling) "Stop" else "Play",true) {controller.playPause()}
-        Tool(R.drawable.lc_circle,if(status.recording) "Recording" else "Record",status.recording,Ceramic.red) {controller.toggleRecord()}
-        Tool(R.drawable.lc_repeat,"Loop",song.loopEnabled) {toggleLoop(controller)}
-        Tool(R.drawable.lc_metronome,"Metronome",controller.clickEnabled) {controller.setClick(!controller.clickEnabled)}
-        TransportClock(controller,ui)
-        TempoButton(song.tempoBpm,song.beatsPerBar,song.beatUnit) {ui.open(SongPanel.Tempo)}
-        Tool(R.drawable.lc_undo_2,"Undo",enabled=controller.canUndo) {controller.undo()}
-        Tool(R.drawable.lc_redo_2,"Redo",enabled=controller.canRedo) {controller.redo()}
-        Tool(R.drawable.lc_folder_open,"Takes and import") {ui.open(SongPanel.Takes)}
-        Tool(R.drawable.lc_zoom_out,"Zoom out") {tl.zoom(1/1.6f,tl.laneWidthPx/2f)}
-        Tool(R.drawable.lc_zoom_in,"Zoom in") {tl.zoom(1.6f,tl.laneWidthPx/2f)}
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
     }
-    LiveMeter(controller,MASTER_TRACK_ID,Modifier.fillMaxWidth(),thickness=3.dp)
 }
 
 @Composable
-private fun TempoButton(bpm: Float, beatsPerBar: Int, beatUnit: Int, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(Dimens.corner)
+private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) {
+    val song = controller.song
+    val status = controller.status
+    val shape = RoundedCornerShape(3.dp)
+    val clockColor = if (status.recording) Colors.red else Colors.text
+    val keyName = notes.getOrElse(song.projectKey.mod(12)) { "C" }.substringBefore('/')
+    val scaleShort = when (song.projectScale) {
+        1 -> "Maj"
+        2 -> "Min"
+        else -> "Chr"
+    }
+
+    Row(
+        Modifier
+            .height(26.dp)
+            .clip(shape)
+            .background(Colors.well)
+            .border(1.dp, Colors.line, shape)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Primary clock (clickable to toggle bars.beats vs mm:ss)
+        Row(
+            Modifier.clickable { ui.clockAsTime = !ui.clockAsTime },
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            if (status.countdown > 0 && status.transport == TRANSPORT_RECORDING) {
+                val fpb = controller.framesPerBeat
+                val beatsLeft = ((status.countdown + fpb - 1) / fpb).toInt()
+                Text("· $beatsLeft ·", style = ClockStyle.copy(color = Colors.red, fontSize = 14.sp))
+            } else if (ui.clockAsTime) {
+                Text(formatTime(controller.playheadFrame, song.sampleRate), style = ClockStyle.copy(color = clockColor, fontSize = 14.sp))
+            } else {
+                val bb = song.barBeatAt(controller.playheadFrame)
+                Text("%03d.%02d".format(bb.bar, bb.beat), style = ClockStyle.copy(color = clockColor, fontSize = 14.sp))
+                Text(".%02d".format(bb.sub), style = MonoDimStyle.copy(color = Colors.muted, fontSize = 11.sp))
+            }
+        }
+
+        if (wide) {
+            Box(Modifier.width(1.dp).height(14.dp).background(Colors.line))
+            val secondary = if (ui.clockAsTime) {
+                val bb = song.barBeatAt(controller.playheadFrame)
+                "%03d.%02d".format(bb.bar, bb.beat)
+            } else {
+                formatTime(controller.playheadFrame, song.sampleRate)
+            }
+            Text(secondary, style = MonoDimStyle.copy(fontSize = 11.sp), maxLines = 1)
+        }
+
+        Box(Modifier.width(1.dp).height(14.dp).background(Colors.line))
+
+        // Tempo / Meter / Key readout (opens Tempo panel)
+        Row(
+            Modifier.clickable { ui.open(SongPanel.Tempo) },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                "%.1f".format(song.tempoBpm),
+                style = MonoStyle.copy(color = Colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                maxLines = 1,
+            )
+            Text(
+                "BPM · ${song.beatsPerBar}/${song.beatUnit}" + if (wide) " · $keyName $scaleShort" else "",
+                style = MonoDimStyle.copy(fontSize = 10.sp),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MasterMiniMeter(controller: SongController) {
+    val peak = controller.masterPeak
+    val dbText = if (peak <= 1e-4f) "-∞ dB" else "%+.1f dB".format(20f * log10(peak))
     Column(
         Modifier
-            .heightIn(min = 32.dp)
-            .clip(shape)
-            .background(Ceramic.midnight)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 0.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .width(86.dp)
+            .height(26.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(Colors.well)
+            .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(
-            "%.0f".format(bpm),
-            style = MonoStyle.copy(color=Ceramic.porcelain,fontSize = 15.sp, fontWeight = FontWeight.Bold),
-            maxLines = 1,
-        )
-        Text("BPM · $beatsPerBar/$beatUnit", style = LabelStyle.copy(color=Ceramic.silver,fontSize = 9.sp, letterSpacing = 0.5.sp), maxLines = 1)
+        LiveMeter(controller, MASTER_TRACK_ID, Modifier.fillMaxWidth(), vertical = false, thickness = 5.dp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("MST", style = MonoDimStyle.copy(fontSize = 8.sp, color = Colors.muted))
+            Text(dbText, style = MonoStyle.copy(fontSize = 8.sp, color = if (peak >= 1f) Colors.red else Colors.text))
+        }
     }
 }
 
@@ -127,42 +225,3 @@ private fun toggleLoop(controller: SongController) {
         else -> controller.message = "Nothing to loop yet"
     }
 }
-
-// The only thing on the bar that moves with the transport, so it reads the
-// playhead on its own: a tick repaints the clock, not the whole bar. Bars and
-// beats by default; a tap switches it, and the ruler with it, to time.
-@Composable
-private fun TransportClock(controller: SongController, ui: SongUi) {
-    val song = controller.song
-    val status = controller.status
-    val color = if (status.recording) Ceramic.red else Ceramic.porcelain
-    Row(
-        Modifier
-            .heightIn(min = 32.dp)
-            .widthIn(min = 96.dp)
-            .background(Color.Black.copy(alpha=.22f),RoundedCornerShape(10.dp))
-            .clip(RoundedCornerShape(Dimens.corner))
-            .clickable { ui.clockAsTime = !ui.clockAsTime }
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // During count-in the clock shows the beats left, where the musician
-        // is already looking.
-        if (status.countdown > 0 && status.transport == TRANSPORT_RECORDING) {
-            val fpb = controller.framesPerBeat
-            val beatsLeft = ((status.countdown + fpb - 1) / fpb).toInt()
-            Text("· $beatsLeft ·", style = ClockStyle.copy(color = Colors.red))
-        } else if (ui.clockAsTime) {
-            Text(formatTime(controller.playheadFrame, song.sampleRate), style = ClockStyle.copy(color = color))
-        } else {
-            val bb = song.barBeatAt(controller.playheadFrame)
-            Text("${bb.bar}.${bb.beat}", style = ClockStyle.copy(color = color))
-            Text(
-                ".%02d".format(bb.sub),
-                style = ClockStyle.copy(color = color.copy(alpha = 0.6f), fontSize = 17.sp),
-                modifier = Modifier.padding(bottom = 3.dp),
-            )
-        }
-    }
-}
-

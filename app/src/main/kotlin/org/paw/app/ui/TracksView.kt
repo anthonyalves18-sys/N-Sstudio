@@ -67,7 +67,7 @@ import org.paw.app.model.TRACK_BEAT
 import org.paw.app.model.Track
 import org.paw.app.model.barStartFrame
 
-internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 108.dp else 132.dp
+internal fun tracksHeaderWidth(compact: Boolean): Dp = if (compact) 136.dp else 192.dp
 
 
 /** Makes [trackId] the one the panels act on, and the one Beats opens on
@@ -200,45 +200,77 @@ internal fun TracksView(
 
 @Composable
 private fun RulerBlock(controller: SongController, ui: SongUi, tl: TimelineState, headerW: Dp, wide: Boolean) {
-    Row(Modifier.fillMaxWidth().height(42.dp)) {
-        Row(Modifier.width(headerW).fillMaxHeight().background(Colors.panel),verticalAlignment=Alignment.CenterVertically) {
-            Tool(org.paw.app.R.drawable.lc_plus,"New audio track",ink=Ceramic.ink) {controller.addTrack()}
-            Tool(org.paw.app.R.drawable.lc_maximize_2,"Fit song",ink=Ceramic.ink) {
-                tl.fitTo(maxOf(controller.song.endFrame,FIT_MIN_SECONDS*controller.song.sampleRate))
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .background(Colors.surface),
+    ) {
+        Row(
+            Modifier
+                .width(headerW)
+                .fillMaxHeight()
+                .background(Colors.surface)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Tool(org.paw.app.R.drawable.lc_plus, "New audio track", ink = Colors.text, size = 24.dp) { controller.addTrack() }
+            Tool(org.paw.app.R.drawable.lc_maximize_2, "Fit song", ink = Colors.text, size = 24.dp) {
+                tl.fitTo(maxOf(controller.song.endFrame, FIT_MIN_SECONDS * controller.song.sampleRate))
             }
-            SnapButton(ui,Modifier.weight(1f))
+            if (wide) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    listOf("S", "M", "L").forEachIndexed { idx, lbl ->
+                        val active = ui.laneSize == idx
+                        Box(
+                            Modifier
+                                .size(18.dp, 20.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (active) Colors.accentFill else Colors.raised)
+                                .border(1.dp, if (active) Colors.accent else Colors.line, RoundedCornerShape(2.dp))
+                                .clickable { ui.laneSize = idx },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(lbl, style = MonoStyle.copy(fontSize = 9.sp, color = if (active) Colors.accent else Colors.dim))
+                        }
+                    }
+                }
+            }
+            SnapButton(ui, Modifier.weight(1f))
         }
+        Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
         Column(Modifier.weight(1f)) {
-            Overview(tl,controller,Modifier.fillMaxWidth().height(14.dp))
-            Ruler(tl,controller,ui,Modifier.fillMaxWidth().height(28.dp))
+            Overview(tl, controller, Modifier.fillMaxWidth().height(12.dp))
+            Ruler(tl, controller, ui, Modifier.fillMaxWidth().height(24.dp))
         }
     }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
 }
 
 @Composable
 private fun SnapButton(ui: SongUi, modifier: Modifier) {
-    val shape = RoundedCornerShape(Dimens.corner)
+    val shape = RoundedCornerShape(2.dp)
     val on = ui.snap != SnapGrid.Off
-    Column(
+    Box(
         modifier
-            .heightIn(min = Dimens.touch)
+            .height(22.dp)
             .clip(shape)
-            .background(if (on) Colors.accent.copy(alpha = 0.12f) else Colors.panel)
-            .border(1.dp, if (on) Colors.accent.copy(alpha = 0.55f) else Colors.line, shape)
+            .background(if (on) Colors.accentFill else Colors.raised)
+            .border(1.dp, if (on) Colors.accent else Colors.line, shape)
             .clickable {
                 ui.snap = when (ui.snap) {
                     SnapGrid.Bar -> SnapGrid.Beat
                     SnapGrid.Beat -> SnapGrid.Off
                     SnapGrid.Off -> SnapGrid.Bar
                 }
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            }
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text("SNAP", style = LabelStyle.copy(fontSize = 8.sp, letterSpacing = 1.sp), maxLines = 1)
         Text(
             ui.snap.name,
-            style = ButtonStyle.copy(color = if (on) Colors.accent else Colors.dim, fontSize = 13.sp),
+            style = MonoStyle.copy(color = if (on) Colors.accent else Colors.dim, fontSize = 10.sp),
             maxLines = 1,
         )
     }
@@ -246,12 +278,6 @@ private fun SnapButton(ui: SongUi, modifier: Modifier) {
 
 // -------------------------------------------------------------- track header --
 
-/**
- * The lane's left panel: name, input, arm / monitor / mute / solo, and the
- * level meter down the right edge. The name opens the track's inspector and
- * the input button opens it at the input list; the rest of the header only
- * selects the track, so a near miss on a toggle never covers the song.
- */
 @Composable
 private fun TrackHeader(
     track: Track,
@@ -267,42 +293,98 @@ private fun TrackHeader(
         ui.open(SongPanel.Inspector(track.id, focusInput = focusInput))
     }
     val beat = track.kind == TRACK_BEAT
-    val tune=track.effects.firstOrNull { it.pluginId==TUNE }
-    val fx=track.effects.filterNot { it.pluginId==TUNE }
-    val links: @Composable () -> Unit = {
-        if(!beat) LaneLink("Tune",tune?.let { !it.bypass && it.mix>0 && it.values.getOrNull(2)!=0f }) {
-            selectTrack(controller,ui,track.id)
-            ui.open(SongPanel.Inspector(track.id,InspectorTab.Fx))
-            ui.plugin=OpenFx(track.id,0,TUNE)
-        }
-        LaneLink("FX",if(fx.isEmpty()) null else fx.any { !it.bypass && it.mix>0 }) {
-            selectTrack(controller,ui,track.id)
-            ui.open(SongPanel.Inspector(track.id,InspectorTab.Fx))
-        }
-    }
-    Row(modifier.background(if(selected) Colors.raised else Colors.panel)
-        .clickable { controller.tapTrack(ui,track.id) }.padding(vertical=2.dp)) {
+    val tune = track.effects.firstOrNull { it.pluginId == TUNE }
+    val fx = track.effects.filterNot { it.pluginId == TUNE }
+    val trackIdx = controller.song.tracks.indexOfFirst { it.id == track.id } + 1
+
+    Row(
+        modifier
+            .background(if (selected) Colors.raised else Colors.panel)
+            .clickable { controller.tapTrack(ui, track.id) }
+            .drawBehind {
+                drawLine(Colors.line, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
+            },
+    ) {
         Box(Modifier.width(4.dp).fillMaxHeight().background(controller.colors.read(track.id)))
-        Column(Modifier.weight(1f).padding(horizontal=2.dp).fillMaxHeight(),verticalArrangement=Arrangement.SpaceEvenly) {
-            Row(Modifier.height(22.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text(track.name,Modifier.weight(1f).padding(start=3.dp),style=NameStyle.copy(fontSize=12.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
-                Tool(org.paw.app.R.drawable.lc_ellipsis,"Track inspector",ink=Ceramic.ink,size=22.dp) {open(false)}
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = 5.dp, vertical = 3.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Top row: track index + name + input badge + inspector button
+            Row(Modifier.fillMaxWidth().height(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("%02d".format(trackIdx.coerceAtLeast(1)), style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted), maxLines = 1)
+                Text(
+                    track.name,
+                    Modifier.weight(1f).clickable { open(false) },
+                    style = NameStyle.copy(fontSize = 11.sp, color = if (selected) Colors.accent else Colors.text),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!beat && wide) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Colors.well)
+                            .border(1.dp, Colors.line, RoundedCornerShape(2.dp))
+                            .clickable { open(true) }
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    ) {
+                        Text(inputBadge(track), style = MonoDimStyle.copy(fontSize = 8.sp))
+                    }
+                }
             }
-            Row(Modifier.height(26.dp),verticalAlignment=Alignment.CenterVertically) {
-                links()
-                Text(listOfNotNull(if(track.armed) "R" else null,if(track.monitor) "I" else null,
-                    if(track.mute) "M" else null,if(track.solo) "S" else null).joinToString(""),
-                    style=MonoDimStyle.copy(fontSize=10.sp,color=if(track.armed) Colors.red else Ceramic.ink),maxLines=1)
+
+            // Second row: always-visible compact R/I/M/S micro-switches + Tune / FX count
+            Row(
+                Modifier.fillMaxWidth().height(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!beat) {
+                        Toggle("R", track.armed, Colors.red, { controller.setArmed(track.id, !track.armed) }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
+                        Toggle("I", track.monitor, Colors.accent, { controller.setMonitor(track.id, !track.monitor) }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
+                    }
+                    Toggle("M", track.mute, Colors.warn, { controller.updateTrack(track.id) { it.copy(mute = !it.mute) } }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
+                    Toggle("S", track.solo, Colors.green, { controller.updateTrack(track.id) { it.copy(solo = !it.solo) } }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!beat && wide) {
+                        val tuneOn = tune != null && !tune.bypass && tune.mix > 0f
+                        Text(
+                            "Tune",
+                            style = MonoDimStyle.copy(fontSize = 9.sp, color = if (tuneOn) Colors.accent else Colors.muted),
+                            modifier = Modifier.clickable {
+                                selectTrack(controller, ui, track.id)
+                                ui.open(SongPanel.Inspector(track.id, InspectorTab.Fx))
+                                ui.plugin = OpenFx(track.id, 0, TUNE)
+                            },
+                        )
+                    }
+                    val fxOn = fx.any { !it.bypass && it.mix > 0f }
+                    Text(
+                        if (fx.isEmpty()) "FX" else "FX ${fx.size}",
+                        style = MonoStyle.copy(fontSize = 9.sp, color = if (fxOn) Colors.accent else Colors.muted),
+                        modifier = Modifier.clickable {
+                            selectTrack(controller, ui, track.id)
+                            ui.open(SongPanel.Inspector(track.id, InspectorTab.Fx))
+                        },
+                    )
+                }
             }
-            if(expanded) {
-                Row(Modifier.height(26.dp)) { GainSlider(controller,track.id,track.gain,Modifier.weight(1f)) }
-                Row(Modifier.height(30.dp)) {
-                    if(!beat) InputToggles(track,controller)
-                    MixToggles(track,controller)
+
+            // Expanded row: inline gain slider + dB readout
+            if (expanded) {
+                Row(Modifier.fillMaxWidth().height(22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    GainSlider(controller, track.id, track.gain, Modifier.weight(1f))
+                    Text(formatDb(track.gain), style = MonoDimStyle.copy(fontSize = 9.sp), maxLines = 1)
                 }
             }
         }
-        LiveMeter(controller,track.id,Modifier.fillMaxHeight(),vertical=true,thickness=4.dp)
+        LiveMeter(controller, track.id, Modifier.fillMaxHeight(), vertical = true, thickness = 5.dp)
     }
 }
 

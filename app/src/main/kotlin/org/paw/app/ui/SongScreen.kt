@@ -181,48 +181,50 @@ fun SongScreen(
         val short = maxHeight < SHORT_HEIGHT && maxWidth >= 640.dp
         val panel = ui.panel
 
-        Column(Modifier.fillMaxSize().then(desktopKeys(controller,onBack)).background(Ceramic.graphite).safeDrawingPadding().padding(horizontal=4.dp)) {
-            SongTopBar(controller,ui,onBack,onOpenSettings,onRename,files,tl)
-            TransportBar(controller,ui,tl)
+        Column(Modifier.fillMaxSize().then(desktopKeys(controller, onBack, ui, tl)).background(Colors.well).safeDrawingPadding()) {
+            SongTopBar(controller, ui, onBack, onOpenSettings, onRename, files, tl)
+            TransportBar(controller, ui, tl)
             Box(Modifier.weight(1f).fillMaxWidth()) {
-            Row(Modifier.fillMaxSize().background(Colors.bg)) {
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    // A narrow window gives the panel the whole workspace; the
-                    // mode under it keeps its state for when the panel closes.
-                    // The mode stays composed under a panel, so its scroll
-                    // position, its choices and a looping pattern survive a
-                    // visit to the inspector.
-                    when (ui.mode) {
-                        SongMode.Tracks -> {
-                            TracksView(controller, ui, tl, peaks, compact, short)
-                            PlayheadChip(controller, tl, compact)
+                Column(Modifier.fillMaxSize().background(Colors.bg)) {
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            when (ui.mode) {
+                                SongMode.Tracks -> {
+                                    TracksView(controller, ui, tl, peaks, compact, short)
+                                    PlayheadChip(controller, tl, compact)
+                                }
+                                SongMode.Mix -> MixerView(controller, ui, short)
+                                SongMode.Beats -> BeatsMode(controller, ui, compact, short)
+                            }
+                            if (panel != null && compact) {
+                                PanelHost(controller, ui, tl, compact, Modifier.fillMaxSize().blockTouches())
+                            }
+                            MessageBanner(
+                                controller,
+                                Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                            )
                         }
-                        SongMode.Mix -> MixerView(controller, ui, short)
-                        SongMode.Beats -> BeatsMode(controller, ui, compact, short)
+                        if (panel != null && !compact) {
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
+                            PanelHost(controller, ui, tl, compact, Modifier.width(276.dp).fillMaxHeight())
+                        }
                     }
-                    // A narrow window gives the panel the whole workspace;
-                    // touches stop at it instead of reaching the mode below.
-                    if (panel != null && compact) {
-                        PanelHost(controller, ui, tl, compact, Modifier.fillMaxSize().blockTouches())
-                    }
-                    MessageBanner(
-                        controller,
-                        Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                    )
-                }
-                if (panel != null && !compact) {
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
-                    PanelHost(controller, ui, tl, compact, Modifier.width(PANEL_W).fillMaxHeight())
-                }
-            }
 
-            PluginWindowLayer(controller, ui)
+                    // Optional collapsible bottom Console Mixer dock on wide / DeX / Fold unfolded screens
+                    if (ui.showBottomMixer && ui.mode == SongMode.Tracks && !compact && !short) {
+                        Box(Modifier.fillMaxWidth().height(2.dp).background(Colors.lineHi))
+                        Box(Modifier.fillMaxWidth().height(300.dp)) {
+                            ConsoleMixerContent(controller = controller, ui = ui, short = false, docked = true)
+                        }
+                    }
+                }
+
+                PluginWindowLayer(controller, ui)
             }
             // Clip actions belong to the timeline; a panel over it hides them.
             if (clipSelected && (panel == null || !compact)) {
                 ClipBar(controller, ui, tl, compact, Modifier.fillMaxWidth())
             }
-
         }
     }
 }
