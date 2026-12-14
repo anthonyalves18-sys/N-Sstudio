@@ -2,7 +2,7 @@ name: Studio checks
 
 on:
   push:
-    branches: [studio-signing, engineer-0.9.3]
+    branches: [studio-signing, producer-0.9.8]
 
 permissions:
   contents: read

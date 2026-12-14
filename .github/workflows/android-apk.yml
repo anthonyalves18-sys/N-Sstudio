@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref != 'refs/heads/studio-signing' && github.ref != 'refs/heads/engineer-0.9.3'
+    if: github.ref != 'refs/heads/studio-signing' && github.ref != 'refs/heads/producer-0.9.8'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -39,7 +39,7 @@ jobs:
           retention-days: 14
 
   studio:
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/studio-signing' || github.ref == 'refs/heads/engineer-0.9.3')
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/studio-signing' || github.ref == 'refs/heads/producer-0.9.8')
     uses: ./.github/workflows/studio.yml
     secrets:
       STUDIO_KEY: ${{ secrets.STUDIO_KEY }}

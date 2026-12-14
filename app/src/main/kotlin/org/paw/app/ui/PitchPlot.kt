@@ -57,6 +57,12 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
     }
     var centerNote by remember(mid) { mutableIntStateOf(mid) }
     var rows by remember { mutableIntStateOf(16) }
+    LaunchedEffect(selection?.start,selection?.end) {
+        val r=selection ?: return@LaunchedEffect
+        val midFrame=(r.start+r.end)/2f
+        if(midFrame !in origin..(origin+span)) origin=(midFrame-span/2).coerceIn(start.toFloat(),maxOf(start.toFloat(),end-span))
+        if(abs(r.midi-centerNote)>rows/2-1) centerNote=r.midi.roundToInt()
+    }
     val low=centerNote-rows/2
     Box(modifier) {
     Canvas(Modifier.testTag("pitch-plot").fillMaxSize().clip(RoundedCornerShape(14.dp))
@@ -108,7 +114,7 @@ internal fun PitchPlot(trace:FloatArray,output:Boolean,original:Boolean,clip:Cli
             val px=left+w*i/4
             drawLine(Ceramic.silver.copy(alpha=.12f),Offset(px,0f),Offset(px,h))
             tick.color=Ceramic.silver.toArgb()
-            drawContext.canvas.nativeCanvas.drawText("%.2fs".format((origin-start+span*i/4)/sr),px,size.height-4.dp.toPx(),tick)
+            drawContext.canvas.nativeCanvas.drawText("%.2fs".format((clip.start+origin-start+span*i/4)/sr),px,size.height-4.dp.toPx(),tick)
         }
         clipRect(left,0f,size.width,h) {
             for(r in regions) {

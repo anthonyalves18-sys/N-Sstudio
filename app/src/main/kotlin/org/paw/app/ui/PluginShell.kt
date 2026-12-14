@@ -15,12 +15,12 @@ import androidx.compose.ui.unit.dp
 import org.paw.app.SongController
 import org.paw.app.model.*
 
-data class OpenFx(val trackId: Int, val slot: Int, val id: String)
+data class OpenFx(val trackId: Int, val slot: Int, val id: String,val focusFrame:Long?=null)
 
 @Composable
 internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
     val (id,index,pid) = ref
-    var graph by remember(ref) { mutableStateOf(false) }
+    var graph by remember(ref) { mutableStateOf(pid==TUNE && ref.focusFrame!=null) }
     val track = c.song.track(id)
     if(pid==TUNE && track!=null && track.effects.none { it.pluginId==TUNE }) {
         Box(Modifier.fillMaxSize().background(Ceramic.graphite.copy(alpha=.7f)).clickable { ui.close() },
@@ -78,7 +78,7 @@ internal fun FloatingPlugin(c: SongController, ui: SongUi, ref: OpenFx) {
                 }
                 HorizontalDivider(color=Ceramic.silver)
                 if(graph) {
-                    Column(Modifier.fillMaxWidth().weight(1f)) { VocalEditor(c,track,fx) }
+                    Column(Modifier.fillMaxWidth().weight(1f)) { VocalEditor(c,track,fx,ref.focusFrame) }
                 } else {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical=8.dp),
                     verticalArrangement=Arrangement.spacedBy(8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
