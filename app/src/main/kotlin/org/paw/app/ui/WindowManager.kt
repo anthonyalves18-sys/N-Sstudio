@@ -112,10 +112,10 @@ class PluginWindowManager {
 
     companion object {
         fun defaultWindowSize(pluginId: String): Pair<Float, Float> = when (pluginId) {
-            "builtin:nos_eq7" -> 540f to 415f
+            "builtin:nos_eq7" -> 540f to 475f
             "builtin:nos_dyneq" -> 540f to 405f
             "builtin:nos_soothe" -> 540f to 395f
-            "builtin:paw_comp" -> 530f to 300f
+            "builtin:paw_comp" -> 530f to 340f
             "builtin:nos_mbcomp" -> 560f to 390f
             "builtin:nos_air" -> 500f to 350f
             "builtin:nos_doubler" -> 500f to 350f

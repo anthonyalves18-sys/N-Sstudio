@@ -47,6 +47,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -164,6 +168,35 @@ internal fun TracksView(
                 Modifier
                     .fillMaxSize()
                     .onSizeChanged { viewportPx = it.height }
+                    .pointerInput(tl, controller, headerPx) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll) {
+                                    val change = ev.changes.firstOrNull() ?: continue
+                                    val delta = change.scrollDelta
+                                    val mods = ev.keyboardModifiers
+                                    val ctrlOrAlt = mods.isCtrlPressed || mods.isAltPressed
+                                    val shift = mods.isShiftPressed
+                                    if (ctrlOrAlt && delta.y != 0f) {
+                                        val cx = (change.position.x - headerPx).coerceIn(0f, tl.laneWidthPx.coerceAtLeast(1f))
+                                        val factor = if (delta.y < 0f) 1.25f else 1f / 1.25f
+                                        releaseFollow(tl, controller)
+                                        tl.zoom(factor, cx)
+                                        change.consume()
+                                    } else if (shift && delta.y != 0f) {
+                                        releaseFollow(tl, controller)
+                                        tl.pan(-delta.y * 64f)
+                                        change.consume()
+                                    } else if (delta.x != 0f) {
+                                        releaseFollow(tl, controller)
+                                        tl.pan(-delta.x * 64f)
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        }
+                    }
                     .emptyAreaGestures(tl, controller, headerPx) { lanesBottom - laneScroll.value }
                     .scrollCues(laneScroll, vertical = true)
                     .verticalScroll(laneScroll),
