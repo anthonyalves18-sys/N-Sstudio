@@ -216,10 +216,10 @@ fun SongScreen(
                 }
             }
 
-            ui.plugin?.let { FloatingPlugin(controller,ui,it) }
+            PluginWindowLayer(controller, ui)
             }
             // Clip actions belong to the timeline; a panel over it hides them.
-            if (ui.plugin==null && clipSelected && (panel == null || !compact)) {
+            if (clipSelected && (panel == null || !compact)) {
                 ClipBar(controller, ui, tl, compact, Modifier.fillMaxWidth())
             }
 
