@@ -2,6 +2,7 @@ package org.paw.app.ui
 import org.paw.app.R
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -254,6 +256,7 @@ internal fun PortRow(
     port: PluginPort,
     value: Float,
     dial: androidx.compose.ui.unit.Dp? = null,
+    accent: androidx.compose.ui.graphics.Color = Colors.accent,
 ) {
     var live by remember { mutableStateOf<Float?>(null) }
     val (label, unit) = splitPortName(port.name)
@@ -265,24 +268,55 @@ internal fun PortRow(
     }
     if (edit) FxDialog(port.name, value, port.min, port.max, port.integer, false,
         { edit = false }, { applyNumber(port.def) }, ::applyNumber)
-    if (dial!=null) {
-        if(port.toggled) {
-            Toggle(label,value!=0f,Colors.green,{applyNumber(if(value==0f) 1f else 0f)})
+    if (dial != null) {
+        if (port.toggled) {
+            Toggle(label, value != 0f, Colors.green, { applyNumber(if (value == 0f) 1f else 0f) })
             return
         }
-        Column(horizontalAlignment=Alignment.CenterHorizontally) {
-            Text(label,style=NameStyle,textAlign=TextAlign.Center)
-            Dial(label,live ?: portToPos(port,value),dial,{ p ->
-                live=p
-                controller.previewEffectValue(trackId,index,portIndex,posToPort(port,p))
-            },{
-                live?.let { applyNumber(posToPort(port,it)) }
-                live=null
-            }, { live=null;applyNumber(port.def) })
-            Text(formatPortValue(port,live?.let { posToPort(port,it) } ?: value,unit),
-                modifier=Modifier.heightIn(min=32.dp).clickable(onClickLabel="Edit $label"){edit=true}
-                    .padding(vertical=6.dp,horizontal=4.dp),
-                style=MonoStyle.copy(color=Ceramic.ink),textAlign=TextAlign.Center)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                label.uppercase(),
+                style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.4.sp, color = Colors.dim),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Dial(
+                label = label,
+                value = live ?: portToPos(port, value),
+                diameter = dial,
+                onMove = { p ->
+                    live = p
+                    controller.previewEffectValue(trackId, index, portIndex, posToPort(port, p))
+                },
+                onCommit = {
+                    live?.let { applyNumber(posToPort(port, it)) }
+                    live = null
+                },
+                reset = { live = null; applyNumber(port.def) },
+                accent = accent,
+                defaultFrac = portToPos(port, port.def),
+            )
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .widthIn(min = 52.dp)
+                    .height(20.dp)
+                    .background(Colors.well, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                    .border(1.dp, Colors.line, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                    .clickable(onClickLabel = "Edit $label") { edit = true }
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    formatPortValue(port, live?.let { posToPort(port, it) } ?: value, unit),
+                    style = MonoStyle.copy(fontSize = 10.sp, color = Colors.text),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
         }
         return
     }

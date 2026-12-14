@@ -378,8 +378,8 @@ private fun PluginControls(c: SongController, track: Track, index: Int, plugin: 
         }
         return
     }
-    if (plugin.id == "builtin:paw_comp") {
-        ReductionMeter(c, id, index)
+    if (PurposeBuiltPluginView(c, track, index, plugin, fx, shallow)) {
+        return
     }
     val ports = plugin.ports.indices.toList()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
