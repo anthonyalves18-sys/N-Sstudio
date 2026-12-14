@@ -67,11 +67,26 @@ internal class Secret(context:Context) {
     }
 }
 
-internal enum class Model(val code:String,val input:Double,val output:Double) {
-    Lite("gemini-3.5-flash-lite",.30,2.50),
-    Flash("gemini-3.6-flash",1.50,7.50)
+internal data class Model(val code:String,val input:Double=0.0,val output:Double=0.0,val thinking:String?=null) {
+    val priced get()=input>0 && output>0
+    companion object {
+        val Lite=Model("gemini-3.5-flash-lite",.30,2.50,"MEDIUM")
+        val Flash=Model("gemini-3.6-flash",1.50,7.50,"MEDIUM")
+        val entries=listOf(Lite,Flash)
+        fun named(code:String)=entries.find {it.code==code} ?: Model(code)
+    }
 }
-internal data class Limits(val model:Model=Model.Lite,val requests:Int=6,val passes:Int=1,val usd:Double=.5)
+
+// ListModels advertises methods and context size, not audio or schema support.
+internal fun candidates(page:JSONObject)=page.getJSONArray("models").rows().mapNotNull { row ->
+    val id=row.optString("name").removePrefix("models/")
+    val methods=row.optJSONArray("supportedGenerationMethods") ?: return@mapNotNull null
+    if(!id.matches(Regex("gemini-[A-Za-z0-9._-]+")) ||
+        (0 until methods.length()).none {methods.optString(it)=="generateContent"} ||
+        row.optInt("outputTokenLimit",8192)<8192 || row.optInt("inputTokenLimit",32768)<32768) null
+    else id
+}
+internal data class Limits(val model:Model=Model.Lite,val requests:Int=Int.MAX_VALUE,val passes:Int=1,val usd:Double=.5)
 internal data class Sound(val label:String,val bytes:ByteArray)
 internal data class Answer(val json:JSONObject,val input:Int,val output:Int,val retries:Int=0)
 internal fun interface Provider {
@@ -93,6 +108,7 @@ internal class Budget(val limits:Limits,val provider:Provider,val log:(Int,Int,D
     }
     fun summary():String {
         val retryNote=if(retries>0) " ($retries ${if(retries==1) "retry" else "retries"})" else ""
+        if(!limits.model.priced) return "$count requests$retryNote · $input in / $output out · cost unknown"
         return "%d requests%s · %d in / %d out · est. USD %.4f".format(count,retryNote,input,output,cost)
     }
     suspend fun call(prompt:String,sounds:List<Sound>,schema:JSONObject):JSONObject {
@@ -346,6 +362,27 @@ internal class Gemini(
         }
     }
 
+    suspend fun discover():List<String> = withContext(Dispatchers.IO) {
+        val ids=linkedSetOf<String>()
+        val seen=mutableSetOf<String>()
+        var next=""
+        do {
+            ensureActive()
+            val url=okhttp3.HttpUrl.Builder().scheme("https").host("generativelanguage.googleapis.com")
+                .addPathSegments("v1beta/models").addQueryParameter("pageSize","100")
+                .apply {if(next.isNotBlank()) addQueryParameter("pageToken",next)}.build()
+            val request=Request.Builder().url(url).header("x-goog-api-key",token).build()
+            http.newCall(request).execute().use {
+                val body=it.body?.string()
+                if(!it.isSuccessful) throw classifyHttpErrorInfo(it.code,body,model.code,token)
+                val page=JSONObject(body.orEmpty())
+                ids+=candidates(page)
+                next=page.optString("nextPageToken")
+            }
+        } while(next.isNotBlank() && seen.add(next))
+        ids.sorted()
+    }
+
     private suspend fun askOnce(payload:AudioRequest):Answer {
         val req=Request.Builder().url(endpoint.trimEnd('/')+"/models/"+model.code+":generateContent")
             .header("x-goog-api-key",token).post(payload).build()
@@ -380,7 +417,7 @@ internal class Gemini(
     }
 
     override suspend fun ask(prompt:String,sounds:List<Sound>,schema:JSONObject):Answer {
-        val payload=AudioRequest(prompt,sounds,schema)
+        val payload=AudioRequest(prompt,sounds,schema,if(schema.optJSONObject("properties")?.has("edits")==true) model.thinking else null)
         guard(payload.contentLength()<19000000,"Audio request too large (over 19 MB). Select a shorter loop.",ErrorKind.Payload)
         var retriesDone=0
         while(true) {

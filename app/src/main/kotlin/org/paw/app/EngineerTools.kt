@@ -7,7 +7,7 @@ import kotlin.math.*
 
 internal enum class Mission(val label:String) {
     Inspect("Analyze Project"),Mix("AI Mix"),Master("AI Master"),Both("Mix & Master"),
-    Review("Review Vocal Performance"),Compare("Compare Takes"),Refine("Refine Current Mix")
+    Review("Producer · recommendations only"),Compare("Compare Takes"),Refine("Refine Current Mix")
 }
 internal val categories=listOf("No adjustment necessary","Fixable through mixing","Potentially fixable through pitch correction",
     "Rerecording recommended","Rerecording strongly recommended")
@@ -138,7 +138,20 @@ internal fun JSONObject.words(key:String):String=(get(key) as String).trim().tak
     require(it.isNotEmpty()) { "Field '$key' must not be blank." }
 }
 internal fun JSONObject.optionalWords(key:String,fallback:String):String=(opt(key) as? String)?.trim()?.take(3000)?.ifEmpty { fallback } ?: fallback
-internal data class Advice(val track:Int,val clip:Int,val span:Span,val priority:Int,val text:String)
+internal data class Advice(val track:Int,val clip:Int,val span:Span,val priority:Int,val text:String,
+    val topic:String="Review",val action:String="manual",val amount:Double=0.0,val slot:Int=0,val port:Int=0)
+
+internal val producerSchema:JSONObject get() {
+    val schema=decisionSchema
+    val item=schema.getJSONObject("properties").getJSONObject("regions").getJSONObject("items")
+    val extra=mapOf("topic" to choice(topics),"action" to choice(listOf("manual","cents","gain","set")),
+        "amount" to field("number"),"slot" to field("integer"),"port" to field("integer"))
+    extra.forEach { (key,value) ->
+        item.getJSONObject("properties").put(key,value)
+        item.getJSONArray("required").put(key)
+    }
+    return schema
+}
 internal fun advice(s:Song,j:JSONObject,heard:Map<Int,List<Span>>):Advice? {
     val id=j.int("track")
     val clip=s.track(id)?.clips?.find {it.id==j.int("clip") && !it.isPattern} ?: return null
@@ -149,6 +162,14 @@ internal fun advice(s:Song,j:JSONObject,heard:Map<Int,List<Span>>):Advice? {
     val confidence=j.num("confidence")
     require(cat>=0 && confidence in 0.0..1.0)
     val details=listOf("issue","evidence","solution","advice").joinToString("\n") {it+" · "+j.words(it)}
+    if(j.has("topic")) {
+        val severity=j.words("severity")
+        val rank=listOf("low","medium","high").indexOf(severity)
+        require(rank>=0 && j.words("topic") in topics)
+        val body=j.words("issue")+"\n"+j.words("evidence")+"\nTry · "+j.words("solution")+"\nListen for · "+j.words("advice")+
+            "\n"+categories[cat]+" · "+severity+" priority · "+(100*confidence).roundToInt()+"% confidence"
+        return Advice(id,clip.id,Span(a,b),rank,body,j.words("topic"),j.words("action"),j.num("amount"),j.int("slot"),j.int("port"))
+    }
     return Advice(id,clip.id,Span(a,b),cat,categories[cat]+" · "+j.words("severity")+" · "+(100*confidence).roundToInt()+"% confidence\n"+details)
 }
 

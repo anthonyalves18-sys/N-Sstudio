@@ -1831,6 +1831,12 @@ class SongController(
     internal fun engineerIdle() = !engineering && !exporting && !importing &&
         !status.recording && !status.recPending && status.transport==TRANSPORT_STOPPED
 
+    internal fun approve(before:Song,after:Song) {
+        guard(engineerIdle() && song==before && before!=after,"Stop transport and review the current version first.")
+        pushUndo()
+        applySnapshot(after)
+    }
+
     internal fun recall(version:Version) {
         guard(engineerIdle(),"Stop transport before restoring a snapshot.")
         val next=restoreMix(song,version.song,catalog)

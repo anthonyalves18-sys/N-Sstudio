@@ -33,7 +33,8 @@ internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()
             onDispose {d.stop();d.cancel()}
         }
         LaunchedEffect(d) {if(d.sessions.isNotEmpty()) d.load(0)}
-        EngineerSurface(d,close) { r,loop->
+        EngineerSurface(d,close) { r,action->
+            val loop=action=="Loop"
             val clip=c.song.track(r.track)?.clips?.find {it.id==r.clip}
             val saved=d.report?.versions?.first()?.song?.track(r.track)?.clips?.find {it.id==r.clip}
             if(clip==null || clip!=saved || !c.engineerIdle()) d.progress="Clip changed or transport busy."
@@ -50,6 +51,13 @@ internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()
                     c.setLoopRegion(a,maxOf(a+RATE,r.span.until+RATE/2))
                     c.playPause()
                 }
+                if(action=="Pitch" || action=="FX") {
+                    ui.open(SongPanel.Inspector(r.track,InspectorTab.Fx))
+                    if(action=="Pitch") ui.plugin=OpenFx(r.track,0,TUNE,(r.span.from+r.span.until)/2)
+                    else if(r.action=="set") c.song.track(r.track)?.effects?.getOrNull(r.slot)?.let {
+                        ui.plugin=OpenFx(r.track,r.slot,it.pluginId)
+                    }
+                }
                 close()
             }
         }
@@ -57,12 +65,12 @@ internal fun EngineerWindow(c:SongController,ui:SongUi,tl:TimelineState,close:()
 }
 
 @Composable
-internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)->Unit) {
+internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)->Unit) {
     Column(Modifier.widthIn(max=920.dp).fillMaxWidth(.98f).fillMaxHeight(.96f)
         .background(Ceramic.porcelain).imePadding()) {
         Row(Modifier.fillMaxWidth().background(Ceramic.graphite).padding(8.dp),
             verticalAlignment=Alignment.CenterVertically) {
-            Text("AI ENGINEER",style=MonoStyle.copy(color=Ceramic.cyan),modifier=Modifier.weight(1f))
+            Text("AI PRODUCER",style=MonoStyle.copy(color=Ceramic.cyan),modifier=Modifier.weight(1f))
             if(d.busy) AppButton("Cancel",{d.cancel()})
             else Tool(R.drawable.lc_x,"Close",action=close)
         }
@@ -103,13 +111,26 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
     }
     Text("Test connection sends text only. Test audio connection sends a 0.5 s synthetic tone (never your recordings) with the full engineering schema. Both use your saved key.",style=DimStyle)
     HorizontalDivider()
-    Choice("Model",Model.entries.map {it.code},d.model) {d.model=it;d.rememberLimits()}
-    Choice("Requests per session",(1..12).map {it.toString()},d.requests-1) {d.requests=it+1;d.rememberLimits()}
-    Choice("Proposals per stage",listOf("1","2","3"),d.passes-1) {d.passes=it+1;d.rememberLimits()}
+    AppButton("Discover Gemini models",{d.discover()},enabled=d.hasKey)
+    Choice("Model",d.models,d.models.indexOf(d.code)) {d.chooseModel(d.models[it])}
+    if(d.code.startsWith("gemini-3")) {
+        val levels=listOf("Default","LOW","MEDIUM","HIGH")
+        Choice("Thinking · test after changing",levels,levels.indexOf(d.thinking)) {d.chooseModel(d.code,levels[it])}
+    }
+    Text(if(d.checked) "Audio and structured response accepted in the last test."
+        else "Candidate only. Test audio before use. Availability does not guarantee free access.",style=DimStyle)
+    Text("Reviews stop after covering the range. No fixed request ceiling.",style=BodyStyle)
+    var count by remember {mutableStateOf(d.passes.toString())}
+    OutlinedTextField(count,{v->if(v.length<=6 && v.all {it.isDigit()}) {
+        count=v
+        d.passes=v.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        d.rememberLimits()
+    }},singleLine=true,label={Text("Automatic passes per stage · minimum 1")})
     OutlinedTextField(d.cap,{d.cap=it;d.rememberLimits()},Modifier.fillMaxWidth(),singleLine=true,
-        label={Text("Estimated USD ceiling per session")},isError=d.limits()==null,
+        label={Text("Estimated USD ceiling · blank disables")},isError=d.limits()==null,
         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
-    val m=Model.entries[d.model]
+    val m=d.model
+    if(!m.priced) Text("Unknown rates. Clear the ceiling only if you accept unestimated costs.",style=NameStyle) else
     Text("Budget rates per million tokens · USD "+m.input+" input / "+m.output+" output. Conservative estimates exclude free allowances. Google billing can differ. Use provider quotas too.",style=DimStyle)
     Text(d.totals(),style=MonoStyle)
 }
@@ -126,8 +147,13 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
         else->1
     }
     Text(c.song.name,style=TitleStyle)
-    Text(Model.entries[d.model].code+"   /   up to "+required+" requests",style=MonoDimStyle)
+    Text(d.code+"   /   planned calls · "+required+" requests",style=MonoDimStyle)
     Choice("Operation",Mission.entries.map {it.label},d.task.ordinal) {d.task=Mission.entries[it]}
+    Text(when(d.task) {
+        Mission.Review -> "Recommendations only · nothing applied without approval"
+        Mission.Compare,Mission.Inspect -> "Analysis only"
+        else -> "Automatic processing · accepted changes apply with undo"
+    },style=NameStyle)
     if(compare) {
         val labels=d.clips.map { (t,id)->(c.song.track(t)?.name ?: "")+" #"+id }
         Choice("Take A",labels,d.first) {d.first=it}
@@ -139,22 +165,24 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,Boolean)
     }
     OutlinedTextField(d.instruction,{d.instruction=it.take(1800)},Modifier.fillMaxWidth(),minLines=2,
         label={Text("Direction")},placeholder={Text("Bring the lead forward without losing its texture.")})
-    Toggle("Lock global AutoPitch settings",d.pitchLock,Colors.accent,{d.pitchLock=!d.pitchLock})
-    Toggle("Allow AI Vocal Editor note edits",d.vocalEdit,Colors.accent,{d.toggleVocalEdit()})
+    Toggle(if(d.pitchLock) "Global AutoPitch locked" else "Global AutoPitch unlocked",d.pitchLock,Colors.accent,{d.pitchLock=!d.pitchLock})
+    Toggle(if(d.vocalEdit) "AI note edits allowed" else "AI note edits blocked",d.vocalEdit,Colors.accent,{d.toggleVocalEdit()})
     Text("Note edits are separate nondestructive pitch regions; they never change the AutoPitch settings.",style=DimStyle)
     if(c.song.loopEnd>c.song.loopStart) Toggle("Listen to loop only",d.focus,Colors.accent,{d.focus=!d.focus})
     Text(if(d.task==Mission.Review) "Reviews the entire selected range in synchronized windows. Timestamps are approximate."
         else "Sampled excerpts guide global changes. Use Review Vocal Performance for complete coverage. Local meters run on the full song.",style=DimStyle)
     if(!c.engineerIdle()) Text("Stop playback and finish recording or exporting first.",style=NameStyle)
+    if(!d.model.priced && !d.checked) Text("Test audio in Settings before using a discovered model.",style=NameStyle)
     if(d.requests<required || d.limits()==null) Text("Increase the request limit or correct your budget in Settings.",style=NameStyle)
     if(!d.hasKey) Text("Save a Gemini key in Settings first.",style=NameStyle)
     AppButton("Review & start",{consent=true},Modifier.fillMaxWidth(),filled=true,
-        enabled=d.hasKey && d.limits()!=null && d.requests>=required && c.engineerIdle() && d.tracks.isNotEmpty() &&
+        enabled=d.hasKey && (d.model.priced || d.checked) && d.limits()!=null && d.requests>=required && c.engineerIdle() && d.tracks.isNotEmpty() &&
             (!compare || (d.clips.size>1 && d.first!=d.second)))
     if(consent) AlertDialog(onDismissRequest={consent=false},title={Text("Send audio to Google?")},
         text={Text("For this session Google Gemini receives mono excerpts of the mix and any trial renders"+
             (if(master) "" else if(compare) ", plus both chosen dry takes" else ", plus dry stems from all audio tracks, including muted vocals")+
-            ". Also shared are track names, clip times, settings, measurements, instructions and recent report context. Google’s data terms apply. Free-tier data may be used to improve products. Only send material you may share.\n\nUp to "+required+" calls. Estimated USD limit "+d.cap+" is not a billing guarantee. Accepted edits apply to the mixer with undo.")},
+            ". Also shared are track names, clip times, settings, measurements, instructions and recent report context. Google’s data terms apply. Free-tier data may be used to improve products. Only send material you may share.\n\nPlanned calls "+required+". Repairs or retries may add calls. Estimated USD limit "+d.cap.ifBlank {"off"}+" is not a billing guarantee."+
+            (if(d.task==Mission.Review) " Recommendations only." else " Automatic modes apply accepted changes with undo."))},
         confirmButton={TextButton({consent=false;d.run()}) {Text("Send & run")}},
         dismissButton={TextButton({consent=false}) {Text("Cancel")}})
 }
@@ -164,23 +192,53 @@ private fun stamp(frames:Long):String {
     return "%02d:%04.1f".format(seconds.toInt()/60,seconds%60)
 }
 
-@Composable private fun EngineeringReport(d:EngineerDesk,jump:(Advice,Boolean)->Unit) {
+@Composable private fun EngineeringReport(d:EngineerDesk,jump:(Advice,String)->Unit) {
     var details by remember {mutableStateOf(false)}
     val report=d.report
     if(report==null) {Text("Run a session to see its report.",style=BodyStyle);return}
     Choice("History",d.sessions.map {Date(it.lastModified()).toString()},d.selected) {d.load(it)}
     Text("Listening assessment  /  Gemini",style=NameStyle)
-    report.notes.filter {it.contains("Remaining · ")}.forEach { Text(it,style=BodyStyle) }
+    report.notes.filter {it.startsWith("Producer ") || it.startsWith("Paused at")}.forEach { Text(it,style=BodyStyle) }
     Text("Vocal review  /  approximate timing",style=NameStyle)
     if(report.regions.isEmpty()) Text("No verified clip locations returned. Unheard sections are unassessed.",style=DimStyle)
-    report.regions.forEach {r->
+    var showDismissed by remember {mutableStateOf(false)}
+    if(report.regions.any {d.state(it)=="Dismissed"}) AppButton(if(showDismissed) "Hide dismissed" else "Show dismissed",{showDismissed=!showDismissed})
+    report.regions.filter {showDismissed || d.state(it)!="Dismissed"}.forEach {r->
         val t=report.versions.first().song.track(r.track)
         HorizontalDivider()
         Text(stamp(r.span.from)+" – "+stamp(r.span.until)+" · "+t?.name+" #"+r.track+" / clip "+r.clip,style=MonoStyle)
-        Text(r.text,style=BodyStyle)
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            AppButton("Go to clip",{jump(r,false)})
-            AppButton("Loop phrase",{jump(r,true)})
+        key(r) {
+            val status=d.state(r)
+            Text(r.topic+"   /   "+status,style=NameStyle)
+            Text(r.text,style=BodyStyle)
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                AppButton("Go to clip",{jump(r,"Go")})
+                AppButton("Loop phrase",{jump(r,"Loop")})
+                AppButton("Vocal Editor",{jump(r,"Pitch")})
+                AppButton("FX",{jump(r,"FX")})
+            }
+            var confirm by remember { mutableStateOf<Pair<String,org.paw.app.model.Song>?>(null) }
+            var checking by remember {mutableStateOf(false)}
+            val preview=if(status in listOf("Pending","Still needs attention","Deferred")) d.preview(r) else null
+            if(preview!=null) AppButton("Review change · "+preview.first,{confirm=preview},filled=true)
+            if(r.topic=="Slice") Text("Proposed cuts %.3f – %.3f s. Listen first. Separate processing may change tails at cuts.".format(r.span.from.toDouble()/RATE,r.span.until.toDouble()/RATE),style=DimStyle)
+            confirm?.let {proposal->
+                AlertDialog(onDismissRequest={confirm=null},title={Text("Apply this change only?")},
+                    text={Text(proposal.first+" on "+t?.name+". Original audio stays intact. Undo is available.")},
+                    confirmButton={TextButton({confirm=null;d.applyOne(r,proposal.second)}) {Text("Apply")}},
+                    dismissButton={TextButton({confirm=null}) {Text("Cancel")}})
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                AppButton("Recheck phrase",{checking=true},enabled=d.hasKey && d.limits()!=null && (d.model.priced || d.checked) && report.versions.first().file.isFile && d.c.engineerIdle())
+                AppButton("Addressed",{d.mark(r,"Manually addressed")})
+                AppButton("Needs work",{d.mark(r,"Still needs attention")})
+                AppButton("Defer",{d.mark(r,"Deferred")})
+                AppButton(if(status=="Dismissed") "Reopen" else "Dismiss",{d.mark(r,if(status=="Dismissed") "Pending" else "Dismissed")})
+            }
+            if(checking) AlertDialog(onDismissRequest={checking=false},title={Text("Compare with Google Gemini?")},
+                text={Text("Send earlier and current mix excerpts, dry tracks including muted clips, up to two seconds of context on each side, settings, measurements and review history to "+d.code+". Google terms apply. Free-tier data may be used to improve products. Charges may apply.")},
+                confirmButton={TextButton({checking=false;d.run(r)}) {Text("Compare")}},
+                dismissButton={TextButton({checking=false}) {Text("Cancel")}})
         }
     }
     Text("Versions  /  local full-song measurements",style=NameStyle)

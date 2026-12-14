@@ -15,12 +15,30 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     private val store=EngineerStore(context,c.projectDir)
     var hasKey by mutableStateOf(secret.exists())
     var page by mutableIntStateOf(if(hasKey) 0 else 2)
-    var model by mutableIntStateOf(prefs.getInt("model",0).coerceIn(0,Model.entries.lastIndex))
+    var code by mutableStateOf(prefs.getString("modelCode",null) ?: Model.entries.getOrNull(prefs.getInt("model",0))?.code ?: Model.Lite.code)
+    var models by mutableStateOf((Model.entries.map {it.code}+code+prefs.getStringSet("models",emptySet()).orEmpty()).distinct())
+    var thinking by mutableStateOf(prefs.getString("effort_"+code,Model.named(code).thinking ?: "Default")!!)
+    val model get()=Model.named(code).copy(thinking=thinking.takeUnless {it=="Default"})
+    var checked by mutableStateOf(prefs.getBoolean("audio:"+code+thinking,false))
+    fun chooseModel(id:String,level:String?=null) {
+        code=id
+        thinking=level ?: prefs.getString("effort_"+id,Model.named(id).thinking ?: "Default")!!
+        checked=prefs.getBoolean("audio:"+code+thinking,false)
+        prefs.edit().putString("modelCode",code).putString("effort_"+code,thinking).apply()
+    }
+    fun discover()=launchWork {
+        progress="Checking available generation models…"
+        val ids=Gemini(withContext(Dispatchers.IO){secret.read()},model).discover()
+        models=(listOf(code)+ids).distinct()
+        prefs.edit().putStringSet("models",ids.toSet()).apply()
+        progress=if(code in ids) "Found "+ids.size+" candidates. Test audio to check the selected model."
+            else "Selected model was not listed for this key. Choose a candidate or retry."
+    }
     var cap by mutableStateOf(prefs.getString("cap","0.50")!!)
-    var requests by mutableIntStateOf(prefs.getInt("requests",6))
+    val requests=Int.MAX_VALUE
     var passes by mutableIntStateOf(prefs.getInt("passes",1))
-    var task by mutableStateOf(Mission.Both)
-    var instruction by mutableStateOf("")
+    var task by mutableStateOf(Mission.Review)
+
     var pitchLock by mutableStateOf(true)
     var vocalEdit by mutableStateOf(prefs.getBoolean("vocalEditor",false))
     fun toggleVocalEdit() {
@@ -52,19 +70,56 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     var listening by mutableStateOf("")
     private var head=0
     var selected by mutableIntStateOf(0)
+    private val project=backingKey.removePrefix("backing_")
+    var instruction by mutableStateOf(prefs.getString(project+"direction","Intimate, dark, textured melodic alternative rock and shoegaze. Keep the voice expressive and distinctive.")!!)
+    var revision by mutableIntStateOf(0)
+    fun issue(r:Advice):String {
+        val clip=report?.versions?.first()?.song?.track(r.track)?.clips?.find {it.id==r.clip}
+        return project+r.identity(clip?.take.orEmpty())
+    }
+    fun state(r:Advice):String {
+        revision
+        val id=issue(r)
+        if(prefs.getBoolean("dismissed"+id,false)) return "Dismissed"
+        return prefs.getString(sessions.getOrNull(selected)?.name+id,"Pending")!!
+    }
+    fun mark(r:Advice,status:String) {
+        val id=issue(r)
+        prefs.edit().putBoolean("dismissed"+id,status=="Dismissed")
+            .putString(sessions.getOrNull(selected)?.name+id,status).apply()
+        revision++
+    }
+    fun preview(r:Advice):Pair<String,Song>? {
+        val before=report?.versions?.first()?.song ?: return null
+        val clip=c.song.track(r.track)?.clips?.find {it.id==r.clip} ?: return null
+        return previewChange(c.song,before,r,c.catalog,c.pitchData(r.track,clip.take),vocalEdit)
+    }
+    fun applyOne(r:Advice,expected:Song) {
+        stop()
+        val next=preview(r)?.second
+        if(next!=expected || !c.engineerIdle()) {progress="Stop playback and review the current track first.";return}
+        c.approve(c.song,expected)
+        mark(r,"Applied")
+        progress="One change applied · Undo available. Listen before deciding."
+    }
     fun totals()="Device · "+prefs.getInt("calls",0)+" attempts · "+prefs.getLong("tokens",0)+" tokens · est. USD %.4f".format(prefs.getFloat("usd",0f))
     fun limits():Limits? {
+        if(cap.isBlank()) return Limits(model,requests,passes,Double.POSITIVE_INFINITY)
         val d=cap.replace(',','.').toDoubleOrNull() ?: return null
-        if(d !in .001..100.0) return null
-        return Limits(Model.entries[model.coerceIn(0,Model.entries.lastIndex)],requests,passes,d)
+        if(!model.priced || d !in .001..100.0) return null
+        return Limits(model,requests,passes,d)
     }
     fun rememberLimits() {
-        if(limits()!=null) prefs.edit().putInt("model",model).putString("cap",cap)
-            .putInt("requests",requests).putInt("passes",passes).apply()
+        if(limits()!=null) prefs.edit().putString("cap",cap)
+            .putInt("passes",passes).apply()
     }
     fun key(value:String) {
         launchWork {
             withContext(Dispatchers.IO) {secret.save(value)}
+            checked=false
+            val edit=prefs.edit()
+            prefs.all.keys.filter {it.startsWith("audio:")}.forEach {edit.remove(it)}
+            edit.apply()
             hasKey=secret.exists()
             progress=if(hasKey) "Key saved on this device." else "Key removed."
         }
@@ -116,13 +171,15 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                     val answer=withContext(Dispatchers.IO) {
                         val sound=Sound("Synthetic 440 Hz test tone (0.5 s mono 16 kHz WAV)",testToneWav())
                         val prompt="Audio diagnostic check. Confirm you received this synthetic 440 Hz test tone. Return verdict keep, empty edits array, empty regions array, and concise assessment/strategy/remaining text."
-                        budget.call(prompt,listOf(sound),decisionSchema)
+                        budget.call(prompt,listOf(sound),producerSchema)
                     }
                     val verdict=runCatching { answer.words("verdict") }.getOrDefault("")
                     guard(verdict in listOf("keep","accept","reject") &&
                         answer.optJSONArray("edits")!=null && answer.optJSONArray("regions")!=null,
                         "Audio test succeeded on HTTP, but returned an unexpected engineering schema shape.")
                     val note=answer.optionalWords("assessment","").take(120)
+                    checked=true
+                    prefs.edit().putBoolean("audio:"+code+thinking,true).apply()
                     progress="Audio connected · WAV input and engineering schema verified."+
                         if(note.isNotEmpty()) " ("+note+")" else ""
                 }
@@ -132,15 +189,26 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
             }
         }
     }
-    fun run() {
+    fun run(recheck:Advice?=null) {
         val controls=limits() ?: return
         rememberLimits()
         val backingTrackId=tracks.getOrNull(backing-1)?.id
         prefs.edit().putInt(backingKey,backingTrackId ?: -999).apply()
-        val brief=Brief(task,instruction,backingTrackId,pitchLock,
-            if(focus) Span(c.song.loopStart,c.song.loopEnd) else null,
+        val kind=if(recheck!=null) Mission.Review else task
+        val scopeRange=recheck?.let {Span(maxOf(0L,it.span.from-2*RATE),minOf(c.song.endFrame,it.span.until+2*RATE))}
+        val before=report?.versions?.first()
+        if(recheck!=null && (before?.file?.isFile!=true || before.song.track(recheck.track)?.clips!=c.song.track(recheck.track)?.clips ||
+            scopeRange!!.until>before.song.endFrame || scopeRange.size>110L*RATE)) {
+            progress="Earlier print unavailable or clips changed. Review a timeline loop instead."
+            return
+        }
+        prefs.edit().putString(project+"direction",instruction).apply()
+        val brief=Brief(kind,instruction,backingTrackId,pitchLock,
+            scopeRange ?: if(focus) Span(c.song.loopStart,c.song.loopEnd) else null,
             if(task==Mission.Compare) listOfNotNull(clips.getOrNull(first),clips.getOrNull(second)) else emptyList(),
-            report?.let {it.notes.takeLast(5).joinToString("\n")+" "+it.changes.takeLast(6)}.orEmpty(),
+            report?.let {session->session.regions.joinToString("\n") {state(it)+" "+it.span+" "+it.text.take(140)}}.orEmpty()+
+                (recheck?.let {" Compare this issue: "+it.text} ?: ""),
+            producer=kind==Mission.Review,comparePrint=if(recheck!=null) before?.file else null,
             allowVocalEditor=vocalEdit)
         launchWork {
             usage=""
@@ -158,6 +226,8 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                 sessions=store.sessions()
                 page=1
                 progress=when {
+                    result.notes.any {it.startsWith("Paused at")} -> result.notes.first {it.startsWith("Paused at")}
+                    kind==Mission.Review -> "Recommendations only · waiting for you"
                     result.notes.any { it.contains("Technical mastering failure") } -> "Stopped · technical mastering failure (see report)"
                     result.versions.first().song==result.versions.last().song -> "Complete · original retained"
                     else -> "Complete · changes in mixer"

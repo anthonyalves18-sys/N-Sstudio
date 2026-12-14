@@ -10,7 +10,7 @@ import org.paw.app.model.*
 
 internal data class Brief(val task:Mission,val instructions:String,val backing:Int?,val locked:Boolean,
     val focus:Span?=null,val compare:List<Pair<Int,Int>> = emptyList(),val history:String="",
-    val allowVocalEditor:Boolean=!locked)
+    val allowVocalEditor:Boolean=!locked,val producer:Boolean=false,val comparePrint:File?=null)
 internal data class Version(val name:String,val song:Song,val file:File,val reading:Reading)
 internal data class Session(val versions:List<Version>,val notes:List<String>,val changes:List<String>,
     val regions:List<Advice>,val vocalEdits:List<VocalEditRecord> = emptyList())
@@ -326,7 +326,26 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         input+=extra
         val s=candidate?.song ?: base.song
         val masterStage=stage=="Master"
-        val prompt=buildString {
+        val producer=brief.producer && brief.task==Mission.Review
+        if(producer && brief.comparePrint!=null) {
+            val before=excerpt(brief.comparePrint,mixSpans.single())
+            guard(!before.contentEquals(input.first().bytes),"This phrase sounds identical in the review audio. No upload or improvement claimed.")
+            input+=Sound("Earlier mix for comparison · "+mixSpans.single(),before)
+        }
+        val prompt=if(producer) buildString {
+            appendLine(producerPrompt)
+            appendLine("Direction: "+brief.instructions.take(1800))
+            appendLine("Review history: "+brief.history.takeLast(2200))
+            appendLine("Current window "+mixSpans+" · "+roleSummary(s))
+            appendLine("Compare dry vocals with Original (current mix). Global AutoPitch locked="+brief.locked)
+            if(brief.comparePrint!=null) appendLine("Compare Earlier mix with current mix. Describe audible differences and uncertainty in assessment. Never infer improvement from settings.")
+            appendLine("Current configuration "+JSONArray(s.tracks.map {
+                trackInfo(it,trackRole(it),false,brief.locked,catalog,false,original.track(it.id)?.pitchRegions.orEmpty())
+            }))
+            appendLine("Current full mix measurements "+base.reading.metrics)
+            appendLine("Dry track measurements "+measurements)
+            appendLine("Available controls "+catalogInfo(catalog.filter {it.isBuiltin && it.id!=TUNE},true,false))
+        } else buildString {
             appendLine(GUIDE)
             appendLine("Task "+brief.task.label+" · Stage: "+stage+" · autoPitchLocked="+brief.locked+" · vocalEditorAllowed="+(brief.allowVocalEditor && !masterStage)+" · backing ID="+brief.backing)
             appendLine(roleSummary(s))
@@ -379,7 +398,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             } else appendLine("Evaluation/analysis only. edits MUST be an empty array [].")
         }
         status("Gemini · "+stage+" · request "+(budget.count+1))
-        val answer=budget.call(prompt,input,decisionSchema)
+        val answer=budget.call(prompt,input,if(producer) producerSchema else decisionSchema)
         val verdict=runCatching { answer.words("verdict") }.getOrDefault("")
         guard(verdict in listOf("keep","accept","reject"),"Model returned invalid verdict '$verdict'. No edit applied.",ErrorKind.Validation)
         val editsArray=answer.optJSONArray("edits")
@@ -400,7 +419,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         if(extra.isNotEmpty()) {
             for(row in regionRows) {
                 runCatching { advice(original,row,heard) }.getOrNull()?.let {
-                    if(regions.none { existing -> existing.track==it.track && existing.clip==it.clip && existing.span==it.span && existing.text==it.text }) {
+                    if((!producer || mixSpans.any {window->window.covers(it.span.from,it.span.until)}) && regions.none { existing -> existing.track==it.track && existing.clip==it.clip && existing.span==it.span && existing.text==it.text }) {
                         regions.add(it)
                     }
                     lastValidRegionCount++
@@ -442,7 +461,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 directive="You noted vocal performance issues without valid clip-bounded regions. Return verified entries in regions strictly inside these heard vocal clip intervals ($heardClips), or return empty regions if you cannot localize them reliably. Never invent timestamps. edits MUST be empty.",
             )
         } catch(e:EngineerError) {
-            if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
+            if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                 notes.add("Skipped vocal region clarification (${e.safe}).")
             } else throw e
         }
@@ -662,7 +681,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         var decision=try {
             ask(best,null,name,true,extra,directive=stageFocusDirective(name,1,budget.limits.passes))
         } catch(e:EngineerError) {
-            if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget) &&
+            if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget) &&
                 (versions.size>1 || changes.isNotEmpty() || budget.count>1)) {
                 val label=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
                 notes.add("Outcome · $label during $name: ${e.safe}")
@@ -693,7 +712,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 decision=try {
                     ask(best,null,"$name repair",true,emptyList(),directive=repairDirective)
                 } catch(e:EngineerError) {
-                    if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
+                    if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                         interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
                         notes.add("Outcome · $interruptedOutcome during $name repair: ${e.safe}")
                         break
@@ -723,7 +742,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 decision=try {
                     ask(best,null,"$name follow-up",true,emptyList(),directive=followDirective)
                 } catch(e:EngineerError) {
-                    if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
+                    if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                         interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
                         notes.add("Outcome · $interruptedOutcome during $name follow-up: ${e.safe}")
                         break
@@ -762,7 +781,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                         ask(best,null,"$name retry ${pass+1}",true,emptyList(),
                             directive="$why Propose a safer alternative configuration that stays within headroom and level bounds.")
                     } catch(e:EngineerError) {
-                        if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
+                        if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                             interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
                             notes.add("Outcome · $interruptedOutcome during $name retry: ${e.safe}")
                             break
@@ -782,7 +801,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             } catch(e:EngineerError) {
                 dropPending("listening review of ${trial.name} did not complete (${e.safe}); candidate not promoted")
                 trial.file.delete()
-                if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
+                if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                     interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
                     notes.add("Outcome · $interruptedOutcome before listening review of ${trial.name}; unreviewed candidate was not promoted (${e.safe}).")
                     break
@@ -799,7 +818,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                         ask(best,null,"$name alternative ${pass+1}",true,emptyList(),
                             directive="Candidate ${trial.name} was rejected after listening review. Try a meaningfully different, better-calibrated approach (${stageFocusDirective(name,pass+1,budget.limits.passes)}), or return empty edits if the previous sound should be retained.")
                     } catch(e:EngineerError) {
-                        if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
+                        if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                             interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
                             notes.add("Outcome · $interruptedOutcome before alternative pass: ${e.safe}")
                             break
@@ -848,6 +867,16 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             for((i,range) in ranges.withIndex()) {
                 val parts=sources(range,true)
                 if(parts.isNotEmpty()) {
+                    if(brief.producer) {
+                        try {
+                            ask(base,null,"Producer "+(i+1)+"/"+ranges.size,false,parts,listOf(range))
+                        } catch(e:EngineerError) {
+                            if(i==0 || notes.isEmpty()) throw e
+                            notes.add("Paused at %.2f s · ".format(range.from.toDouble()/RATE)+e.safe)
+                            break
+                        }
+                        continue
+                    }
                     val ans=ask(base,null,"Vocal review "+(i+1)+"/"+ranges.size,false,parts,listOf(range))
                     clarifyVocalRegionsIfNeeded(base,"Vocal review "+(i+1)+"/"+ranges.size,parts,ans,allowOnMix=false)
                 }
@@ -873,7 +902,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             }
         }
         currentCoroutineContext().ensureActive()
-        recordUnappliedPitchAdvice()
+        if(!brief.producer) recordUnappliedPitchAdvice()
         return Session(versions,notes,changes,regions.sortedByDescending {it.priority},vocalRecords.toList())
     }
 }
