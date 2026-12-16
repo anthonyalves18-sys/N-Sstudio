@@ -18,18 +18,67 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     var code by mutableStateOf(prefs.getString("modelCode",null) ?: Model.entries.getOrNull(prefs.getInt("model",0))?.code ?: Model.Lite.code)
     var models by mutableStateOf((Model.entries.map {it.code}+code+prefs.getStringSet("models",emptySet()).orEmpty()).distinct())
     var thinking by mutableStateOf(prefs.getString("effort_"+code,Model.named(code).thinking ?: "Default")!!)
-    val model get()=Model.named(code).copy(thinking=thinking.takeUnless {it=="Default"})
+    val model get()=Model.named(code).copy(thinking=if(Model.supportsThinkingCode(code)) thinking.takeUnless {it=="Default"} else null)
     var checked by mutableStateOf(prefs.getBoolean("audio:"+code+thinking,false))
+
+    // Configurable reliability settings: free-tier audio fallback, exponential backoff retries, and Files API reuse.
+    var fallbackSetting by mutableStateOf(prefs.getString("fallbackModel",Model.FALLBACK_AUTO) ?: Model.FALLBACK_AUTO)
+    var maxRetries by mutableIntStateOf(prefs.getInt("maxRetries",4).coerceIn(0,6))
+    var useFilesApi by mutableStateOf(prefs.getBoolean("useFilesApi",true))
+    var lastApiLogs by mutableStateOf<List<ApiAttemptLog>>(emptyList())
+    var lastApiError by mutableStateOf("")
+
+    fun fallbackOptions():List<Pair<String,String>> = buildList {
+        add(Model.FALLBACK_AUTO to "Auto (free-tier audio chain)")
+        add(Model.FALLBACK_OFF to "Off (primary model only)")
+        for(m in models) {
+            if(m!=code) add(m to m)
+        }
+    }
+
+    fun chooseFallback(setting:String) {
+        fallbackSetting=setting
+        prefs.edit().putString("fallbackModel",setting).apply()
+    }
+
+    fun chooseMaxRetries(value:Int) {
+        maxRetries=value.coerceIn(0,6)
+        prefs.edit().putInt("maxRetries",maxRetries).apply()
+    }
+
+    fun toggleFilesApi() {
+        useFilesApi=!useFilesApi
+        prefs.edit().putBoolean("useFilesApi",useFilesApi).apply()
+    }
+
+    fun resolvedFallbacks():List<Model> {
+        val discovered=prefs.getStringSet("models",emptySet()).orEmpty().toList()
+        return Model.resolveFallbacks(model,fallbackSetting,discovered)
+    }
+
+    fun fallbackSummary():String {
+        val chain=resolvedFallbacks()
+        return when {
+            fallbackSetting==Model.FALLBACK_OFF || chain.isEmpty() -> "Off"
+            fallbackSetting==Model.FALLBACK_AUTO -> "Auto: "+chain.joinToString(" → ") { it.code }
+            else -> chain.first().code
+        }
+    }
+
     fun chooseModel(id:String,level:String?=null) {
         code=id
         thinking=level ?: prefs.getString("effort_"+id,Model.named(id).thinking ?: "Default")!!
         checked=prefs.getBoolean("audio:"+code+thinking,false)
+        if(fallbackSetting==id) {
+            fallbackSetting=Model.FALLBACK_AUTO
+            prefs.edit().putString("fallbackModel",fallbackSetting).apply()
+        }
         prefs.edit().putString("modelCode",code).putString("effort_"+code,thinking).apply()
     }
     fun discover()=launchWork {
         progress="Checking available generation models…"
         val ids=Gemini(withContext(Dispatchers.IO){secret.read()},model).discover()
-        models=(listOf(code)+ids).distinct()
+        models=(Model.entries.map {it.code}+listOf(code)+ids).distinct()
         prefs.edit().putStringSet("models",ids.toSet()).apply()
         progress=if(code in ids) "Found "+ids.size+" candidates. Test audio to check the selected model."
             else "Selected model was not listed for this key. Choose a candidate or retry."
@@ -115,7 +164,10 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     }
     fun key(value:String) {
         launchWork {
-            withContext(Dispatchers.IO) {secret.save(value)}
+            withContext(Dispatchers.IO) {
+                secret.save(value)
+                store.clearUploadCache()
+            }
             checked=false
             val edit=prefs.edit()
             prefs.all.keys.filter {it.startsWith("audio:")}.forEach {edit.remove(it)}
@@ -124,16 +176,41 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
             progress=if(hasKey) "Key saved on this device." else "Key removed."
         }
     }
+    private fun formatExactError(e:EngineerError):String = buildString {
+        if(e.modelCode.isNotBlank()) append("Model: ${e.modelCode}")
+        if(e.httpCode!=null && e.httpCode>0) {
+            if(isNotEmpty()) append(" · ")
+            append("HTTP ${e.httpCode}")
+            if(e.apiStatus.isNotBlank()) append(" ${e.apiStatus}")
+        } else if(e.apiStatus.isNotBlank()) {
+            if(isNotEmpty()) append(" · ")
+            append(e.apiStatus)
+        }
+        val msg=e.apiMessage.ifBlank { e.safe }
+        if(msg.isNotBlank()) {
+            if(isNotEmpty()) append(" — ")
+            append(msg)
+        }
+    }
     private fun launchWork(block:suspend ()->Unit) {
         if(busy) return
         stop()
         busy=true
+        lastApiError=""
         progress="Preparing…"
         job=scope.launch {
             try {block()}
             catch(e:CancellationException) {progress="Cancelled. Already sent requests may be billed."}
-            catch(e:EngineerError) {progress=e.safe}
-            catch(e:Exception) {progress="Stopped ("+e.javaClass.simpleName+"). Check key, storage, project and model response. No automatic retry."}
+            catch(e:EngineerError) {
+                if(e.attempts.isNotEmpty() && lastApiLogs.isEmpty()) lastApiLogs=e.attempts
+                lastApiError=formatExactError(e)
+                progress=e.safe
+            }
+            catch(e:Exception) {
+                val detail="${e.javaClass.simpleName}: ${e.message.orEmpty().take(160)}"
+                lastApiError=detail
+                progress="Stopped ($detail). Check key, storage, project and model response."
+            }
             finally {busy=false}
         }
     }
@@ -145,15 +222,32 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
             selected=index
             head=0
             progress=""
+            lastApiError=""
+            lastApiLogs=report?.apiLogs.orEmpty()
         }
     }
+    private fun buildProvider(token:String,controls:Limits,enableFilesApi:Boolean):Gemini = Gemini(
+        token=token,
+        model=controls.model,
+        maxRetries=maxRetries,
+        fallbackModels=resolvedFallbacks(),
+        uploadCache=if(enableFilesApi) store.uploadCache() else null,
+        usesFilesApi=enableFilesApi,
+        onRetry={ n,waitMs,msg ->
+            progress="Retry #$n in %.1fs · %s".format(waitMs/1000.0,msg.take(120))
+        },
+        onFallback={ from,to,why ->
+            progress="$from unavailable (${why.take(80)}) · switching to fallback $to…"
+        },
+    )
     fun test(audio:Boolean) {
         val controls=limits() ?: return
         rememberLimits()
         launchWork {
             usage=""
-            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model,
-                onRetry={ n,waitMs,_ -> progress="Google busy · retrying ($n) in %.1fs…".format(waitMs/1000.0) })
+            lastApiLogs=emptyList()
+            val token=withContext(Dispatchers.IO){secret.read()}
+            val provider=buildProvider(token,controls,enableFilesApi=false)
             val budget=Budget(controls,provider) {input,output,cost->
                 prefs.edit().putLong("tokens",prefs.getLong("tokens",0)+input+output)
                     .putFloat("usd",prefs.getFloat("usd",0f)+cost.toFloat()).apply()
@@ -162,16 +256,17 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                 if(!audio) {
                     progress="Checking Gemini structured text…"
                     val ok=withContext(Dispatchers.IO) {
-                        budget.call("Return ok true.",emptyList(),connectionSchema).getBoolean("ok")
+                        budget.call("Return ok true.",emptyList(),connectionSchema,"Text connection test").getBoolean("ok")
                     }
                     guard(ok,"Unexpected connection response.")
-                    progress="Connected · structured text verified. Run Test audio connection to verify WAV input and engineering schema."
+                    val via=if(budget.activeModelCode!=controls.model.code) " via fallback ${budget.activeModelCode}" else ""
+                    progress="Connected$via · structured text verified. Run Test audio connection to verify WAV input and engineering schema."
                 } else {
                     progress="Checking Gemini WAV audio & producer schema…"
                     val answer=withContext(Dispatchers.IO) {
                         val sound=Sound("Synthetic 440 Hz test tone (0.5 s mono 16 kHz WAV)",testToneWav())
                         val prompt="Audio diagnostic check. Confirm you received this synthetic 440 Hz test tone. Return verdict keep, empty edits array, empty regions array, and concise assessment/strategy/remaining text."
-                        budget.call(prompt,listOf(sound),producerSchema)
+                        budget.call(prompt,listOf(sound),producerSchema,"Audio connection test")
                     }
                     val verdict=runCatching { answer.words("verdict") }.getOrDefault("")
                     guard(verdict in listOf("keep","accept","reject") &&
@@ -180,11 +275,14 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                     val note=answer.optionalWords("assessment","").take(120)
                     checked=true
                     prefs.edit().putBoolean("audio:"+code+thinking,true).apply()
-                    progress="Audio connected · WAV input and producer schema verified."+
+                    val via=if(budget.activeModelCode!=controls.model.code) " via fallback ${budget.activeModelCode}" else ""
+                    progress="Audio connected$via · WAV input and producer schema verified."+
                         if(note.isNotEmpty()) " ("+note+")" else ""
                 }
             } finally {
-                prefs.edit().putInt("calls",prefs.getInt("calls",0)+budget.count).apply()
+                lastApiLogs=budget.requestLogs.toList()
+                val attemptCount=budget.requestLogs.count { it.outcome!="deduplicated" }.coerceAtLeast(budget.count)
+                prefs.edit().putInt("calls",prefs.getInt("calls",0)+attemptCount).apply()
                 usage=budget.summary()+if(budget.reserved>0) " · last request usage unknown" else ""
             }
         }
@@ -212,9 +310,10 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
             allowVocalEditor=vocalEdit)
         launchWork {
             usage=""
-            val provider=Gemini(withContext(Dispatchers.IO){secret.read()},controls.model,
-                onRetry={ n,waitMs,_ -> progress="Google busy · retrying ($n) in %.1fs…".format(waitMs/1000.0) })
-            val budget=Budget(controls,provider) {input,output,cost->
+            lastApiLogs=emptyList()
+            val token=withContext(Dispatchers.IO){secret.read()}
+            val provider=buildProvider(token,controls,enableFilesApi=useFilesApi)
+            val budget=Budget(controls,provider,deduplicate=true) {input,output,cost->
                 prefs.edit().putLong("tokens",prefs.getLong("tokens",0)+input+output)
                     .putFloat("usd",prefs.getFloat("usd",0f)+cost.toFloat()).apply()
             }
@@ -225,17 +324,20 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
                 selected=0
                 sessions=store.sessions()
                 page=1
+                val fallbackTag=if(budget.activeModelCode!=controls.model.code) " (fallback: ${budget.activeModelCode})" else ""
                 progress=when {
                     result.notes.any {it.startsWith("Paused at")} -> result.notes.first {it.startsWith("Paused at")}
-                    kind==Mission.Review -> "Recommendations only · waiting for you"
+                    kind==Mission.Review -> "Recommendations only$fallbackTag · waiting for you"
                     result.notes.any { it.contains("Technical mastering failure") } -> "Stopped · technical mastering failure (see report)"
                     result.versions.first().song==result.versions.last().song && result.candidates.isNotEmpty() ->
-                        "Complete · original retained (${result.candidates.size} safe candidate(s) ready to audition)"
-                    result.versions.first().song==result.versions.last().song -> "Complete · original retained"
-                    else -> "Complete · changes in mixer"
+                        "Complete$fallbackTag · original retained (${result.candidates.size} safe candidate(s) ready to audition)"
+                    result.versions.first().song==result.versions.last().song -> "Complete$fallbackTag · original retained"
+                    else -> "Complete$fallbackTag · changes in mixer"
                 }
             } finally {
-                prefs.edit().putInt("calls",prefs.getInt("calls",0)+budget.count).apply()
+                lastApiLogs=budget.requestLogs.toList()
+                val attemptCount=budget.requestLogs.count { it.outcome!="deduplicated" }.coerceAtLeast(budget.count)
+                prefs.edit().putInt("calls",prefs.getInt("calls",0)+attemptCount).apply()
                 usage=budget.summary()+if(budget.reserved>0) " · last request usage unknown" else ""
             }
         }

@@ -918,6 +918,71 @@ internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
 }
 internal fun Reading.estimatedPeakDB():Double=org.json.JSONObject(metrics).optDouble("estimated4xPeakDBTP",db(peak*peak))
 
+/**
+ * Produces a token-efficient projection of 48 kHz DSP metrics for Gemini prompts without
+ * losing any spectral bands, narrowband resonantPeaks, stereo/mono coherence, clipping analysis,
+ * headroom, loudness percentiles, or pitchAccuracy measurements.
+ * Removes duplicated detectedNotes (sent separately with stable noteIds) and summarizes long
+ * 1-second time-series arrays into macro loudness points and pitch-instability hotspots.
+ */
+internal fun compactMetricsForPrompt(metricsJson:String,stripDetectedNotes:Boolean=true):String {
+    val root=runCatching { org.json.JSONObject(metricsJson) }.getOrNull() ?: return metricsJson
+    if(stripDetectedNotes) root.remove("detectedNotes")
+
+    val shortArr=root.optJSONArray("shortLUFS_3s_step1s")
+    if(shortArr!=null && shortArr.length()>24) {
+        val n=shortArr.length()
+        val step=maxOf(1,n/16)
+        val picked=linkedSetOf<Int>()
+        var loudestSec=-1; var loudestVal=-120.0
+        var quietestSec=-1; var quietestVal=0.0
+        for(i in 0 until n) {
+            val v=shortArr.optDouble(i,-120.0)
+            if(i%step==0 || i==n-1) picked.add(i)
+            if(v>-70.0) {
+                if(v>loudestVal) { loudestVal=v; loudestSec=i }
+                if(v<quietestVal) { quietestVal=v; quietestSec=i }
+            }
+        }
+        if(loudestSec>=0) picked.add(loudestSec)
+        if(quietestSec>=0) picked.add(quietestSec)
+        val macro=org.json.JSONArray()
+        for(sec in picked.sorted()) {
+            macro.put(org.json.JSONArray(listOf(sec,shortArr.optDouble(sec,-120.0))))
+        }
+        root.remove("shortLUFS_3s_step1s")
+        root.put("shortLUFS_macro_sec_lufs",macro)
+    }
+
+    val pitchArr=root.optJSONArray("pitchPerSecond_medianHz_voiced50msCount_medianAbsStepCents")
+    if(pitchArr!=null && pitchArr.length()>16) {
+        var voicedSecs=0
+        val hotspots=mutableListOf<Triple<Int,Int,Int>>()
+        for(sec in 0 until pitchArr.length()) {
+            val row=pitchArr.optJSONArray(sec) ?: continue
+            voicedSecs++
+            val hz=row.optInt(0,0)
+            val step=row.optInt(2,-1)
+            if(step>=25) hotspots.add(Triple(sec,hz,step))
+        }
+        val topHotspots=hotspots.sortedByDescending { it.third }.take(12).sortedBy { it.first }
+        root.remove("pitchPerSecond_medianHz_voiced50msCount_medianAbsStepCents")
+        root.put("voicedSecondsCount",voicedSecs)
+        if(topHotspots.isNotEmpty()) {
+            val arr=org.json.JSONArray()
+            for((sec,hz,st) in topHotspots) arr.put(org.json.JSONArray(listOf(sec,hz,st)))
+            root.put("pitchHotspots_sec_hz_stepCt",arr)
+        }
+    }
+
+    // Omit clean/zero diagnostic noise arrays when there are zero near-rail frames.
+    if(root.optLong("nearRailFrames",0L)==0L && root.optInt("confirmedClipRuns",0)==0) {
+        val nr=root.optJSONArray("nearRailSeconds")
+        if(nr!=null && nr.length()==0) root.remove("nearRailSeconds")
+    }
+    return root.toString()
+}
+
 // Select high-value listening windows guided by local loudness transitions, clipping hotspots,
 // vocal clip boundaries/punch-ins, and pitch instability while staying strictly within budget.
 internal fun selectImportantSpans(

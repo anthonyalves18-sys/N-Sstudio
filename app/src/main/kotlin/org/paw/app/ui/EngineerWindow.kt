@@ -86,9 +86,25 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
             if(d.busy) AppButton("Cancel",{d.cancel()})
             else Tool(R.drawable.lc_x,"Close",action=close)
         }
-        if(d.progress.isNotEmpty() || d.usage.isNotEmpty()) Column(Modifier.fillMaxWidth().background(Colors.surface).padding(8.dp)) {
-            Text(d.progress,style=NameStyle)
-            if(d.usage.isNotEmpty()) Text(d.usage,style=MonoDimStyle)
+        if(d.progress.isNotEmpty() || d.usage.isNotEmpty() || d.lastApiError.isNotEmpty()) {
+            var showErrTrace by remember(d.lastApiError,d.lastApiLogs.size) { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().background(Colors.surface).padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                if(d.progress.isNotEmpty()) Text(d.progress,style=NameStyle)
+                if(d.usage.isNotEmpty()) Text(d.usage,style=MonoDimStyle)
+                if(!d.busy && d.lastApiError.isNotEmpty()) {
+                    Text("Exact API error · "+d.lastApiError,style=MonoDimStyle)
+                    if(d.lastApiLogs.isNotEmpty()) {
+                        AppButton(if(showErrTrace) "Hide API attempt log (${d.lastApiLogs.size})" else "Show API attempt log (${d.lastApiLogs.size})",
+                            {showErrTrace=!showErrTrace},padding=4.dp)
+                        if(showErrTrace) {
+                            Column(Modifier.fillMaxWidth().heightIn(max=160.dp).verticalScroll(rememberScrollState()),
+                                verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                                d.lastApiLogs.forEach { entry -> Text(entry.formatLine(),style=MonoDimStyle) }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if(d.busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth(),color=Colors.accent)
@@ -125,12 +141,25 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
     HorizontalDivider()
     AppButton("Discover Gemini models",{d.discover()},enabled=d.hasKey)
     Choice("Model",d.models,d.models.indexOf(d.code)) {d.chooseModel(d.models[it])}
-    if(d.code.startsWith("gemini-3")) {
+    if(Model.supportsThinkingCode(d.code)) {
         val levels=listOf("Default","LOW","MEDIUM","HIGH")
         Choice("Thinking · test after changing",levels,levels.indexOf(d.thinking)) {d.chooseModel(d.code,levels[it])}
     }
     Text(if(d.checked) "Audio and structured response accepted in the last test."
         else "Candidate only. Test audio before use. Availability does not guarantee free access.",style=DimStyle)
+    HorizontalDivider()
+    Text("Reliability  /  retries, fallback & upload reuse",style=NameStyle)
+    val fbOptions=d.fallbackOptions()
+    val fbIndex=fbOptions.indexOfFirst { it.first==d.fallbackSetting }.coerceAtLeast(0)
+    Choice("Fallback model (free-tier audio)",fbOptions.map { it.second },fbIndex) { d.chooseFallback(fbOptions[it].first) }
+    Text("Active fallback chain: "+d.fallbackSummary()+". Automatically switches on repeated HTTP 503/429/404 and stays on the healthy model for the rest of the session.",style=DimStyle)
+    val retryChoices=listOf(0 to "Off (0 retries)",2 to "2 retries (fast)",4 to "4 retries (recommended)",6 to "6 retries (patient)")
+    val retryIndex=retryChoices.indexOfFirst { it.first==d.maxRetries }.let { if(it>=0) it else 2 }
+    Choice("Auto-retry (exponential backoff)",retryChoices.map { it.second },retryIndex) { d.chooseMaxRetries(retryChoices[it].first) }
+    Toggle(if(d.useFilesApi) "Reuse audio uploads (Gemini Files API: ON)" else "Reuse audio uploads (Gemini Files API: OFF)",
+        d.useFilesApi,Colors.accent,{d.toggleFilesApi()})
+    Text("Uploads audio excerpts once (stored 48 h free by Google) and reuses them across retries, model fallbacks, and multi-turn reviews instead of resending megabytes of Base64 WAV.",style=DimStyle)
+    HorizontalDivider()
     Text("Reviews stop after covering the range. No fixed request ceiling.",style=BodyStyle)
     var count by remember {mutableStateOf(d.passes.toString())}
     OutlinedTextField(count,{v->if(v.length<=6 && v.all {it.isDigit()}) {
@@ -162,6 +191,7 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
         Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Text(c.song.name,style=TitleStyle)
             Text(d.code+"   /   planned calls · "+required,style=MonoStyle)
+            Text("Fallback: "+d.fallbackSummary()+"  ·  Retries: "+d.maxRetries+"  ·  Upload reuse: "+(if(d.useFilesApi) "Files API" else "Inline"),style=MonoDimStyle)
         }
     }
     Choice("Operation",Mission.entries.map {it.label},d.task.ordinal) {d.task=Mission.entries[it]}
@@ -313,6 +343,31 @@ private fun stamp(frames:Long):String {
             report.execution.failureReasons.take(8).forEach { reason ->
                 Text("• "+reason,style=DimStyle)
             }
+        }
+    }
+    if(report.apiLogs.isNotEmpty()) {
+        val totalIn=report.apiLogs.sumOf { it.inputTokens }
+        val totalOut=report.apiLogs.sumOf { it.outputTokens }
+        val httpAttempts=report.apiLogs.count { it.outcome!="deduplicated" }
+        val failedAttempts=report.apiLogs.count { it.httpCode!=200 && it.outcome!="deduplicated" }
+        val reused=report.apiLogs.sumOf { it.reusedUploads }
+        val uploaded=report.apiLogs.sumOf { it.newUploads }
+        val fallbacks=report.apiLogs.mapNotNull { it.fallbackFrom.takeIf { s -> s.isNotEmpty() }?.let { from -> "$from→${it.model}" } }.distinct()
+        val dedups=report.apiLogs.count { it.outcome=="deduplicated" }
+        Text("API & token usage log (${report.apiLogs.size} ${if(report.apiLogs.size==1) "entry" else "entries"})",style=NameStyle)
+        Text(buildString {
+            append("$httpAttempts HTTP attempt(s)")
+            if(failedAttempts>0) append(" ($failedAttempts non-200)")
+            append(" · $totalIn in / $totalOut out tok")
+            if(reused>0 || uploaded>0) append(" · audio $reused reused / $uploaded uploaded")
+            if(dedups>0) append(" · $dedups deduplicated")
+            if(fallbacks.isNotEmpty()) append(" · fallback: ${fallbacks.joinToString(", ")}")
+        },style=MonoDimStyle)
+        report.apiLogs.take(if(details) report.apiLogs.size else 6).forEach { entry ->
+            Text(entry.formatLine(),style=MonoDimStyle)
+        }
+        if(!details && report.apiLogs.size>6) {
+            Text("+ ${report.apiLogs.size-6} more attempt(s) in Measurements & decision history.",style=DimStyle)
         }
     }
     Text("Accepted changes · "+report.changes.size,style=NameStyle)

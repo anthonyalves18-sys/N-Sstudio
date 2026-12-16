@@ -20,6 +20,7 @@ internal data class Session(
     val vocalEdits:List<VocalEditRecord> = emptyList(),
     val candidates:List<Version> = emptyList(),
     val execution:ExecutionReport = ExecutionReport(),
+    val apiLogs:List<ApiAttemptLog> = emptyList(),
 )
 internal fun interface Bounce { suspend fun render(song:Song,file:File,dry:Boolean) }
 
@@ -97,7 +98,8 @@ internal fun reviewRanges(focus:Span,tracks:Int):List<Span> {
 internal class SessionRunner(private val original:Song,private val catalog:List<PluginInfo>,private val brief:Brief,
     private val budget:Budget,private val dir:File,private val bounce:Bounce,private val status:(String)->Unit,
     private val analyze:(suspend (File,Boolean,Reading)->Reading)?=null,
-    private val sourceResolver:((String)->File?)?=null) {
+    private val sourceResolver:((String)->File?)?=null,
+    private val dryStemCache:DryStemCache?=null) {
     private val versions=mutableListOf<Version>()
     private val candidates=mutableListOf<Version>()
     private val notes=mutableListOf<String>()
@@ -112,6 +114,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
     private var windows=excerpts(focus,RATE*90L)
     private var lastRawRegionCount=0
     private var lastValidRegionCount=0
+    private var reusedLocalStems=0
 
     // Explicit operation execution telemetry across the session.
     private var execProposed=0
@@ -257,6 +260,8 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         }
     }
 
+    private val cachedStemFiles=mutableSetOf<File>()
+
     private suspend fun sources(range:Span=focus,continuous:Boolean=false):List<Sound> {
         heard.clear()
         val compare=brief.task==Mission.Compare
@@ -273,27 +278,46 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             val clean=t.copy(effects=emptyList(),automation=emptyList(),gain=1f,pan=0f,mute=false,solo=false)
             val s=original.copy(tracks=listOf(clean),master=Track(MASTER_TRACK_ID,"Master"),patterns=emptyList())
             val role=trackRole(t)
+            val voiceFlag=compare || role!="backing_instrumental"
             val label=if(compare) "Take "+(i+1)+" clip "+t.clips.single().id else if(role=="backing_instrumental") "Backing" else "Vocal"
-            val v=stems[t.id] ?: render("Dry "+label+" track "+t.id+" ('"+t.name+"')",s,true,compare || role!="backing_instrumental").also {
-                val srcClip=inspectTrackSource(t,range,it)
+            val stemName="Dry "+label+" track "+t.id+" ('"+t.name+"')"
+            val existingStem=stems[t.id]
+            val v=if(existingStem!=null) existingStem else {
+                val cacheKey=dryStemCache?.keyFor(original,t,range,voiceFlag,sourceResolver)
+                val cached=if(cacheKey!=null) dryStemCache.get(cacheKey) else null
+                val (rendered,srcClip)=if(cached!=null) {
+                    reusedLocalStems++
+                    cachedStemFiles.add(cached.file)
+                    Version(stemName,s,cached.file,cached.reading) to cached.sourceClip
+                } else {
+                    val fresh=render(stemName,s,true,voiceFlag)
+                    val clipInfo=inspectTrackSource(t,range,fresh)
+                    if(cacheKey!=null) {
+                        dryStemCache.put(cacheKey,fresh.file,fresh.reading,clipInfo)?.let { cachedFile ->
+                            cachedStemFiles.add(cachedFile)
+                        }
+                    }
+                    fresh to clipInfo
+                }
                 val metricJson=runCatching {
-                    val m=JSONObject(it.reading.metrics)
+                    val m=JSONObject(rendered.reading.metrics)
                     if(srcClip!=null) m.put("sourceClippingAnalysis",srcClip.toJson())
-                    m.toString()
-                }.getOrDefault(it.reading.metrics)
-                measurements.add(it.name+" [role="+role+"] "+metricJson)
-                recordSourceClippingDiagnostic(t,role,srcClip,it.reading)
+                    compactMetricsForPrompt(m.toString(),stripDetectedNotes=true)
+                }.getOrDefault(compactMetricsForPrompt(rendered.reading.metrics,stripDetectedNotes=true))
+                measurements.add(rendered.name+" [role="+role+"] "+metricJson)
+                recordSourceClippingDiagnostic(t,role,srcClip,rendered.reading)
                 if(role!="backing_instrumental") {
-                    for((sec,cents) in extractPitchSteps(it.reading)) {
+                    for((sec,cents) in extractPitchSteps(rendered.reading)) {
                         pitchHotspots[sec]=maxOf(pitchHotspots[sec] ?: 0,cents)
                     }
-                    val raw=notesFromMetrics(it.reading.metrics).ifEmpty {
-                        runCatching { segmentPitchNotes(scanPitchContour50ms(it.file),original.projectKey,original.projectScale).notes }
+                    val raw=notesFromMetrics(rendered.reading.metrics).ifEmpty {
+                        runCatching { segmentPitchNotes(scanPitchContour50ms(rendered.file),original.projectKey,original.projectScale).notes }
                             .getOrDefault(emptyList())
                     }
                     detectedByTrack[t.id]=annotateTrackNotes(raw,original.track(t.id) ?: t,original.projectKey,original.projectScale)
                 }
-                if(continuous) stems[t.id]=it
+                if(continuous) stems[t.id]=rendered
+                rendered
             }
             val pieces=t.clips.filterNot {it.isPattern}.sortedBy {it.start}.mapNotNull {
                 val span=Span(maxOf(range.from,it.start),minOf(range.until,it.end))
@@ -302,17 +326,19 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             if(pieces.isEmpty()) continue
             val trackPitch=if(role!="backing_instrumental") extractPitchSteps(v.reading) else emptyMap()
             val clipBounds=pieces.flatMap { listOf(it.from,it.until) }
+            // Full mix audio already carries up to 90 s of the instrumental; focus dry backing excerpt up to 45 s when vocals are present.
+            val trackAllowance=if(!compare && !continuous && role=="backing_instrumental" && list.size>1) minOf(allowance,45L*RATE) else allowance
             val spans=if(continuous) listOf(Span(pieces.minOf {it.from},pieces.maxOf {it.until}))
                 else {
-                    if(pieces.size==1) selectImportantSpans(pieces[0],allowance,v.reading,clipBounds,trackPitch)
-                    else pieces.flatMap { selectImportantSpans(it,allowance/pieces.size,v.reading,listOf(it.from,it.until),trackPitch) }
+                    if(pieces.size==1) selectImportantSpans(pieces[0],trackAllowance,v.reading,clipBounds,trackPitch)
+                    else pieces.flatMap { selectImportantSpans(it,trackAllowance/pieces.size,v.reading,listOf(it.from,it.until),trackPitch) }
                 }
             guard(spans.size in 1..80,"Too many edits. Select a shorter loop.")
             result+=sounds(v,spans) { span ->
                 "Dry $label · track ${t.id} ('${t.name}')${clipTagForSpan(t,span)} · timeline $span"
             }
             heard[t.id]=heard[t.id].orEmpty()+spans
-            if(!continuous) v.file.delete()
+            if(!continuous && v.file !in cachedStemFiles) v.file.delete()
         }
         return result
     }
@@ -426,9 +452,10 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
         mixSpans:List<Span> = windows,
         directive:String="",
         compactContext:Boolean=false,
+        includeBaseAudio:Boolean=true,
     ):JSONObject {
         val input=mutableListOf<Sound>()
-        input+=sounds(base,mixSpans)
+        if(includeBaseAudio) input+=sounds(base,mixSpans)
         if(candidate!=null) input+=sounds(candidate,windows)
         input+=extra
         val s=candidate?.song ?: base.song
@@ -447,11 +474,11 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             appendLine("Compare dry vocals with Original (current mix). Global AutoPitch locked="+brief.locked)
             if(brief.comparePrint!=null) appendLine("Compare Earlier mix with current mix. Describe audible differences and uncertainty in assessment. Never infer improvement from settings.")
             appendLine("Current configuration "+JSONArray((s.tracks+s.master).map {
-                trackInfo(it,trackRole(it),false,brief.locked,catalog,false,original.track(it.id)?.pitchRegions.orEmpty())
+                trackInfo(it,trackRole(it),false,brief.locked,catalog,false,original.track(it.id)?.pitchRegions.orEmpty(),compact=true)
             }))
-            appendLine("Current full mix measurements "+base.reading.metrics)
+            appendLine("Current full mix measurements "+compactMetricsForPrompt(base.reading.metrics))
             appendLine("Dry track measurements "+measurements)
-            appendLine("Available controls "+catalogInfo(catalog.filter {it.isBuiltin && it.id!=TUNE},true,false))
+            appendLine("Available controls:\n"+compactCatalogInfo(catalog.filter {it.isBuiltin && it.id!=TUNE},true,false,includePurpose=true))
         } else buildString {
             appendLine(GUIDE)
             val vocalOk=brief.allowVocalEditor && !masterStage
@@ -473,14 +500,14 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             appendLine("Session progress · notes="+notes.takeLast(4)+" · accepted edits so far="+changes.takeLast(12))
             appendLine("Song metadata · BPM="+s.tempoBpm+" · durationSec="+s.endFrame.toDouble()/RATE+" · key="+s.projectKey+" · scale="+s.projectScale)
             if(!compactContext) {
-                appendLine("Baseline ("+base.name+") 48 kHz metrics: "+base.reading.metrics)
+                appendLine("Baseline ("+base.name+") 48 kHz metrics: "+compactMetricsForPrompt(base.reading.metrics))
             } else {
                 appendLine("Baseline ("+base.name+") summary: %.1f LUFS, %.2f dBTP, %d near-rail".format(base.reading.lufs,base.reading.estimatedPeakDB(),base.reading.clipped))
             }
             if(sourceClipping.isNotEmpty()) appendLine("Known pre-existing source clipping (irreversible): "+sourceClipping.joinToString(" | "))
             if(sourceHeadroomNotices.isNotEmpty()) appendLine("Source headroom notices (recoverable via gain/headroom): "+sourceHeadroomNotices.joinToString(" | "))
             if(candidate!=null) {
-                appendLine("Candidate ("+candidate.name+") 48 kHz metrics: "+candidate.reading.metrics)
+                appendLine("Candidate ("+candidate.name+") 48 kHz metrics: "+compactMetricsForPrompt(candidate.reading.metrics))
                 appendLine("Compare the actual Baseline vs Candidate audio on matching time windows alongside 48 kHz measurements. Judge attractiveness, smoothness, pitch accuracy, emotion, space, stereo coherence, and artist direction — not loudness alone. Reject if worse or unconvincing; accept if genuinely better.")
             } else if(canEdit) {
                 appendLine("EXECUTION PASS for $stage. Use verdict 'keep' and populate the 'edits' array with concrete, executable, non-flat operations implementing your strategy right now. Do NOT return an empty edits array when recommending FX, EQ, dynamics, gate, saturation, de-essing, delay, reverb, gain, pan, or automation changes.")
@@ -500,12 +527,14 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                         catalog=catalog,
                         vocalEditorAllowed=vocalOk,
                         manualRegions=original.track(t.id)?.pitchRegions.orEmpty(),
+                        compact=true,
                     )
                 })
                 appendLine("Current configuration: "+trackConfigs)
-                if(measurements.isNotEmpty()) appendLine("Dry stem 48 kHz metrics & detected notes: "+measurements)
+                // Dry stem metrics are essential on planning/analysis turns; on Baseline-vs-Candidate review both full-mix 48 kHz metrics are compared directly.
+                if(measurements.isNotEmpty() && candidate==null) appendLine("Dry stem 48 kHz metrics: "+measurements)
             }
-            if(detectedByTrack.isNotEmpty() && !masterStage && (!compactContext || vocalOk)) {
+            if(detectedByTrack.isNotEmpty() && !masterStage && candidate==null && (!compactContext || vocalOk)) {
                 val noteRows=detectedByTrack.values.flatMap { list ->
                     list.sortedByDescending { abs(it.errorCents)+abs(it.driftCents)/2 }.take(if(compactContext) 15 else 40)
                 }.sortedWith(compareBy({it.trackId},{it.startSec}))
@@ -515,18 +544,14 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 appendLine(if(masterStage) "Editable target: ONLY master track -1. Enforce <= -1.0 dBTP and 0 near-rail frames while preserving dynamics."
                     else "Editable target: ONLY audio tracks (never master -1). Respect backing_instrumental vs vocal roles. All non-Tune FX are fully editable.")
                 val allowedCatalog=catalog.filter { it.isBuiltin && (!brief.locked || vocalOk || it.id!=TUNE) && (!masterStage || it.id!=TUNE) }
-                if(compactContext) {
-                    appendLine("Allowed plugins (exact id & port indices):\n"+compactCatalogInfo(allowedCatalog,brief.locked,vocalOk))
-                } else {
-                    appendLine("Allowed plugins: "+catalogInfo(allowedCatalog,brief.locked,vocalOk))
-                }
+                appendLine("Allowed plugins (exact id, purpose & port indices):\n"+compactCatalogInfo(allowedCatalog,brief.locked,vocalOk,includePurpose=!compactContext))
             } else appendLine("Evaluation/analysis only. edits MUST be an empty array [].")
             if(brief.protectMelody && vocalOk) {
                 appendLine("Protect melody and existing note edits. Where authorized use only pitch_offset up to 0.5 semitones within the same nearest chromatic note and supplied noteId boundaries. No pitch_set, pitch_adjust or pitch_clear. This does NOT restrict any non-Tune FX operations.")
             }
         }
         status("Gemini · "+stage+" · request "+(budget.count+1))
-        val answer=budget.call(prompt,input,if(producer) producerSchema else decisionSchema)
+        val answer=budget.call(prompt,input,if(producer) producerSchema else decisionSchema,stage)
         val verdict=runCatching { answer.words("verdict").lowercase() }.getOrDefault("")
         guard(verdict in listOf("keep","accept","reject"),"Model returned invalid verdict '$verdict'. No edit applied.",ErrorKind.Validation)
         val editsArray=answer.optJSONArray("edits")
@@ -587,6 +612,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 canEdit=false,
                 extra=extra,
                 directive="You noted vocal performance issues without valid clip-bounded regions. Return verified entries in regions strictly inside these heard vocal clip intervals ($heardClips), or return empty regions if you cannot localize them reliably. Never invent timestamps. edits MUST be empty.",
+                compactContext=true,
             )
         } catch(e:EngineerError) {
             if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
@@ -946,7 +972,8 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                     }
                 }
                 decision=try {
-                    ask(best,null,turnStage,true,emptyList(),directive=turnDirective,compactContext=true)
+                    // Gemini just heard the exact baseline mix and dry stems on the preceding turn; omit redundant audio on pure JSON repair/recovery.
+                    ask(best,null,turnStage,true,emptyList(),directive=turnDirective,compactContext=true,includeBaseAudio=false)
                 } catch(e:EngineerError) {
                     if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                         interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
@@ -1148,10 +1175,11 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                     clarifyVocalRegionsIfNeeded(base,"Vocal review "+(i+1)+"/"+ranges.size,parts,ans,allowOnMix=false)
                 }
             }
-            stems.values.forEach {it.file.delete()}
+            stems.values.forEach { if(it.file !in cachedStemFiles) it.file.delete() }
             guard(notes.isNotEmpty(),"No audio clips in this range.")
         }
         val dry=if(brief.task in listOf(Mission.Master,Mission.Review)) emptyList() else sources()
+        if(reusedLocalStems>0) notes.add("Local analysis cache · reused $reusedLocalStems unchanged dry stem(s) without re-bouncing or re-profiling.")
         if(brief.task==Mission.Master) detectSourceClippingIfNeeded(base)
         if(sourceClipping.isNotEmpty()) notes.addAll(sourceClipping)
         if(sourceHeadroomNotices.isNotEmpty()) notes.addAll(sourceHeadroomNotices)
@@ -1179,6 +1207,7 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             vocalEdits=vocalRecords.toList(),
             candidates=candidates.toList(),
             execution=buildExecutionReport(),
+            apiLogs=budget.requestLogs.toList(),
         )
     }
 }

@@ -1909,8 +1909,540 @@ class EngineerTest {
         assertEquals(1,legacySession.versions.size)
         assertTrue(legacySession.candidates.isEmpty())
         assertFalse(legacySession.execution.hasActivity)
+        assertTrue(legacySession.apiLogs.isEmpty())
         assertEquals(1,legacySession.changes.size)
     }
 
+    private data class MockHttpReq(
+        val method:String,
+        val path:String,
+        val headers:Map<String,String>,
+        val body:ByteArray,
+    )
+
+    private data class MockHttpResp(
+        val code:Int,
+        val body:String,
+        val headers:Map<String,String> = emptyMap(),
+    )
+
+    private fun startMockHttpServer(handler:(MockHttpReq)->MockHttpResp):Pair<java.net.ServerSocket,Thread> {
+        val server=java.net.ServerSocket(0,32,java.net.InetAddress.getByName("127.0.0.1"))
+        val worker=Thread {
+            while(!server.isClosed) {
+                val sock=try { server.accept() } catch(_:Exception) { break }
+                sock.use { s ->
+                    val input=s.getInputStream().buffered()
+                    fun readLineStr():String? {
+                        val sb=StringBuilder()
+                        var prev=0
+                        while(true) {
+                            val b=input.read()
+                            if(b==-1) return if(sb.isEmpty()) null else sb.toString()
+                            if(prev=='\r'.code && b=='\n'.code) {
+                                sb.setLength(sb.length-1)
+                                return sb.toString()
+                            }
+                            sb.append(b.toChar())
+                            prev=b
+                        }
+                    }
+                    val reqLine=readLineStr() ?: return@use
+                    val parts=reqLine.split(" ")
+                    val method=parts.getOrElse(0) { "GET" }
+                    val path=parts.getOrElse(1) { "/" }
+                    val hdrs=linkedMapOf<String,String>()
+                    while(true) {
+                        val line=readLineStr() ?: break
+                        if(line.isEmpty()) break
+                        val idx=line.indexOf(':')
+                        if(idx>0) hdrs[line.substring(0,idx).trim().lowercase()]=line.substring(idx+1).trim()
+                    }
+                    val contentLen=hdrs["content-length"]?.toIntOrNull() ?: 0
+                    val body=ByteArray(contentLen)
+                    var got=0
+                    while(got<contentLen) {
+                        val n=input.read(body,got,contentLen-got)
+                        if(n<=0) break
+                        got+=n
+                    }
+                    val resp=handler(MockHttpReq(method,path,hdrs,body))
+                    val respBytes=resp.body.toByteArray(Charsets.UTF_8)
+                    val out=s.getOutputStream()
+                    val head=buildString {
+                        append("HTTP/1.1 ${resp.code} Status\r\n")
+                        append("Content-Type: application/json\r\n")
+                        append("Content-Length: ${respBytes.size}\r\n")
+                        for((k,v) in resp.headers) append("$k: $v\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    out.write(head.toByteArray(Charsets.UTF_8))
+                    out.write(respBytes)
+                    out.flush()
+                }
+            }
+        }
+        worker.isDaemon=true
+        worker.start()
+        return server to worker
+    }
+
+    private fun okGeminiEnvelope(inner:JSONObject,inTok:Int=4200,outTok:Int=380):String = obj(
+        "candidates" to JSONArray().put(obj(
+            "finishReason" to "STOP",
+            "content" to obj("parts" to JSONArray().put(obj("text" to inner.toString())))
+        )),
+        "usageMetadata" to obj("promptTokenCount" to inTok,"totalTokenCount" to (inTok+outTok))
+    ).toString()
+
+    private fun errGeminiJson(code:Int,status:String,message:String,retryDelay:String=""):String {
+        val details=if(retryDelay.isNotEmpty()) JSONArray().put(obj("retryDelay" to retryDelay)) else JSONArray()
+        return obj("error" to obj("code" to code,"status" to status,"message" to message,"details" to details)).toString()
+    }
+
+    @Test fun reliability_exponentialBackoffStickyFallbackAndExactErrors()=runBlocking {
+        // Part A: Exponential backoff (1.5s -> 3.0s -> 6.0s) on repeated 503 with no Retry-After header, then 200 OK.
+        val paths=java.util.Collections.synchronizedList(mutableListOf<String>())
+        val bodies=java.util.Collections.synchronizedList(mutableListOf<String>())
+        var mode="backoff"
+        val attemptsByModel=java.util.concurrent.ConcurrentHashMap<String,Int>()
+        val (server,worker)=startMockHttpServer { req ->
+            paths.add(req.path)
+            bodies.add(String(req.body,Charsets.UTF_8))
+            val modelId=req.path.substringAfter("/models/").substringBefore(":generateContent")
+            val n=attemptsByModel.merge(modelId,1,Int::plus)!!
+            when(mode) {
+                "backoff" -> if(n<=3) MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","This model is currently experiencing high demand."))
+                    else MockHttpResp(200,okGeminiEnvelope(obj("ok" to true),inTok=1200,outTok=45))
+                "fallback" -> when(modelId) {
+                    Model.Lite.code -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","High demand on 3.5-flash-lite"))
+                    Model.Lite31.code -> MockHttpResp(429,errGeminiJson(429,"RESOURCE_EXHAUSTED","You exceeded your current quota, limit: 0 per day."))
+                    Model.Flash.code -> MockHttpResp(200,okGeminiEnvelope(obj("verdict" to "keep","assessment" to "OK","strategy" to "None","remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),inTok=6100,outTok=310))
+                    else -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","Busy"))
+                }
+                "creds" -> MockHttpResp(403,errGeminiJson(403,"PERMISSION_DENIED","API key AIzaSySecret1234567890 is invalid."))
+                "all503" -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","Service temporarily overloaded for $modelId"))
+                "fallback25" -> when(modelId) {
+                    Model.Lite.code -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","Overloaded"))
+                    Model.Lite25.code -> MockHttpResp(200,okGeminiEnvelope(obj("verdict" to "keep","assessment" to "OK","strategy" to "None","remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),inTok=4100,outTok=200))
+                    else -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","Overloaded"))
+                }
+                else -> MockHttpResp(500,errGeminiJson(500,"INTERNAL","Unexpected"))
+            }
+        }
+        try {
+            val baseUrl="http://127.0.0.1:"+server.localPort+"/v1beta"
+
+            // A: Exponential backoff delays with zero jitter -> exact 1500, 3000, 6000 ms
+            val delaysA=mutableListOf<Long>()
+            val clientA=Gemini("token-a",Model.Lite,baseUrl,maxRetries=4,sleep={ delaysA.add(it) },jitter={ 0.0 })
+            val budgetA=Budget(Limits(model=Model.Lite,usd=5.0),clientA)
+            val ansA=budgetA.call("Return ok true.",emptyList(),connectionSchema,"Connection probe")
+            assertTrue(ansA.getBoolean("ok"))
+            assertEquals(listOf(1500L,3000L,6000L),delaysA)
+            assertEquals(4,budgetA.requestLogs.size)
+            assertEquals(3,budgetA.requestLogs.count { it.httpCode==503 && it.outcome=="retry" && it.outputTokens==0 && it.estimatedInputTokens>0 })
+            assertEquals(1,budgetA.requestLogs.count { it.httpCode==200 && it.outcome=="success" && it.inputTokens==1200 && it.outputTokens==45 })
+            assertEquals(3,budgetA.retries)
+
+            // B: Sustained 503 on 3.5-flash-lite + daily quota on 3.1-flash-lite -> automatic fallback to 3.6-flash + sticky session switch!
+            mode="fallback"
+            attemptsByModel.clear()
+            paths.clear()
+            val fallbacksSeen=mutableListOf<Pair<String,String>>()
+            val fbChain=Model.resolveFallbacks(Model.Lite,Model.FALLBACK_AUTO)
+            assertTrue(fbChain.map { it.code }.containsAll(listOf(Model.Lite31.code,Model.Flash.code,Model.Flash38.code,Model.Lite25.code)))
+            val clientB=Gemini("token-b",Model.Lite,baseUrl,maxRetries=2,fallbackModels=fbChain,fallbackMaxRetries=1,
+                sleep={},jitter={ 0.0 },onFallback={ from,to,_ -> fallbacksSeen.add(from to to) })
+            val budgetB=Budget(Limits(model=Model.Lite,usd=5.0),clientB)
+            budgetB.call("Mix turn 1",emptyList(),decisionSchema,"Mix pass 1")
+            assertEquals(Model.Flash.code,budgetB.activeModelCode)
+            assertEquals(listOf(Model.Lite.code to Model.Lite31.code, Model.Lite31.code to Model.Flash.code),fallbacksSeen)
+            // Turn 2 must go DIRECTLY to sticky healthy model (gemini-3.6-flash) with 0 wasted calls to 3.5-flash-lite or 3.1-flash-lite!
+            val liteCountBeforeTurn2=attemptsByModel[Model.Lite.code] ?: 0
+            val lite31CountBeforeTurn2=attemptsByModel[Model.Lite31.code] ?: 0
+            budgetB.call("Mix turn 2",emptyList(),decisionSchema,"Mix review")
+            assertEquals(liteCountBeforeTurn2,attemptsByModel[Model.Lite.code])
+            assertEquals(lite31CountBeforeTurn2,attemptsByModel[Model.Lite31.code])
+            assertEquals(2,attemptsByModel[Model.Flash.code])
+            assertTrue(budgetB.summary().contains("fallback→${Model.Flash.code}"))
+
+            // C: Non-retryable 403 credentials error never retries and never falls back, preserves exact code/status and redacts key.
+            mode="creds"
+            attemptsByModel.clear()
+            val clientC=Gemini("AIzaSySecret1234567890",Model.Lite,baseUrl,maxRetries=4,fallbackModels=fbChain,sleep={},jitter={ 0.0 })
+            val errC=runCatching { clientC.ask("Test",emptyList(),connectionSchema) }.exceptionOrNull() as EngineerError
+            assertEquals(ErrorKind.Credentials,errC.kind)
+            assertEquals(403,errC.httpCode)
+            assertEquals("PERMISSION_DENIED",errC.apiStatus)
+            assertEquals(Model.Lite.code,errC.modelCode)
+            assertEquals(1,errC.attempts.size)
+            assertFalse(errC.safe.contains("AIzaSySecret1234567890"))
+            assertEquals(1,attemptsByModel.values.sum())
+
+            // D: Total outage across primary + fallback reports exact HTTP 503, UNAVAILABLE, model chain summary, and every attempt.
+            mode="all503"
+            attemptsByModel.clear()
+            val clientD=Gemini("token-d",Model.Lite,baseUrl,maxRetries=1,fallbackModels=listOf(Model.Flash),fallbackMaxRetries=1,sleep={},jitter={ 0.0 })
+            val errD=runCatching { clientD.ask("Test",emptyList(),connectionSchema) }.exceptionOrNull() as EngineerError
+            assertEquals(503,errD.httpCode)
+            assertEquals("UNAVAILABLE",errD.apiStatus)
+            assertTrue(errD.safe.contains("Tried models:"))
+            assertTrue(errD.safe.contains(Model.Lite.code))
+            assertTrue(errD.safe.contains(Model.Flash.code))
+            assertEquals(4,errD.attempts.size) // 2 on Lite + 2 on Flash
+
+            // E: Fallback to gemini-2.5-flash-lite automatically omits thinkingConfig (prevents HTTP 400).
+            mode="fallback25"
+            attemptsByModel.clear()
+            bodies.clear()
+            val clientE=Gemini("token-e",Model.Lite,baseUrl,maxRetries=0,fallbackModels=listOf(Model.Lite25),fallbackMaxRetries=0,sleep={},jitter={ 0.0 })
+            val ansE=clientE.ask("Mix",emptyList(),decisionSchema)
+            assertEquals(Model.Lite25.code,ansE.modelCode)
+            val wire25=JSONObject(bodies.last())
+            assertFalse("gemini-2.5 fallback must not send thinkingConfig",wire25.getJSONObject("generationConfig").has("thinkingConfig"))
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
+    }
+
+    @Test fun reliability_filesApiUploadOnceAndReuseAcrossRetriesFallbacksSessionsAndExpiry()=runBlocking {
+        val uploadStartCount=java.util.concurrent.atomic.AtomicInteger(0)
+        val uploadFinalizeCount=java.util.concurrent.atomic.AtomicInteger(0)
+        val uploadedRawSizes=java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val generateBodies=java.util.Collections.synchronizedList(mutableListOf<String>())
+        var genCallNum=0
+        var scenario="reuse"
+        var serverPort=0
+
+        val (server,worker)=startMockHttpServer { req ->
+            when {
+                req.path.startsWith("/upload/v1beta/files") -> {
+                    uploadStartCount.incrementAndGet()
+                    if(scenario=="upload_down") {
+                        MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","Upload service down"))
+                    } else {
+                        assertEquals("resumable",req.headers["x-goog-upload-protocol"])
+                        assertEquals("start",req.headers["x-goog-upload-command"])
+                        assertEquals("audio/wav",req.headers["x-goog-upload-header-content-type"])
+                        val id=uploadStartCount.get()
+                        MockHttpResp(200,"{}",mapOf("X-Goog-Upload-URL" to "http://127.0.0.1:$serverPort/upload-session/$id"))
+                    }
+                }
+                req.path.startsWith("/upload-session/") -> {
+                    val id=uploadFinalizeCount.incrementAndGet()
+                    assertEquals("upload, finalize",req.headers["x-goog-upload-command"])
+                    assertEquals("0",req.headers["x-goog-upload-offset"])
+                    uploadedRawSizes.add(req.body.size)
+                    val uri="https://generativelanguage.googleapis.com/v1beta/files/audio-$id"
+                    MockHttpResp(200,obj("file" to obj(
+                        "name" to "files/audio-$id",
+                        "uri" to uri,
+                        "mimeType" to "audio/wav",
+                        "state" to "ACTIVE",
+                        "expirationTime" to "2099-01-01T00:00:00Z",
+                    )).toString())
+                }
+                req.path.contains(":generateContent") -> {
+                    genCallNum++
+                    generateBodies.add(String(req.body,Charsets.UTF_8))
+                    val modelId=req.path.substringAfter("/models/").substringBefore(":generateContent")
+                    when(scenario) {
+                        "reuse" -> {
+                            // Primary 3.5-flash-lite returns 503 twice, then fallback 3.6-flash returns 200 OK.
+                            if(modelId==Model.Lite.code) MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","High demand"))
+                            else MockHttpResp(200,okGeminiEnvelope(obj("verdict" to "keep","assessment" to "Heard","strategy" to "Done","remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),inTok=4800,outTok=250))
+                        }
+                        "stale_uri" -> {
+                            // First generateContent call reports expired/not-found cached file URI; after automatic re-upload it succeeds.
+                            val bodyStr=String(req.body,Charsets.UTF_8).replace("\\/","/")
+                            if(bodyStr.contains("files/audio-1")) {
+                                MockHttpResp(404,errGeminiJson(404,"NOT_FOUND","File files/audio-1 not found or expired."))
+                            } else {
+                                MockHttpResp(200,okGeminiEnvelope(obj("verdict" to "keep","assessment" to "Reuploaded OK","strategy" to "Done","remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),inTok=4800,outTok=220))
+                            }
+                        }
+                        "upload_down" -> {
+                            MockHttpResp(200,okGeminiEnvelope(obj("verdict" to "keep","assessment" to "Inline fallback OK","strategy" to "Done","remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),inTok=4800,outTok=210))
+                        }
+                        else -> MockHttpResp(500,errGeminiJson(500,"INTERNAL","Err"))
+                    }
+                }
+                else -> MockHttpResp(404,"{}")
+            }
+        }
+        serverPort=server.localPort
+        try {
+            val baseUrl="http://127.0.0.1:$serverPort/v1beta"
+            val cacheFile=File(dir,"uploads-cache.json")
+            val cache1=AudioUploadCache(cacheFile)
+            // Build a 100 KB synthetic WAV (> 64 KB upload threshold)
+            val bigWav=ByteArray(100_000) { i -> ((i*31) and 0xFF).toByte() }
+            val sound=Sound("Dry Vocal · track 1",bigWav)
+
+            // 1. Upload ONCE, fail 503 on primary + retry, fall back to Flash -> still only 1 upload!
+            val client1=Gemini("key-files",Model.Lite,baseUrl,maxRetries=1,fallbackModels=listOf(Model.Flash),
+                fallbackMaxRetries=0,sleep={},jitter={ 0.0 },uploadCache=cache1,usesFilesApi=true)
+            val ans1=client1.ask("Mix vocal",listOf(sound),decisionSchema)
+            assertEquals(Model.Flash.code,ans1.modelCode)
+            assertEquals(1,uploadStartCount.get())
+            assertEquals(1,uploadFinalizeCount.get())
+            assertEquals(listOf(100_000),uploadedRawSizes)
+            assertEquals(1,ans1.newUploads)
+            assertEquals(0,ans1.reusedUploads)
+            // Every generateContent wire body used fileData (NO inlineData) and shrank from >133 KB Base64 to <3 KB!
+            assertTrue(generateBodies.all { it.contains("\"fileData\"") && !it.contains("\"inlineData\"") })
+            assertTrue(generateBodies.all { it.length<4_000 })
+            // Retry & fallback attempt logs accurately report 0 new uploads and 1 reused URI!
+            val lastAttempt=ans1.attempts.last()
+            assertEquals(1,lastAttempt.reusedUploads)
+            assertEquals(0,lastAttempt.newUploads)
+
+            // 2. Brand new client + brand new AudioUploadCache loaded from disk -> 0 new uploads, 100% cache hit!
+            val cache2=AudioUploadCache(cacheFile)
+            val client2=Gemini("key-files",Model.Flash,baseUrl,maxRetries=0,sleep={},jitter={ 0.0 },uploadCache=cache2,usesFilesApi=true)
+            val ans2=client2.ask("Review vocal",listOf(sound),decisionSchema)
+            assertEquals(1,uploadFinalizeCount.get())
+            assertEquals(1,ans2.reusedUploads)
+            assertEquals(0,ans2.newUploads)
+
+            // 3. Stale/expired cached URI returns HTTP 404 -> automatically evicted, re-uploaded once, and succeeds!
+            scenario="stale_uri"
+            val ans3=client2.ask("Review after expiry",listOf(sound),decisionSchema)
+            assertEquals("Reuploaded OK",ans3.json.getString("assessment"))
+            assertEquals(2,uploadFinalizeCount.get())
+            assertTrue(ans3.attempts.any { it.outcome=="reupload" })
+
+            // 4. Files API unavailable -> transparent fallback to inlineData so session still succeeds!
+            scenario="upload_down"
+            val freshWav=ByteArray(80_000) { i -> ((i*17+5) and 0xFF).toByte() }
+            generateBodies.clear()
+            val ans4=client2.ask("Fallback inline",listOf(Sound("Fresh stem",freshWav)),decisionSchema)
+            assertEquals("Inline fallback OK",ans4.json.getString("assessment"))
+            assertTrue(generateBodies.single().contains("\"inlineData\""))
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
+    }
+
+    @Test fun reliability_deduplicationLocalDryStemReuseAndNoRedundantAudioOnRepair()=runBlocking {
+        // 1. In-session request deduplication prevents redundant identical calls & tokens.
+        var providerCalls=0
+        val budget=Budget(Limits(requests=10,usd=5.0),Provider { _, _, _ ->
+            providerCalls++
+            response("keep")
+        },deduplicate=true)
+        val r1=budget.call("Exact prompt",listOf(Sound("A",byteArrayOf(1,2,3,4))),decisionSchema,"Mix")
+        val r2=budget.call("Exact prompt",listOf(Sound("A",byteArrayOf(1,2,3,4))),decisionSchema,"Mix")
+        assertEquals(1,providerCalls)
+        assertEquals(1,budget.count)
+        assertEquals(1,budget.deduplicatedRequests)
+        assertEquals(r1.toString(),r2.toString())
+        assertEquals("deduplicated",budget.requestLogs.last().outcome)
+        assertEquals(0,budget.requestLogs.last().inputTokens)
+
+        // 2. Local DryStemCache reuses unchanged dry bounces & 48 kHz profiling across sessions, and invalidates on file change.
+        val takeA=File(dir,"lead.wav").also { tone(it,0.8f) }
+        val takeB=File(dir,"backing.wav").also { tone(it,0.6f) }
+        val twoTrack=Song("cached",tracks=listOf(
+            Track(1,"Lead",clips=listOf(Clip(10,"lead.wav",0,96000,0))),
+            Track(2,"Beat",clips=listOf(Clip(11,"backing.wav",0,96000,0))),
+        ))
+        val stemCache=DryStemCache(File(dir,"dry-cache"))
+        var dryBounces=0
+        var totalBounces=0
+        val countingBounce=Bounce { s, f, dry ->
+            totalBounces++
+            if(dry) dryBounces++
+            tone(f,s.tracks.first().gain*s.master.gain)
+        }
+        val resolver:(String)->File? = { rel -> File(dir,rel) }
+        val s1=SessionRunner(twoTrack,catalog,Brief(Mission.Inspect,"Check",2,true),
+            Budget(Limits(requests=5,usd=5.0),Provider { _, _, _ -> response("keep") }),
+            dir,countingBounce,{},sourceResolver=resolver,dryStemCache=stemCache).run()
+        assertEquals(3,totalBounces) // 1 Original + 2 dry stems
+        assertEquals(2,dryBounces)
+        assertTrue(s1.apiLogs.isNotEmpty())
+
+        // Run session 2 on unchanged project -> 0 dry bounces!
+        dryBounces=0; totalBounces=0
+        val s2=SessionRunner(twoTrack,catalog,Brief(Mission.Inspect,"Check again",2,true),
+            Budget(Limits(requests=5,usd=5.0),Provider { _, _, _ -> response("keep") }),
+            dir,countingBounce,{},sourceResolver=resolver,dryStemCache=stemCache).run()
+        assertEquals(1,totalBounces) // Only Original mix bounced; both dry stems reused!
+        assertEquals(0,dryBounces)
+        assertTrue(s2.notes.any { it.contains("Local analysis cache · reused 2 unchanged dry stem(s)") })
+
+        // Modify takeA on disk -> only Lead invalidates (1 dry bounce), Beat stays cached!
+        takeA.setLastModified(takeA.lastModified()+10_000L)
+        dryBounces=0; totalBounces=0
+        val s3=SessionRunner(twoTrack,catalog,Brief(Mission.Inspect,"Check after edit",2,true),
+            Budget(Limits(requests=5,usd=5.0),Provider { _, _, _ -> response("keep") }),
+            dir,countingBounce,{},sourceResolver=resolver,dryStemCache=stemCache).run()
+        assertEquals(1,dryBounces)
+        assertTrue(s3.notes.any { it.contains("Local analysis cache · reused 1 unchanged dry stem(s)") })
+
+        // 3. Repair & empty-edits recovery turns omit redundant baseline audio while listening review still receives both Baseline & Candidate audio.
+        val audioCountsByTurn=mutableListOf<Int>()
+        var turn=0
+        val repairFlowProvider=Provider { _, audio, _ ->
+            audioCountsByTurn.add(audio.size)
+            when(++turn) {
+                1 -> Answer(obj("verdict" to "keep","assessment" to "Vocal is boxy and loud","strategy" to "Trim gain and add EQ",
+                    "remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),1200,100) // triggers recovery
+                2 -> Answer(obj("verdict" to "keep","assessment" to "Applying","strategy" to "Invalid gain",
+                    "remaining" to "","edits" to JSONArray().put(edit("gain",99.0)),"regions" to JSONArray()),400,60) // triggers repair
+                3 -> response("keep",edit("gain",0.82))
+                else -> response("accept")
+            }
+        }
+        val repaired=SessionRunner(song,catalog,Brief(Mission.Mix,"Polish",null,true),
+            Budget(Limits(requests=8,passes=1,usd=5.0),repairFlowProvider),dir,bounce,{}).run()
+        assertEquals(0.82f,repaired.versions.last().song.tracks.first().gain)
+        assertEquals(4,audioCountsByTurn.size)
+        assertTrue("Turn 1 (initial) must include mix + dry audio",audioCountsByTurn[0]>=2)
+        assertEquals("Turn 2 (empty recovery) must omit redundant base audio",0,audioCountsByTurn[1])
+        assertEquals("Turn 3 (validation repair) must omit redundant base audio",0,audioCountsByTurn[2])
+        assertEquals("Turn 4 (listening review) must include BOTH Baseline and Candidate audio",2,audioCountsByTurn[3])
+        // Persist & reload apiLogs cleanly via EngineerStore.
+        val store=EngineerStore(ApplicationProvider.getApplicationContext(),File(dir,"apilog-proj").apply { mkdirs() })
+        val workDir=store.work()
+        store.save(repaired,workDir)
+        val reloaded=store.read(store.sessions().first())
+        assertEquals(repaired.apiLogs,reloaded.apiLogs)
+    }
+
+    @Test fun reliability_payloadOptimizationPreservesPrecisionEqAndFullDspIntelligence()=runBlocking {
+        // Build a realistic 3-minute (180 s), 6-track vocal production session with full EQ-7 + vocal FX chains.
+        val fullCat=fullVocalCatalog()
+        val eq7Info=fullCat.single { it.id=="builtin:nos_eq7" }
+        val compInfo=fullCat.single { it.id=="builtin:paw_comp" }
+        val eqVals=eq7Info.ports.map { it.def }.toMutableList().apply {
+            this[0]=1f; this[1]=3f; this[2]=88f // Band 1 HPF @ 88 Hz
+            this[10]=1f; this[11]=0f; this[12]=340f; this[13]=-3.2f; this[14]=2.4f // Band 3 boxy cut
+        }
+        val compVals=compInfo.ports.map { it.def }.toMutableList().apply {
+            this[0]=-18f; this[1]=4f
+        }
+        val tracks=listOf(
+            Track(1,"Shoegaze Beat",clips=listOf(Clip(1,"beat.wav",0,180L*RATE,0))),
+            Track(2,"Lead Vocal",effects=listOf(Effect(TUNE,tuningPlugin.ports.map { it.def }),Effect("builtin:nos_eq7",eqVals),Effect("builtin:paw_comp",compVals)),
+                clips=listOf(Clip(2,"lead.wav",0,180L*RATE,0))),
+            Track(3,"Double L",effects=listOf(Effect(TUNE,tuningPlugin.ports.map { it.def }),Effect("builtin:nos_eq7",eqVals)),
+                clips=listOf(Clip(3,"dbl_l.wav",0,180L*RATE,0))),
+            Track(4,"Double R",effects=listOf(Effect(TUNE,tuningPlugin.ports.map { it.def }),Effect("builtin:nos_eq7",eqVals)),
+                clips=listOf(Clip(4,"dbl_r.wav",0,180L*RATE,0))),
+            Track(5,"Harmony",effects=listOf(Effect(TUNE,tuningPlugin.ports.map { it.def }),Effect("builtin:nos_eq7",eqVals)),
+                clips=listOf(Clip(5,"harm.wav",0,180L*RATE,0))),
+            Track(6,"Adlibs",effects=listOf(Effect("builtin:nos_eq7",eqVals)),
+                clips=listOf(Clip(6,"adlib.wav",0,180L*RATE,0))),
+        )
+        val bigSong=Song("3min-shoegaze",tracks=tracks,master=Track(MASTER_TRACK_ID,"Master"))
+
+        // Synthetic realistic 180-second 48 kHz Reading JSON with shortLUFS, pitchPerSecond, 30 detectedNotes, spectral bands, and resonantPeaks.
+        val short180=JSONArray(List(180) { i -> -18.5 + 3.0*sin(i/15.0) })
+        val pitch180=JSONArray(List(180) { i ->
+            if(i%3==0) JSONObject.NULL else JSONArray(listOf(220+(i%24),14,if(i%11==0) 42 else 10))
+        })
+        val notes30=JSONArray(List(30) { i ->
+            obj("startSec" to (i*4.5),"endSec" to (i*4.5+0.9),"medianMidi" to 57.32,"nearestMidi" to 57,
+                "errorCents" to 32,"driftCents" to -18,"vibratoCents" to 12,"isGlide" to false,"confidence" to 0.87)
+        })
+        val rawMetricsObj=obj(
+            "integratedLUFS" to -16.4,
+            "shortLUFS_3s_step1s" to short180,
+            "samplePeakDBFS" to -1.8,
+            "estimated4xPeakDBTP" to -1.4,
+            "nearRailFrames" to 0L,
+            "confirmedClippedFrames" to 0L,
+            "confirmedClipRuns" to 0,
+            "maxConsecutiveRailSamples" to 0,
+            "clipClassification" to "clean",
+            "nearRailSeconds" to JSONArray(),
+            "rmsDBFS" to -19.2,
+            "crestDB" to 17.4,
+            "p10_100msRmsDB" to -31.0,
+            "p90_100msRmsDB" to -12.8,
+            "leftMinusRightDB" to 0.1,
+            "correlation" to 0.84,
+            "sideToMidDB" to -9.4,
+            "monoCompatibilityLossDB" to -0.6,
+            "monoLowPass180RmsDB" to -25.1,
+            "monoHighPass6000RmsDB" to -29.8,
+            "bandsDB_sub_lowMid_boxy_pres_harsh_air" to JSONArray(listOf(-31.2,-22.4,-19.8,-17.5,-24.1,-30.6)),
+            "airToMidDB" to -13.1,
+            "resonantPeaks" to JSONArray()
+                .put(obj("hz" to 340,"promDB" to 5.4,"levelDB" to -18.2))
+                .put(obj("hz" to 2850,"promDB" to 4.8,"levelDB" to -19.0)),
+            "pitchPerSecond_medianHz_voiced50msCount_medianAbsStepCents" to pitch180,
+            "pitchAccuracy" to obj("voicedSec" to 112.0,"meanAbsErrorCents" to 21.4,"pctWithin25Cents" to 72.0,"meanVibratoCents" to 14.2),
+            "detectedNotes" to notes30,
+        )
+        val rawMetricsStr=rawMetricsObj.toString()
+
+        // Measure BEFORE (legacy verbose serializer) vs AFTER (optimized lossless serializer)
+        val legacyTrackJson=JSONArray((bigSong.tracks+bigSong.master).map { t ->
+            trackInfo(t,if(t.id==1) "backing_instrumental" else if(t.id==-1) "master" else "vocal",
+                true,true,fullCat,true,emptyList(),compact=false)
+        }).toString()
+        val compactTrackJson=JSONArray((bigSong.tracks+bigSong.master).map { t ->
+            trackInfo(t,if(t.id==1) "backing_instrumental" else if(t.id==-1) "master" else "vocal",
+                true,true,fullCat,true,emptyList(),compact=true)
+        }).toString()
+
+        val legacyCatalogStr=catalogInfo(fullCat,true,true).toString()
+        val compactCatalogStr=compactCatalogInfo(fullCat,true,true,includePurpose=true)
+
+        val legacyAllMetrics=(0 until 6).joinToString("\n") { rawMetricsStr }
+        val compactAllMetrics=(0 until 6).joinToString("\n") { compactMetricsForPrompt(rawMetricsStr,stripDetectedNotes=true) }
+
+        val legacyTotalTextBytes=legacyTrackJson.toByteArray().size+legacyCatalogStr.toByteArray().size+legacyAllMetrics.toByteArray().size
+        val optimizedTotalTextBytes=compactTrackJson.toByteArray().size+compactCatalogStr.toByteArray().size+compactAllMetrics.toByteArray().size
+        val reductionPct=100.0*(legacyTotalTextBytes-optimizedTotalTextBytes)/legacyTotalTextBytes.toDouble()
+
+        println("PAYLOAD BENCHMARK (6-track 3-min session): legacy text=${legacyTotalTextBytes} B (~${legacyTotalTextBytes/4} tok) -> optimized=${optimizedTotalTextBytes} B (~${optimizedTotalTextBytes/4} tok), reduction=${"%.1f".format(reductionPct)}%")
+        assertTrue("Expected >55% text payload reduction without losing intelligence, got ${"%.1f".format(reductionPct)}%",reductionPct>55.0)
+
+        // Verify 100% of precision EQ-7 and 48 kHz DSP intelligence is preserved!
+        assertTrue(compactCatalogStr.contains("builtin:nos_eq7"))
+        assertTrue(compactCatalogStr.contains("0=Peak,1=LowShelf,2=HighShelf,3=HP,4=LP"))
+        assertTrue(compactCatalogStr.contains("B1(ports 0..4)"))
+        assertTrue(compactCatalogStr.contains("B7(ports 30..34)"))
+        assertTrue(compactCatalogStr.contains("builtin:nos_soothe"))
+        assertTrue(compactCatalogStr.contains("builtin:paw_comp"))
+        assertTrue(compactCatalogStr.contains("builtin:nos_sat"))
+        assertTrue(compactCatalogStr.contains("builtin:nos_ess"))
+        // Active customized EQ-7 bands (Band 1 @ 88 Hz HPF and Band 3 @ 340 Hz -3.2 dB) MUST remain explicit in compact trackInfo!
+        assertTrue(compactTrackJson.contains("88"))
+        assertTrue(compactTrackJson.contains("340"))
+        assertTrue(compactTrackJson.contains("-3.2"))
+        assertTrue(compactTrackJson.contains("defaultFlatBands"))
+
+        // Verify every critical 48 kHz spectral, stereo, resonance, clipping, and pitchAccuracy metric stays intact!
+        val compactedObj=JSONObject(compactMetricsForPrompt(rawMetricsStr,stripDetectedNotes=true))
+        assertFalse("Duplicate detectedNotes stripped from metrics string",compactedObj.has("detectedNotes"))
+        assertEquals(-16.4,compactedObj.getDouble("integratedLUFS"),0.01)
+        assertEquals(-1.4,compactedObj.getDouble("estimated4xPeakDBTP"),0.01)
+        assertEquals(-13.1,compactedObj.getDouble("airToMidDB"),0.01)
+        assertEquals(-9.4,compactedObj.getDouble("sideToMidDB"),0.01)
+        assertEquals(-0.6,compactedObj.getDouble("monoCompatibilityLossDB"),0.01)
+        assertEquals(6,compactedObj.getJSONArray("bandsDB_sub_lowMid_boxy_pres_harsh_air").length())
+        assertEquals(2,compactedObj.getJSONArray("resonantPeaks").length())
+        assertEquals(340,compactedObj.getJSONArray("resonantPeaks").getJSONObject(0).getInt("hz"))
+        assertEquals(21.4,compactedObj.getJSONObject("pitchAccuracy").getDouble("meanAbsErrorCents"),0.01)
+        assertTrue("Macro loudness contour preserved",compactedObj.getJSONArray("shortLUFS_macro_sec_lufs").length() in 10..22)
+        assertTrue("Pitch instability hotspots preserved",compactedObj.getJSONArray("pitchHotspots_sec_hz_stepCt").length() in 1..12)
+
+        // Verify wire HTTP size drop when using Gemini Files API fileData vs inlineData for a 5.76 MB (180 s) audio set!
+        val fakeAudio=Sound("Mix + Stems",ByteArray(5_760_000))
+        val inlineReq=AudioRequest("prompt",listOf(fakeAudio),decisionSchema)
+        val fileUriReq=AudioRequest("prompt",listOf(fakeAudio.copy(fileUri="https://generativelanguage.googleapis.com/v1beta/files/x1")),decisionSchema)
+        val wireReductionPct=100.0*(inlineReq.contentLength()-fileUriReq.contentLength())/inlineReq.contentLength().toDouble()
+        println("WIRE PAYLOAD BENCHMARK (180 s audio): inline=${inlineReq.contentLength()} B -> fileData=${fileUriReq.contentLength()} B (${"%.2f".format(wireReductionPct)}% wire reduction)")
+        assertTrue("Expected >99% HTTP wire payload reduction via Files API",wireReductionPct>99.0)
+    }
 }
+
 

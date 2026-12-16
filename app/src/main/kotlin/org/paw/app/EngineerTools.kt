@@ -316,6 +316,8 @@ private fun pluginPurpose(id:String):String = when(id) {
     else -> "Built-in audio effect."
 }
 
+private fun round3(v:Double):Double = kotlin.math.round(v*1000.0)/1000.0
+
 internal fun trackInfo(
     t:Track,
     role:String=if(t.id==MASTER_TRACK_ID) "master" else "vocal",
@@ -324,8 +326,9 @@ internal fun trackInfo(
     catalog:List<PluginInfo> = emptyList(),
     vocalEditorAllowed:Boolean=!pitchLocked,
     manualRegions:List<PitchRegion> = emptyList(),
+    compact:Boolean=false,
 )=obj("id" to t.id,"name" to t.name,"role" to role,"editableInThisStage" to editable,
-    "gain" to t.gain.toDouble(),"pan" to t.pan.toDouble(),
+    "gain" to round3(t.gain.toDouble()),"pan" to round3(t.pan.toDouble()),
     "mute" to t.mute,"solo" to t.solo,
     "autoPitchLocked" to (pitchLocked && t.effects.any {it.pluginId==TUNE}),
     "tuneLocked" to (pitchLocked && t.effects.any {it.pluginId==TUNE}),
@@ -333,48 +336,102 @@ internal fun trackInfo(
     "effects" to JSONArray(t.effects.mapIndexed { i, fx ->
         val info=catalog.find {it.id==fx.pluginId}
         val lockedFx=fx.pluginId==TUNE && pitchLocked
-        fx.toJson().put("slot",i).put("locked",lockedFx).apply {
-            if(info!=null) {
-                put("name",info.name)
-                val isEq7=info.id=="builtin:nos_eq7" && info.ports.size==35
-                put("params",JSONArray(info.ports.mapIndexed { idx, p ->
-                    val pname=if(isEq7) "B${idx/5+1} "+p.name else p.name
-                    val lockedPort=lockedFx || (fx.pluginId==TUNE && idx<2)
-                    obj("index" to idx,"name" to pname,"value" to (fx.values.getOrNull(idx) ?: p.def).toDouble(),
-                        "min" to p.min.toDouble(),"max" to p.max.toDouble(),"locked" to lockedPort)
-                }))
+        if(!compact) {
+            fx.toJson().put("slot",i).put("locked",lockedFx).apply {
+                if(info!=null) {
+                    put("name",info.name)
+                    val isEq7=info.id=="builtin:nos_eq7" && info.ports.size==35
+                    put("params",JSONArray(info.ports.mapIndexed { idx, p ->
+                        val pname=if(isEq7) "B${idx/5+1} "+p.name else p.name
+                        val lockedPort=lockedFx || (fx.pluginId==TUNE && idx<2)
+                        obj("index" to idx,"name" to pname,"value" to (fx.values.getOrNull(idx) ?: p.def).toDouble(),
+                            "min" to p.min.toDouble(),"max" to p.max.toDouble(),"locked" to lockedPort)
+                    }))
+                }
+            }
+        } else {
+            obj("slot" to i,"pluginId" to fx.pluginId,"bypass" to fx.bypass,"mix" to round3(fx.mix.toDouble()),"locked" to lockedFx).apply {
+                if(info!=null) {
+                    put("name",info.name)
+                    val isEq7=info.id=="builtin:nos_eq7" && info.ports.size==35
+                    if(isEq7) {
+                        val activeBands=JSONArray()
+                        val flatBands=mutableListOf<Int>()
+                        for(b in 0 until 7) {
+                            val base=b*5
+                            val isDefault=(0 until 5).all { off ->
+                                val idx=base+off
+                                val cur=fx.values.getOrNull(idx) ?: info.ports[idx].def
+                                abs(cur-info.ports[idx].def)<1e-4f
+                            }
+                            if(isDefault) {
+                                flatBands.add(b+1)
+                            } else {
+                                val bandObj=obj("band" to (b+1),"ports" to "$base..${base+4}")
+                                for(off in 0 until 5) {
+                                    val idx=base+off
+                                    val p=info.ports[idx]
+                                    val cur=fx.values.getOrNull(idx) ?: p.def
+                                    bandObj.put("$idx:${p.name}",round3(cur.toDouble()))
+                                }
+                                activeBands.put(bandObj)
+                            }
+                        }
+                        if(activeBands.length()>0) put("activeBands",activeBands)
+                        if(flatBands.isNotEmpty()) put("defaultFlatBands",JSONArray(flatBands))
+                    } else {
+                        val params=JSONObject()
+                        info.ports.forEachIndexed { idx, p ->
+                            val cur=fx.values.getOrNull(idx) ?: p.def
+                            val lockedPort=lockedFx || (fx.pluginId==TUNE && idx<2)
+                            val key="$idx:${p.name}"+(if(lockedPort) "(LOCKED)" else "")
+                            params.put(key,round3(cur.toDouble()))
+                        }
+                        put("params",params)
+                    }
+                } else {
+                    put("values",JSONArray(fx.values.map { round3(it.toDouble()) }))
+                }
             }
         }
-    }),
-    "pitchRegions" to JSONArray(t.pitchRegions.mapIndexed { idx, r ->
-        val clip=t.clips.firstOrNull { !it.isPattern && it.take==r.take && r.start>=it.srcStart && r.end<=it.srcStart+it.length }
-        val isManual=manualRegions.any { it.take==r.take && it.start==r.start && it.end==r.end }
-        obj("regionIndex" to idx,"take" to r.take,"srcStart" to r.start,"srcEnd" to r.end,
-            "midi" to r.midi.toDouble(),"note" to formatMidiName(r.midi.toDouble()),
-            "strength" to r.strength,"smoothMs" to r.smoothMs,
-            "origin" to if(isManual) "manual_existing" else "ai_session").apply {
-            if(clip!=null) {
-                put("clip",clip.id)
-                put("startSec",(clip.start+(r.start-clip.srcStart)).toDouble()/RATE)
-                put("endSec",(clip.start+(r.end-clip.srcStart)).toDouble()/RATE)
+    })).apply {
+        val regionArr=JSONArray(t.pitchRegions.mapIndexed { idx, r ->
+            val clip=t.clips.firstOrNull { !it.isPattern && it.take==r.take && r.start>=it.srcStart && r.end<=it.srcStart+it.length }
+            val isManual=manualRegions.any { it.take==r.take && it.start==r.start && it.end==r.end }
+            obj("regionIndex" to idx,"take" to r.take,"srcStart" to r.start,"srcEnd" to r.end,
+                "midi" to round3(r.midi.toDouble()),"note" to formatMidiName(r.midi.toDouble()),
+                "strength" to r.strength,"smoothMs" to r.smoothMs,
+                "origin" to if(isManual) "manual_existing" else "ai_session").apply {
+                if(clip!=null) {
+                    put("clip",clip.id)
+                    put("startSec",round3((clip.start+(r.start-clip.srcStart)).toDouble()/RATE))
+                    put("endSec",round3((clip.start+(r.end-clip.srcStart)).toDouble()/RATE))
+                }
             }
-        }
-    }),
-    "automation" to JSONArray(t.automation.filter { it.points.isNotEmpty() }.map { lane ->
-        val targetName=when(lane.kind) {
-            AUTO_GAIN -> "gain"
-            AUTO_PAN -> "pan"
-            AUTO_FX_WET -> "fx[${lane.slot}].wet"
-            else -> "fx[${lane.slot}].port[${lane.port}]"
-        }
-        obj("target" to targetName,"slot" to lane.slot,"port" to lane.port,
-            "points" to JSONArray(lane.points.map { obj("sec" to it.frame.toDouble()/RATE,"value" to it.value.toDouble()) }))
-    }),
-    "clips" to JSONArray(t.clips.filterNot {it.isPattern}.map { obj("id" to it.id,"take" to it.take,
-        "start" to it.start.toDouble()/RATE,"end" to it.end.toDouble()/RATE,
-        "sourceStart" to it.srcStart.toDouble()/RATE,
-        "fadeIn" to it.fadeIn.toDouble()/RATE,"fadeOut" to it.fadeOut.toDouble()/RATE,
-        "sharedTakeOverlap" to clipHasOverlappingSharedTake(t,it)) }))
+        })
+        if(!compact || regionArr.length()>0) put("pitchRegions",regionArr)
+
+        val autoArr=JSONArray(t.automation.filter { it.points.isNotEmpty() }.map { lane ->
+            val targetName=when(lane.kind) {
+                AUTO_GAIN -> "gain"
+                AUTO_PAN -> "pan"
+                AUTO_FX_WET -> "fx[${lane.slot}].wet"
+                else -> "fx[${lane.slot}].port[${lane.port}]"
+            }
+            obj("target" to targetName,"slot" to lane.slot,"port" to lane.port,
+                "points" to JSONArray(lane.points.map { obj("sec" to round3(it.frame.toDouble()/RATE),"value" to round3(it.value.toDouble())) }))
+        })
+        if(!compact || autoArr.length()>0) put("automation",autoArr)
+
+        val clipArr=JSONArray(t.clips.filterNot {it.isPattern}.map { c ->
+            obj("id" to c.id,"take" to c.take,
+                "start" to round3(c.start.toDouble()/RATE),"end" to round3(c.end.toDouble()/RATE),
+                "sourceStart" to round3(c.srcStart.toDouble()/RATE),
+                "fadeIn" to round3(c.fadeIn.toDouble()/RATE),"fadeOut" to round3(c.fadeOut.toDouble()/RATE),
+                "sharedTakeOverlap" to clipHasOverlappingSharedTake(t,c))
+        })
+        if(!compact || clipArr.length()>0) put("clips",clipArr)
+    }
 
 internal fun catalogInfo(
     catalog:List<PluginInfo>,
@@ -420,6 +477,7 @@ internal fun compactCatalogInfo(
     catalog:List<PluginInfo>,
     pitchLocked:Boolean=true,
     vocalEditorAllowed:Boolean=!pitchLocked,
+    includePurpose:Boolean=true,
 ):String = catalog.joinToString("\n") { p ->
     val isEq7=p.id=="builtin:nos_eq7" && p.ports.size==35
     val isTune=p.id==TUNE
@@ -427,16 +485,30 @@ internal fun compactCatalogInfo(
         if(!pitchLocked) addAll(listOf("set","wet","bypass"))
         if(vocalEditorAllowed) addAll(listOf("pitch_set","pitch_offset","pitch_adjust","pitch_clear"))
     } else listOf("add","remove","move","set","wet","bypass","auto_set","auto_clear")
-    val ports=p.ports.mapIndexed { idx, v ->
-        val name=if(isEq7) "B${idx/5+1} ${v.name}" else v.name
-        val flags=buildString {
-            if(v.integer) append(",int")
-            if(v.toggled) append(",0|1")
-            if(isTune && (pitchLocked || idx<2)) append(",LOCKED")
+    val portsText=if(isEq7) {
+        val bandDefaults=(0 until 7).joinToString("; ") { b ->
+            val base=b*5
+            "B${b+1}(ports $base..${base+4}): en=${p.ports[base].def.toInt()},type=${p.ports[base+1].def.toInt()},freq=${p.ports[base+2].def},gain=${p.ports[base+3].def},Q=${p.ports[base+4].def}"
         }
-        "$idx:$name[${v.min}..${v.max},def=${v.def}$flags]"
-    }.joinToString(", ")
-    "${p.id} (${p.name}) ops=${ops.joinToString("/")} | ports: $ports"
+        "7 bands (band k uses base=(k-1)*5: +0 Enabled[0..1,0|1], +1 Type[0..4,int: 0=Peak,1=LowShelf,2=HighShelf,3=HP,4=LP], +2 Freq[20..20000 Hz], +3 Gain[-18..18 dB], +4 Q[0.3..10]) | defaults: $bandDefaults"
+    } else {
+        p.ports.mapIndexed { idx, v ->
+            val flags=buildString {
+                if(v.integer) append(",int")
+                if(v.toggled) append(",0|1")
+                if(isTune && (pitchLocked || idx<2)) append(",LOCKED")
+            }
+            "$idx:${v.name}[${v.min}..${v.max},def=${v.def}$flags]"
+        }.joinToString(", ")
+    }
+    val purposeTag=if(includePurpose) " — ${pluginPurpose(p.id)}" else ""
+    val tuneNote=if(isTune) when {
+        pitchLocked && vocalEditorAllowed -> " [Global AutoPitch LOCKED; Vocal Editor pitch_* AUTHORIZED]"
+        !pitchLocked && vocalEditorAllowed -> " [AutoPitch ports 2..7 + Vocal Editor pitch_* AUTHORIZED; Key/Scale 0..1 LOCKED]"
+        !pitchLocked -> " [AutoPitch ports 2..7 AUTHORIZED; pitch_* DISABLED]"
+        else -> " [LOCKED]"
+    } else ""
+    "${p.id} (${p.name})$purposeTag$tuneNote | ops=${ops.joinToString("/")} | ports: $portsText"
 }
 
 internal fun chainSummary(t:Track):String = if(t.effects.isEmpty()) "[]" else

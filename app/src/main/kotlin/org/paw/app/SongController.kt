@@ -1883,12 +1883,26 @@ class SongController(
                 } finally {temp.forEach {it.delete()}}
             }
             val result=withContext(Dispatchers.IO) {
-                SessionRunner(snapshot,plugins,brief,budget,dir,bounce,progress,::profile) { rel -> File(projectDir,rel) }.run()
+                SessionRunner(
+                    original=snapshot,
+                    catalog=plugins,
+                    brief=brief,
+                    budget=budget,
+                    dir=dir,
+                    bounce=bounce,
+                    status=progress,
+                    analyze=::profile,
+                    sourceResolver={ rel -> File(projectDir,rel) },
+                    dryStemCache=archive.dryStemCache(),
+                ).run()
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             guard(song==snapshot && catalog==plugins,"Project changed. Discarded the proposal.")
             val next=result.versions.last().song
-            val report=result.copy(notes=result.notes+listOf("Artist · "+brief.instructions,budget.limits.model.code+" · "+budget.summary()))
+            val report=result.copy(
+                notes=result.notes+listOf("Artist · "+brief.instructions,budget.activeModelCode+" · "+budget.summary()),
+                apiLogs=budget.requestLogs.toList(),
+            )
             archive.save(report,dir)
             saved=true
             if(next!=snapshot) { pushUndo();applySnapshot(next) }

@@ -169,4 +169,65 @@ class EngineerUiTest : SnapshotBase() {
         scope.cancel()
         c.stop()
     }
+
+    @Test
+    @Config(qualifiers = "w906dp-h1088dp-160dpi")
+    fun settingsExposesFallbackAndReliabilityControlsAndReportShowsPerRequestApiLogs() {
+        val c = demoController(app) { ShadowEngine.transport = 0 }
+        settle()
+        val scope = MainScope()
+        val desk = EngineerDesk(app, c, scope)
+        val origWav = File(c.projectDir, "orig_api.wav").also { writeTestWav(it) }
+        val origVer = Version("Original", c.song, origWav, Reading(-18.0, 0.4, 0L, """{"estimatedPeakDB":-8.0}"""))
+        val logs = listOf(
+            org.paw.app.ApiAttemptLog(
+                requestIndex = 1, attempt = 1, stage = "Mix", model = "gemini-3.5-flash-lite",
+                httpCode = 503, apiStatus = "UNAVAILABLE", inputTokens = 0, outputTokens = 0,
+                estimatedInputTokens = 11200, payloadBytes = 14800L, audioBytes = 3200000L,
+                reusedUploads = 0, newUploads = 3, durationMs = 1200L, backoffMs = 1500L,
+                outcome = "retry", errorDetail = "This model is currently experiencing high demand.",
+            ),
+            org.paw.app.ApiAttemptLog(
+                requestIndex = 1, attempt = 2, stage = "Mix", model = "gemini-3.6-flash",
+                httpCode = 200, apiStatus = "OK", inputTokens = 11140, outputTokens = 820,
+                estimatedInputTokens = 11200, payloadBytes = 14800L, audioBytes = 3200000L,
+                reusedUploads = 3, newUploads = 0, durationMs = 2400L, fallbackFrom = "gemini-3.5-flash-lite",
+                outcome = "success",
+            ),
+        )
+        desk.page = 2 // Settings tab
+        desk.lastApiError = "Model: gemini-3.5-flash-lite · HTTP 503 UNAVAILABLE — This model is currently experiencing high demand."
+        desk.lastApiLogs = logs
+        desk.report = Session(
+            versions = listOf(origVer),
+            notes = listOf("Mix outcome · Improvements applied and verified"),
+            changes = listOf("Vox #2 · gain 1.0 → 0.9"),
+            regions = emptyList(),
+            apiLogs = logs,
+        )
+
+        content { EngineerSurface(desk, {}) { _, _ -> } }
+        settle()
+
+        // 1. Exact API error banner and expandable attempt trace visible in status bar
+        compose.onNode(hasText("Exact API error · Model: gemini-3.5-flash-lite · HTTP 503 UNAVAILABLE", substring = true)).assertIsDisplayed()
+        compose.onNodeWithText("Show API attempt log (2)").performClick()
+        compose.onNode(hasText("fallback from gemini-3.5-flash-lite", substring = true)).assertIsDisplayed()
+
+        // 2. Settings tab exposes configurable fallback, retry policy, and Files API upload reuse toggle
+        compose.onNodeWithText("Reliability  /  retries, fallback & upload reuse").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Reuse audio uploads (Gemini Files API: ON)").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(false, desk.useFilesApi) }
+        compose.onNodeWithText("Reuse audio uploads (Gemini Files API: OFF)").performScrollTo().assertIsDisplayed()
+
+        // 3. Report tab displays per-request API & token usage log with fallback and upload reuse summary
+        compose.onNodeWithText("Report").performClick()
+        settle()
+        compose.onNodeWithText("API & token usage log (2 entries)").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("2 HTTP attempt(s) (1 non-200) · 11140 in / 820 out tok", substring = true)).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("fallback: gemini-3.5-flash-lite→gemini-3.6-flash", substring = true)).performScrollTo().assertIsDisplayed()
+
+        scope.cancel()
+        c.stop()
+    }
 }
