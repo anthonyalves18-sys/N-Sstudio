@@ -152,21 +152,21 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
     val fbOptions=d.fallbackOptions()
     val fbIndex=fbOptions.indexOfFirst { it.first==d.fallbackSetting }.coerceAtLeast(0)
     Choice("Fallback model (free-tier audio)",fbOptions.map { it.second },fbIndex) { d.chooseFallback(fbOptions[it].first) }
-    Text("Active fallback chain: "+d.fallbackSummary()+". Automatically switches on repeated HTTP 503/429/404 and stays on the healthy model for the rest of the session.",style=DimStyle)
+    Text("Active fallback chain: "+d.fallbackSummary()+". Automatically switches on sustained HTTP 503/429/404 and stays on the healthy model for the session. Global cap: max "+d.maxPerCallHttpAttempts()+" HTTP attempts/call, "+d.maxSessionHttpAttempts()+"/session.",style=DimStyle)
     val retryChoices=listOf(0 to "Off (0 retries)",2 to "2 retries (fast)",4 to "4 retries (recommended)",6 to "6 retries (patient)")
     val retryIndex=retryChoices.indexOfFirst { it.first==d.maxRetries }.let { if(it>=0) it else 2 }
     Choice("Auto-retry (exponential backoff)",retryChoices.map { it.second },retryIndex) { d.chooseMaxRetries(retryChoices[it].first) }
     Toggle(if(d.useFilesApi) "Reuse audio uploads (Gemini Files API: ON)" else "Reuse audio uploads (Gemini Files API: OFF)",
         d.useFilesApi,Colors.accent,{d.toggleFilesApi()})
-    Text("Uploads audio excerpts once (stored 48 h free by Google) and reuses them across retries, model fallbacks, and multi-turn reviews instead of resending megabytes of Base64 WAV.",style=DimStyle)
+    Text("Uploads audio > 64 KB once (stored 48 h free) and references it by fileUri to save upload bandwidth and reduce timeouts across retries and turns. Does NOT reduce model input tokens — stateless generateContent still counts audio tokens unless Google reports model context cache hits.",style=DimStyle)
     HorizontalDivider()
-    Text("Reviews stop after covering the range. No fixed request ceiling.",style=BodyStyle)
+    Text("Holistic multipass refines the complete mix each pass, revisiting earlier decisions freely and retaining the best verified result.",style=BodyStyle)
     var count by remember {mutableStateOf(d.passes.toString())}
     OutlinedTextField(count,{v->if(v.length<=6 && v.all {it.isDigit()}) {
         count=v
         d.passes=v.toIntOrNull()?.coerceAtLeast(1) ?: 1
         d.rememberLimits()
-    }},singleLine=true,label={Text("Automatic passes per stage · minimum 1")})
+    }},singleLine=true,label={Text("Holistic refinement passes per stage · minimum 1")})
     OutlinedTextField(d.cap,{d.cap=it;d.rememberLimits()},Modifier.fillMaxWidth(),singleLine=true,
         label={Text("Estimated USD ceiling · blank disables")},isError=d.limits()==null,
         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
@@ -191,7 +191,7 @@ internal fun EngineerSurface(d:EngineerDesk,close:()->Unit,jump:(Advice,String)-
         Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Text(c.song.name,style=TitleStyle)
             Text(d.code+"   /   planned calls · "+required,style=MonoStyle)
-            Text("Fallback: "+d.fallbackSummary()+"  ·  Retries: "+d.maxRetries+"  ·  Upload reuse: "+(if(d.useFilesApi) "Files API" else "Inline"),style=MonoDimStyle)
+            Text("Fallback: "+d.fallbackSummary()+"  ·  Cap: "+d.maxPerCallHttpAttempts()+"/call ("+d.maxSessionHttpAttempts()+"/session)  ·  Wire uploads: "+(if(d.useFilesApi) "Files API" else "Inline"),style=MonoDimStyle)
         }
     }
     Choice("Operation",Mission.entries.map {it.label},d.task.ordinal) {d.task=Mission.entries[it]}
@@ -346,10 +346,13 @@ private fun stamp(frames:Long):String {
         }
     }
     if(report.apiLogs.isNotEmpty()) {
-        val totalIn=report.apiLogs.sumOf { it.inputTokens }
-        val totalOut=report.apiLogs.sumOf { it.outputTokens }
+        val reported=report.apiLogs.filter { it.usageReported }
+        val totalIn=reported.sumOf { it.inputTokens }
+        val totalOut=reported.sumOf { it.outputTokens }
+        val totalCached=reported.sumOf { it.cachedTokens }
         val httpAttempts=report.apiLogs.count { it.outcome!="deduplicated" }
-        val failedAttempts=report.apiLogs.count { it.httpCode!=200 && it.outcome!="deduplicated" }
+        val unreportedFailed=report.apiLogs.filter { !it.usageReported && it.outcome!="deduplicated" }
+        val estUnreportedIn=unreportedFailed.sumOf { it.estimatedInputTokens }
         val reused=report.apiLogs.sumOf { it.reusedUploads }
         val uploaded=report.apiLogs.sumOf { it.newUploads }
         val fallbacks=report.apiLogs.mapNotNull { it.fallbackFrom.takeIf { s -> s.isNotEmpty() }?.let { from -> "$from→${it.model}" } }.distinct()
@@ -357,12 +360,18 @@ private fun stamp(frames:Long):String {
         Text("API & token usage log (${report.apiLogs.size} ${if(report.apiLogs.size==1) "entry" else "entries"})",style=NameStyle)
         Text(buildString {
             append("$httpAttempts HTTP attempt(s)")
-            if(failedAttempts>0) append(" ($failedAttempts non-200)")
-            append(" · $totalIn in / $totalOut out tok")
-            if(reused>0 || uploaded>0) append(" · audio $reused reused / $uploaded uploaded")
-            if(dedups>0) append(" · $dedups deduplicated")
+            if(unreportedFailed.isNotEmpty()) append(" (${unreportedFailed.size} failed)")
+            append(" · API-reported: $totalIn in / $totalOut out tok")
+            if(totalCached>0) append(" ($totalCached model-cached)")
+            if(dedups>0) append(" · $dedups local dedup")
             if(fallbacks.isNotEmpty()) append(" · fallback: ${fallbacks.joinToString(", ")}")
         },style=MonoDimStyle)
+        if(unreportedFailed.isNotEmpty()) {
+            Text("Failed HTTP usage unreported by API (${unreportedFailed.size} attempt(s); local rough est. ~$estUnreportedIn in tok, not confirmed billed).",style=DimStyle)
+        }
+        if(reused>0 || uploaded>0) {
+            Text("Wire upload reuse (bandwidth only, not model token caching): $reused URI reused / $uploaded uploaded.",style=DimStyle)
+        }
         report.apiLogs.take(if(details) report.apiLogs.size else 6).forEach { entry ->
             Text(entry.formatLine(),style=MonoDimStyle)
         }

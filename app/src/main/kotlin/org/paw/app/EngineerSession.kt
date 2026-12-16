@@ -393,28 +393,31 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
     }
 
     private fun stageFocusDirective(stageName:String,pass:Int,totalPasses:Int):String {
-        if(stageName=="Master") return "Stage E — Mastering Engineer: finalize tonal balance, glue, and dynamics on track -1 while strictly meeting <= -1.0 dBTP and 0 near-rail frames."
-        val pitchAction=if(brief.protectMelody) "targeted Vocal Editor pitch_offset (<= 0.5 st within the same chromatic note) on unedited detected noteIds"
-            else "targeted Vocal Editor pitch_set/pitch_offset on detected noteIds that are off-pitch or drifting (preserve vibrato and slides)"
-        if(totalPasses<=1) return buildString {
-            append("Cohesive Vocal Production & Mix Pass: address highest-impact priorities together — ")
-            if(brief.allowVocalEditor) append("(A) Pitch & Note Editing via $pitchAction; ")
-            else if(!brief.locked) append("(A) Pitch & Note Editing via vibrato-preserving Tune ports 2..7; ")
-            append("(B) Tonal Beauty (Resonance Suppressor, Dynamic EQ, Formant Shifter, Harmonic Exciter, Parametric EQ); ")
-            append("(C) Dynamics (Noise Gate, Compressor/Multiband/De-ess/Gain); ")
-            append("(D) Creative Depth (Saturation, Vocal Doubler, Delay/Reverb, and section-contrast auto_set automation). ")
+        if(stageName=="Master") {
+            return if(totalPasses<=1)
+                "Holistic Mastering Pass: refine tonal balance, stereo coherence, dynamic punch, and translation on Master track -1 while strictly meeting <= -1.0 dBTP and 0 near-rail frames."
+            else
+                "Holistic Mastering Pass $pass of $totalPasses: evaluate the complete master on track -1 against the supplied audio and 48 kHz measurements. Freely revisit, refine, reorder, or remove earlier mastering decisions to improve overall tonal balance, glue, and dynamic translation while strictly meeting <= -1.0 dBTP and 0 near-rail frames. Return an empty edits array and state no adjustment necessary if the current best verified master is already optimal."
+        }
+        val pitchClause=when {
+            brief.allowVocalEditor && brief.protectMelody ->
+                "authorized melody-protected Vocal Editor pitch_offset (<= 0.5 st within the same chromatic note on unedited detected noteIds)"
+            brief.allowVocalEditor ->
+                "authorized Vocal Editor pitch_set/pitch_offset/pitch_adjust/pitch_clear on detected noteIds (preserving vibrato and glides)"
+            !brief.locked ->
+                "vibrato-preserving Global AutoPitch adjustments (ports 2..7)"
+            else ->
+                "all unlocked non-Tune mixing FX (leaving Global AutoPitch slot 0 untouched)"
+        }
+        if(totalPasses<=1 || pass<=1) return buildString {
+            val label=if(totalPasses<=1) "Holistic Vocal Production & Mix Pass" else "Holistic Mix Pass 1 of $totalPasses"
+            append("$label: listen to the complete mix and dry stems alongside all 48 kHz DSP measurements, and craft the entire vocal production and mix together as one interconnected musical whole — addressing balance, gain/pan, precision 7-band EQ, Resonance Suppressor, Dynamic EQ, Formant Shifter, Harmonic Exciter, Noise Gate, Compressor, Multiband Dynamics, De-esser, Saturation, Vocal Doubler, Delay, Reverb, section automation, and $pitchClause together rather than isolating one FX category. ")
             append("Configure every added shaping plugin beyond neutral defaults and emit all executable operations in the 'edits' array now.")
         }
-        return when(pass) {
-            1 -> if(brief.allowVocalEditor || !brief.locked)
-                "Stage A+B — Pitch & Tonal Foundation: "+
-                    (if(brief.allowVocalEditor) "fix off-pitch notes and phrase-end drift with $pitchAction (never touching global AutoPitch settings while locked)"
-                        else "adjust vibrato-preserving Tune settings (ports 2..7)")+
-                    ", and sculpt core vocal tone (Resonance Suppressor, Dynamic EQ, Formant Shifter, broad EQ)."
-            else
-                "Stage B — Tonal Foundation: remove unpleasant resonances/nasality/harshness (Resonance Suppressor, Dynamic EQ, Formant Shifter, EQ) and enhance vocal richness."
-            2 -> "Stage C+D — Dynamics, Creative Texture & Section Automation: refine vocal consistency (Noise Gate/Compressor/Multiband/De-ess), add harmonic sheen/saturation, stereo Vocal Doubler / Delay / Reverb depth, and use auto_set for verse-to-chorus contrast."
-            else -> "Stage D — Final Polish: refine balance, space, automation, and remove any effect that does not clearly improve the sound."
+        return buildString {
+            append("Holistic Refinement Pass $pass of $totalPasses: listen critically to the complete current mix and inspect all 48 kHz measurements as a finished song. ")
+            append("Do NOT follow predetermined FX categories — freely revisit, refine, rebalance, reorder, or remove ANY earlier decision (precision EQ, resonance suppression, dynamics, de-essing, harmonic sheen, saturation, spatial depth, gain/pan, automation, or $pitchClause) whenever an earlier change reveals a better overall vocal and mix balance. ")
+            append("Emit edits only if they make the complete mix audibly better than the current best verified version; otherwise return an empty edits array and state in strategy/remaining that no further adjustment is necessary.")
         }
     }
 
@@ -516,7 +519,24 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
             }
             if(directive.isNotBlank()) appendLine("STAGE & TURN DIRECTIVE: "+directive)
             if(compactContext) {
-                appendLine("Live editable tracks and FX slot indices:\n"+editableTrackChainsSummary(s,masterStage))
+                if(canEdit) {
+                    val editableTargets=if(masterStage) listOf(s.master) else s.tracks.filter { it.kind==TRACK_AUDIO }
+                    val compactConfigs=JSONArray(editableTargets.map { t ->
+                        trackInfo(
+                            t=t,
+                            role=trackRole(t),
+                            editable=true,
+                            pitchLocked=brief.locked,
+                            catalog=catalog,
+                            vocalEditorAllowed=vocalOk,
+                            manualRegions=original.track(t.id)?.pitchRegions.orEmpty(),
+                            compact=true,
+                        )
+                    })
+                    appendLine("Live editable tracks and FX parameters: "+compactConfigs)
+                } else {
+                    appendLine("Live editable tracks and FX slot indices:\n"+editableTrackChainsSummary(s,masterStage))
+                }
             } else {
                 val trackConfigs=JSONArray((s.tracks+s.master).map { t ->
                     trackInfo(
@@ -531,10 +551,10 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                     )
                 })
                 appendLine("Current configuration: "+trackConfigs)
-                // Dry stem metrics are essential on planning/analysis turns; on Baseline-vs-Candidate review both full-mix 48 kHz metrics are compared directly.
-                if(measurements.isNotEmpty() && candidate==null) appendLine("Dry stem 48 kHz metrics: "+measurements)
+                // Include dry stem 48 kHz metrics on planning turns AND on multipass review turns where Gemini can propose another holistic pass.
+                if(measurements.isNotEmpty() && (candidate==null || canEdit)) appendLine("Dry stem 48 kHz metrics: "+measurements)
             }
-            if(detectedByTrack.isNotEmpty() && !masterStage && candidate==null && (!compactContext || vocalOk)) {
+            if(detectedByTrack.isNotEmpty() && !masterStage && (candidate==null || (canEdit && vocalOk)) && (!compactContext || vocalOk)) {
                 val noteRows=detectedByTrack.values.flatMap { list ->
                     list.sortedByDescending { abs(it.errorCents)+abs(it.driftCents)/2 }.take(if(compactContext) 15 else 40)
                 }.sortedWith(compareBy({it.trackId},{it.startSec}))
@@ -926,54 +946,76 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 notes.add("Transactional rollback ($name pass $pass) · "+outcome.rolledBack.joinToString(" | ").take(1200))
             }
 
-            // Bounded recovery & repair loop (at most 2 recovery/repair requests per pass):
-            // handles empty edits with actionable strategy, all-invalid edits, and follow-up validation repair.
+            // Bounded recovery & repair loop (at most 2 attempts per pass):
+            // - Strictly technical validation repair (when proposed edits failed schema/slot/range/flat checks)
+            //   may omit audio on attempt 1 ONLY by supplying the exact prior rejected edits JSON + live track config.
+            // - Artistic/strategy recovery (when 0 edits were emitted despite actionable work) MUST supply full audio
+            //   and 48 kHz DSP evidence because generateContent is stateless and does not remember earlier audio.
             var recoveryAttempts=0
+            var repairAttemptsInPass=0
             val maxRecoveryAttempts=2
             while(outcome.song==best.song && recoveryAttempts<maxRecoveryAttempts &&
                 budget.remainingRequests()>reserveForMaster && budget.hasRoomForAnotherRequest()) {
-                val needsRepair=outcome.rejected.isNotEmpty()
+                val needsRepair=outcome.proposedCount>0 && outcome.rejected.isNotEmpty()
                 val needsEmptyRecovery=!needsRepair && mentionsActionableWork(decision,master,best.reading)
                 if(!needsRepair && !needsEmptyRecovery) break
                 recoveryAttempts++
                 stageRecoveries++
                 val turnStage:String
                 val turnDirective:String
+                val technicalOnlyRepair:Boolean
                 if(needsRepair) {
                     execRepairTurns++
+                    repairAttemptsInPass++
+                    // Only the 1st pure validation repair attempt omits audio; if technical repair fails again, restore full audio + DSP context.
+                    technicalOnlyRepair=repairAttemptsInPass==1
                     turnStage=if(recoveryAttempts==1) "$name repair" else "$name repair $recoveryAttempts"
+                    val priorEditsJson=runCatching { decision.getJSONArray("edits").toString().take(6000) }.getOrDefault("[]")
+                    val priorStrategy=decision.optionalWords("strategy","").take(400)
                     turnDirective=buildString {
-                        append("Your previous edits were rejected by mixer validation: ")
+                        append("STRICTLY TECHNICAL VALIDATION REPAIR (stateless call — fix ONLY the broken operations without inventing an unrelated artistic direction). ")
+                        if(priorStrategy.isNotBlank()) append("Your prior stated strategy: \"$priorStrategy\". ")
+                        append("Your previously proposed edits JSON: $priorEditsJson. ")
+                        append("Mixer validation rejected these operations: ")
                         append(outcome.rejected.joinToString("; ").take(1400))
-                        append(". Correct the invalid or flat-default operations and return valid executable edits now. ")
-                        append("Remember: locking Global AutoPitch / Vocal Editor ONLY protects builtin:nos_tune and pitch_* — all other non-Tune FX, gain, pan, and automation are fully unlocked. ")
-                        append("Respect exact slot indices, port ranges, integer flags, non-flat parameters, and track roles.")
+                        append(". Correct ONLY the invalid slot indices, out-of-range values, integer flags, flat-default shaping plugins, or locked-Tune collisions and return valid executable edits now. ")
+                        append("Remember: locking Global AutoPitch / Vocal Editor ONLY protects builtin:nos_tune and pitch_* — all other non-Tune FX, gain, pan, and automation are fully unlocked.")
                     }
                 } else {
                     execRecoveryTurns++
+                    technicalOnlyRepair=false
                     turnStage=if(recoveryAttempts==1) "$name follow-up" else "$name recovery $recoveryAttempts"
+                    val priorAssessment=decision.optionalWords("assessment","").take(450)
                     val priorStrategy=decision.optionalWords("strategy","").take(600)
                     turnDirective=if(master && !isMasterSafe(best.reading)) {
-                        "Current master violates safety (%.2f dBTP, %d near-rail; ceiling <= -1.0 dBTP) but you returned an empty edits array. Emit concrete master (-1) edits using PAW Limiter and/or master gain staging to achieve <= -1.0 dBTP cleanly."
+                        "Current master violates safety (%.2f dBTP, %d near-rail; ceiling <= -1.0 dBTP) but you returned an empty edits array. Listen to the attached master audio and emit concrete master (-1) edits using PAW Limiter and/or master gain staging to achieve <= -1.0 dBTP cleanly."
                             .format(best.reading.estimatedPeakDB(),best.reading.clipped)
                     } else {
                         buildString {
-                            append("You identified unresolved issues or recommended processing in your assessment/strategy")
-                            if(priorStrategy.isNotBlank()) append(" (\"$priorStrategy\")")
+                            append("STATELESS ARTISTIC RECOVERY — full current mix audio, dry stems, and 48 kHz measurements are attached because generateContent does not retain prior audio. ")
+                            append("In your previous response you identified actionable mixing work")
+                            if(priorAssessment.isNotBlank()) append(" (assessment: \"$priorAssessment\")")
+                            if(priorStrategy.isNotBlank()) append(" (strategy: \"$priorStrategy\")")
                             append(", but returned an empty edits array (0 executable operations). ")
                             append("This is an EXECUTION turn (canEdit=true), NOT recommendations-only. ")
                             append("ALL non-Tune built-in FX (EQ, Resonance Suppressor, Dynamic EQ, Compressor, Multiband, Noise Gate, Saturation, De-esser, Harmonic Exciter, Formant Shifter, Vocal Doubler, Delay, Reverb, gain, pan, automation) ARE FULLY UNLOCKED even if Global AutoPitch or Vocal Editor is locked. ")
                             if(brief.allowVocalEditor && !master) {
                                 append("The Vocal Editor permission IS granted: do not ask the user to unlock anything for individual note or phrase-end drift fixes — emit valid pitch_* edits for notes you judged correctable with confidence >= 0.55. ")
                             }
-                            append("Emit concrete, valid, non-flat structured operations in the 'edits' array now (verdict 'keep') to implement your strategy, or explicitly state in strategy/remaining that no adjustment is necessary or possible with the available tools. ")
+                            append(stageFocusDirective(name,pass,budget.limits.passes)).append(' ')
+                            append("Emit concrete, valid, non-flat structured operations in the 'edits' array now (verdict 'keep'), or explicitly state in strategy/remaining that no adjustment is necessary or possible with the available tools. ")
                             append(recoveryExampleJson(best.song,master))
                         }
                     }
                 }
                 decision=try {
-                    // Gemini just heard the exact baseline mix and dry stems on the preceding turn; omit redundant audio on pure JSON repair/recovery.
-                    ask(best,null,turnStage,true,emptyList(),directive=turnDirective,compactContext=true,includeBaseAudio=false)
+                    if(technicalOnlyRepair) {
+                        // Audio-free ONLY for strictly technical validation repair with verbatim prior edits & exact live track/port metadata.
+                        ask(best,null,turnStage,true,emptyList(),directive=turnDirective,compactContext=true,includeBaseAudio=false)
+                    } else {
+                        // Artistic/strategy recovery MUST receive actual mix audio + dry stems + full 48 kHz DSP evidence.
+                        ask(best,null,turnStage,true,extra,directive=turnDirective,compactContext=false,includeBaseAudio=true)
+                    }
                 } catch(e:EngineerError) {
                     if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                         interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
@@ -1040,6 +1082,10 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 val why="Rejected ${trial.name} by local headroom or level check (%.1f LUFS, %.2f dBTP, %d near-rail)."
                     .format(trial.reading.lufs,trial.reading.estimatedPeakDB(),trial.reading.clipped)
                 notes.add(why)
+                if(best.song!=initial.song) {
+                    notes.add("Retained best verified mix (${best.name}: %.1f LUFS, %.2f dBTP) after ${trial.name} failed safety."
+                        .format(best.reading.lufs,best.reading.estimatedPeakDB()))
+                }
                 updateBatchStatus(batchIndices,OperationStage.Rejected,why)
                 stageRejected+=batchIndices.size
                 execRejected+=batchIndices.size
@@ -1048,8 +1094,10 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 trial.file.delete()
                 if(pass<budget.limits.passes && budget.hasRoomForAnotherRequest()) {
                     decision=try {
-                        ask(best,null,"$name retry ${pass+1}",true,emptyList(),
-                            directive="$why Propose a safer alternative configuration that stays within headroom and level bounds.",compactContext=true)
+                        // Stateless retry after safety failure MUST retain current best audio + dry stems + full 48 kHz DSP metrics.
+                        ask(best,null,"$name retry ${pass+1}",true,extra,
+                            directive="$why Best verified mix (${best.name}) has been retained. Listen to the attached audio and propose a safer holistic configuration that stays within headroom and level bounds (${stageFocusDirective(name,pass+1,budget.limits.passes)}).",
+                            compactContext=false,includeBaseAudio=true)
                     } catch(e:EngineerError) {
                         if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                             interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"
@@ -1062,7 +1110,11 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 }
                 break
             }
-            val nextPassHint=if(pass<budget.limits.passes) " If you accept and want another pass, focus next on: "+stageFocusDirective(name,pass+1,budget.limits.passes) else ""
+            val nextPassHint=if(pass<budget.limits.passes) {
+                " If you accept Candidate and believe the complete mix can still be improved further, emit holistic refinement edits for Pass ${pass+1} of ${budget.limits.passes} on top of Candidate right now ("+
+                    stageFocusDirective(name,pass+1,budget.limits.passes)+
+                    "). If Candidate is already optimal, return verdict 'accept' with an empty edits array and state no further adjustment necessary."
+            } else ""
             val reviewDirective=(if(outcome.rejected.isNotEmpty())
                 "Note: ${outcome.rejected.size} invalid edit(s) were skipped before rendering (${outcome.rejected.joinToString("; ").take(400)}). Evaluate ONLY the actually applied changes heard in the Candidate audio."
             else "")+nextPassHint
@@ -1090,16 +1142,31 @@ internal class SessionRunner(private val original:Song,private val catalog:List<
                 val cand=trial.copy(name="${trial.name} (rejected by AI · safe to audition)")
                 candidates.add(cand)
                 val why="Rejected ${trial.name} after listening review; superior previous version restored. Safe rendered candidate '${cand.name}' preserved for manual audition."
-                dropPending("candidate ${trial.name} rejected after listening review; previous version restored")
-                notes.add("Rejected ${trial.name} after listening review; superior previous version restored. Safe candidate '${cand.name}' preserved for manual audition.")
+                dropPending("candidate ${trial.name} rejected after listening review; superior previous version restored")
+                notes.add(why)
+                if(best.song!=initial.song) {
+                    notes.add("Retained best verified mix (${best.name}: %.1f LUFS, %.2f dBTP) after ${trial.name} was rejected."
+                        .format(best.reading.lufs,best.reading.estimatedPeakDB()))
+                }
                 updateBatchStatus(batchIndices,OperationStage.Rejected,why)
                 stageRejected+=batchIndices.size
                 execRejected+=batchIndices.size
                 execFailureReasons.add("Listening review rejected ${trial.name} (verdict=${review.optionalWords("verdict","reject")}).")
                 if(pass<budget.limits.passes && budget.hasRoomForAnotherRequest()) {
+                    val critique=review.optionalWords("assessment","").take(500)
+                    val remainingNote=review.optionalWords("remaining","").take(300)
                     decision=try {
-                        ask(best,null,"$name alternative ${pass+1}",true,emptyList(),
-                            directive="Candidate ${trial.name} was rejected after listening review. Try a meaningfully different, better-calibrated approach (${stageFocusDirective(name,pass+1,budget.limits.passes)}), or return empty edits if the previous sound should be retained.",compactContext=true)
+                        // Stateless alternative pass MUST retain full audio of best + dry stems + full 48 kHz metrics + rejection critique.
+                        ask(best,null,"$name alternative ${pass+1}",true,extra,
+                            directive=buildString {
+                                append("Candidate ${trial.name} was rejected after listening review (critique: \"$critique\"")
+                                if(remainingNote.isNotBlank()) append("; remaining: \"$remainingNote\"")
+                                append("). Best verified mix (${best.name}) has been retained. ")
+                                append("Listen to the attached audio and try a meaningfully better holistic refinement from ${best.name} (")
+                                append(stageFocusDirective(name,pass+1,budget.limits.passes))
+                                append("), or return empty edits if ${best.name} should be retained as final.")
+                            },
+                            compactContext=false,includeBaseAudio=true)
                     } catch(e:EngineerError) {
                         if(e.kind in listOf(ErrorKind.Quota,ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Network,ErrorKind.Budget)) {
                             interruptedOutcome=if(e.kind==ErrorKind.Budget) "Request budget exhausted" else "Temporary API failure (prior accepted progress preserved)"

@@ -151,12 +151,15 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         mark(r,"Applied")
         progress="One change applied · Undo available. Listen before deciding."
     }
-    fun totals()="Device · "+prefs.getInt("calls",0)+" attempts · "+prefs.getLong("tokens",0)+" tokens · priced calls only · est. USD %.4f".format(prefs.getFloat("usd",0f))
+    fun totals()="Device · "+prefs.getInt("calls",0)+" HTTP attempts · "+prefs.getLong("tokens",0)+" API-reported tokens · priced calls only · est. USD %.4f".format(prefs.getFloat("usd",0f))
+    fun maxSessionHttpAttempts():Int = maxOf(24,passes*8+8)
+    fun maxPerCallHttpAttempts():Int = if(fallbackSetting==Model.FALLBACK_OFF) (1+maxRetries).coerceIn(1,7) else (maxRetries+2).coerceIn(4,8)
     fun limits():Limits? {
-        if(cap.isBlank()) return Limits(model,requests,passes,Double.POSITIVE_INFINITY)
+        val capAttempts=maxSessionHttpAttempts()
+        if(cap.isBlank()) return Limits(model,requests,passes,Double.POSITIVE_INFINITY,capAttempts)
         val d=cap.replace(',','.').toDoubleOrNull() ?: return null
         if(!model.priced || d !in .001..100.0) return null
-        return Limits(model,requests,passes,d)
+        return Limits(model,requests,passes,d,capAttempts)
     }
     fun rememberLimits() {
         if(limits()!=null) prefs.edit().putString("cap",cap)
@@ -231,6 +234,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         model=controls.model,
         maxRetries=maxRetries,
         fallbackModels=resolvedFallbacks(),
+        maxTotalAttemptsPerCall=maxPerCallHttpAttempts(),
         uploadCache=if(enableFilesApi) store.uploadCache() else null,
         usesFilesApi=enableFilesApi,
         onRetry={ n,waitMs,msg ->

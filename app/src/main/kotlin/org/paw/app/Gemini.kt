@@ -49,6 +49,8 @@ internal data class ApiAttemptLog(
     val apiStatus:String,
     val inputTokens:Int,
     val outputTokens:Int,
+    val cachedTokens:Int=0,
+    val usageReported:Boolean=httpCode==200,
     val estimatedInputTokens:Int=0,
     val payloadBytes:Long=0L,
     val audioBytes:Long=0L,
@@ -69,6 +71,8 @@ internal data class ApiAttemptLog(
         "apiStatus" to apiStatus,
         "inputTokens" to inputTokens,
         "outputTokens" to outputTokens,
+        "cachedTokens" to cachedTokens,
+        "usageReported" to usageReported,
         "estimatedInputTokens" to estimatedInputTokens,
         "payloadBytes" to payloadBytes,
         "audioBytes" to audioBytes,
@@ -94,14 +98,18 @@ internal data class ApiAttemptLog(
             append(" · $apiStatus")
         }
         if(outcome.isNotBlank()) append(" · $outcome")
-        if(inputTokens>0 || outputTokens>0) {
-            append(" · $inputTokens in / $outputTokens out tok")
-        } else if(estimatedInputTokens>0 && outcome!="deduplicated") {
-            append(" · 0 out (est. ~$estimatedInputTokens in)")
+        if(usageReported) {
+            append(" · API-reported: $inputTokens in / $outputTokens out tok")
+            if(cachedTokens>0) append(" ($cachedTokens model-cached)")
+        } else if(outcome=="deduplicated") {
+            append(" · 0 API tokens (local duplicate avoided)")
+        } else {
+            append(" · API usage: unreported")
+            if(estimatedInputTokens>0) append(" (local est. ~$estimatedInputTokens in)")
         }
         if(payloadBytes>0) append(" · %.1f KB wire".format(payloadBytes/1024.0))
         if(reusedUploads>0 || newUploads>0) {
-            append(" · uploads: $reusedUploads reused, $newUploads new")
+            append(" · wire uploads: $reusedUploads URI reused, $newUploads uploaded")
         }
         if(durationMs>0) append(" · %.1fs".format(durationMs/1000.0))
         if(backoffMs>0) append(" · backoff %.1fs".format(backoffMs/1000.0))
@@ -109,26 +117,32 @@ internal data class ApiAttemptLog(
     }
 }
 
-internal fun apiAttemptLogFromJson(o:JSONObject):ApiAttemptLog = ApiAttemptLog(
-    requestIndex=o.optInt("requestIndex",0),
-    attempt=o.optInt("attempt",1),
-    stage=o.optString("stage",""),
-    model=o.optString("model",""),
-    httpCode=o.optInt("httpCode",0),
-    apiStatus=o.optString("apiStatus",""),
-    inputTokens=o.optInt("inputTokens",0),
-    outputTokens=o.optInt("outputTokens",0),
-    estimatedInputTokens=o.optInt("estimatedInputTokens",0),
-    payloadBytes=o.optLong("payloadBytes",0L),
-    audioBytes=o.optLong("audioBytes",0L),
-    reusedUploads=o.optInt("reusedUploads",0),
-    newUploads=o.optInt("newUploads",0),
-    durationMs=o.optLong("durationMs",0L),
-    backoffMs=o.optLong("backoffMs",0L),
-    fallbackFrom=o.optString("fallbackFrom",""),
-    outcome=o.optString("outcome",""),
-    errorDetail=o.optString("errorDetail",""),
-)
+internal fun apiAttemptLogFromJson(o:JSONObject):ApiAttemptLog {
+    val httpCode=o.optInt("httpCode",0)
+    val outcome=o.optString("outcome","")
+    return ApiAttemptLog(
+        requestIndex=o.optInt("requestIndex",0),
+        attempt=o.optInt("attempt",1),
+        stage=o.optString("stage",""),
+        model=o.optString("model",""),
+        httpCode=httpCode,
+        apiStatus=o.optString("apiStatus",""),
+        inputTokens=o.optInt("inputTokens",0),
+        outputTokens=o.optInt("outputTokens",0),
+        cachedTokens=o.optInt("cachedTokens",0),
+        usageReported=o.optBoolean("usageReported",httpCode==200 && outcome!="deduplicated"),
+        estimatedInputTokens=o.optInt("estimatedInputTokens",0),
+        payloadBytes=o.optLong("payloadBytes",0L),
+        audioBytes=o.optLong("audioBytes",0L),
+        reusedUploads=o.optInt("reusedUploads",0),
+        newUploads=o.optInt("newUploads",0),
+        durationMs=o.optLong("durationMs",0L),
+        backoffMs=o.optLong("backoffMs",0L),
+        fallbackFrom=o.optString("fallbackFrom",""),
+        outcome=outcome,
+        errorDetail=o.optString("errorDetail",""),
+    )
+}
 
 internal class EngineerError(
     val safe:String,
@@ -196,8 +210,9 @@ internal data class Model(
         val Lite31=Model("gemini-3.1-flash-lite",.25,1.50,"MEDIUM",freeTierAudio=true)
         val Lite25=Model("gemini-2.5-flash-lite",.10,.40,null,freeTierAudio=true)
         val entries=listOf(Lite,Flash38,Flash,Lite31,Lite25)
-        // Ordered audio-capable free-tier fallback preference: prioritize lowest-latency / separate capacity pools first.
-        val freeTierAudioOrder=listOf(Lite31,Flash,Flash38,Lite,Lite25)
+        // Quality-first verified free-tier audio-capable fallback order (Dec 2026):
+        // prefer stronger Flash multimodal models (3.8 Flash, 3.6 Flash) before lighter/legacy tiers.
+        val freeTierAudioOrder=listOf(Flash38,Flash,Lite,Lite31,Lite25)
         fun supportsThinkingCode(code:String)=code.startsWith("gemini-3") || code.startsWith("gemini-4")
         fun named(code:String)=entries.find {it.code==code} ?: Model(code)
         fun resolveFallbacks(primary:Model,setting:String,discovered:List<String> = emptyList()):List<Model> {
@@ -214,11 +229,16 @@ internal data class Model(
     }
 }
 
+private val nonMixingModelTokens=listOf("-tts","-live","-image","transcribe","embedding","imagen","veo","lyria","aqa")
+
 // ListModels advertises methods and context size, not audio or schema support.
+// Filter out specialized TTS/Live/Image/Transcribe endpoints that cannot run unary audio+JSON mixing.
 internal fun candidates(page:JSONObject)=page.getJSONArray("models").rows().mapNotNull { row ->
     val id=row.optString("name").removePrefix("models/")
+    val low=id.lowercase()
     val methods=row.optJSONArray("supportedGenerationMethods") ?: return@mapNotNull null
     if(!id.matches(Regex("gemini-[A-Za-z0-9._-]+")) ||
+        nonMixingModelTokens.any { it in low } ||
         (0 until methods.length()).none {methods.optString(it)=="generateContent"} ||
         row.optInt("outputTokenLimit",8192)<8192 || row.optInt("inputTokenLimit",32768)<32768) null
     else id
@@ -229,6 +249,7 @@ internal data class Limits(
     val requests:Int=Int.MAX_VALUE,
     val passes:Int=1,
     val usd:Double=.5,
+    val maxHttpAttempts:Int=24,
 )
 internal data class Sound(val label:String,val bytes:ByteArray,val fileUri:String?=null,val mimeType:String="audio/wav")
 internal data class Answer(
@@ -241,6 +262,7 @@ internal data class Answer(
     val reusedUploads:Int=0,
     val newUploads:Int=0,
     val deduplicated:Boolean=false,
+    val cachedTokens:Int=0,
 )
 internal fun interface Provider {
     suspend fun ask(prompt:String,sounds:List<Sound>,schema:JSONObject):Answer
@@ -364,8 +386,14 @@ internal class Budget(
 ) {
     var count=0
     var retries=0
+    var httpAttempts=0
+    // Strictly API-reported token counts from Google's usageMetadata on successful responses.
     var input=0
     var output=0
+    var cachedTokens=0
+    // Failed HTTP attempts where Google returned no usageMetadata (local rough estimate kept strictly separate).
+    var unreportedFailedAttempts=0
+    var estimatedUnreportedInputTokens=0
     var cost=0.0
     var reserved=0.0
     var activeModelCode:String=limits.model.code
@@ -376,26 +404,43 @@ internal class Budget(
     private val responseCache=mutableMapOf<String,JSONObject>()
 
     fun remainingRequests():Int=(limits.requests-count).coerceAtLeast(0)
+    fun remainingHttpAttempts():Int=(limits.maxHttpAttempts-httpAttempts).coerceAtLeast(0)
     fun hasRoomForAnotherRequest(estimatedAudioBytes:Long=2_000_000L):Boolean {
-        if(count>=limits.requests) return false
+        if(count>=limits.requests || httpAttempts>=limits.maxHttpAttempts) return false
         val m=Model.named(activeModelCode)
         val estimate=((20000+4096+estimatedAudioBytes/1000)*m.input+(if(m.thinking==null) 8192 else 16384)*m.output)/1e6
         return cost+estimate<=limits.usd
     }
     fun summary():String {
-        val retryNote=if(retries>0) " ($retries ${if(retries==1) "retry" else "retries"})" else ""
+        val retryNote=if(retries>0) ", $retries ${if(retries==1) "retry" else "retries"}" else ""
+        val httpNote=if(httpAttempts>0) " ($httpAttempts/${limits.maxHttpAttempts} HTTP$retryNote)" else if(retries>0) " ($retries ${if(retries==1) "retry" else "retries"})" else ""
         val fallbackNote=if(activeModelCode!=limits.model.code) " · fallback→$activeModelCode" else ""
+        val cacheNote=if(cachedTokens>0) " ($cachedTokens model-cached)" else ""
+        val failedNote=if(unreportedFailedAttempts>0) " · $unreportedFailedAttempts failed HTTP (usage unreported; local est. ~$estimatedUnreportedInputTokens in)" else ""
         val uploadNote=when {
-            reusedUploads>0 && newUploads>0 -> " · audio $reusedUploads reused/$newUploads uploaded"
-            reusedUploads>0 -> " · $reusedUploads audio reused"
-            newUploads>0 -> " · $newUploads audio uploaded"
+            reusedUploads>0 && newUploads>0 -> " · wire uploads: $reusedUploads URI reused/$newUploads new"
+            reusedUploads>0 -> " · wire uploads: $reusedUploads URI reused"
+            newUploads>0 -> " · wire uploads: $newUploads new"
             else -> ""
         }
-        val dedupNote=if(deduplicatedRequests>0) " · $deduplicatedRequests cached" else ""
+        val dedupNote=if(deduplicatedRequests>0) " · $deduplicatedRequests local dedup" else ""
         val activeModel=Model.named(activeModelCode)
-        if(!activeModel.priced) return "$count requests$retryNote$fallbackNote · $input in / $output out$uploadNote$dedupNote · cost unknown"
-        return "%d requests%s%s · %d in / %d out%s%s · est. USD %.4f"
-            .format(count,retryNote,fallbackNote,input,output,uploadNote,dedupNote,cost)
+        if(!activeModel.priced) {
+            return "$count calls$httpNote$fallbackNote · API-reported: $input in / $output out$cacheNote$failedNote$uploadNote$dedupNote · cost unknown"
+        }
+        return "%d calls%s%s · API-reported: %d in / %d out%s%s%s%s · est. USD %.4f"
+            .format(count,httpNote,fallbackNote,input,output,cacheNote,failedNote,uploadNote,dedupNote,cost)
+    }
+
+    private fun recordAttemptMetrics(logs:List<ApiAttemptLog>) {
+        for(entry in logs) {
+            if(entry.outcome=="deduplicated") continue
+            httpAttempts++
+            if(!entry.usageReported) {
+                unreportedFailedAttempts++
+                estimatedUnreportedInputTokens+=entry.estimatedInputTokens
+            }
+        }
     }
 
     private fun requestFingerprint(stage:String,prompt:String,sounds:List<Sound>,schema:JSONObject):String {
@@ -426,6 +471,8 @@ internal class Budget(
                     apiStatus="CACHED",
                     inputTokens=0,
                     outputTokens=0,
+                    cachedTokens=0,
+                    usageReported=false,
                     audioBytes=audio,
                     outcome="deduplicated",
                 ))
@@ -436,6 +483,8 @@ internal class Budget(
         val m=Model.named(activeModelCode)
         val estimate=((textBytes/4+4096+audio/1000)*m.input+(if(m.thinking==null) 8192 else 16384)*m.output)/1e6
         guard(count<limits.requests && cost+estimate<=limits.usd,"Session limit reached before next request. No changes applied.",ErrorKind.Budget)
+        guard(httpAttempts<limits.maxHttpAttempts,
+            "Global HTTP attempt budget (${limits.maxHttpAttempts}) exhausted for this session. Stopped to prevent retry amplification.",ErrorKind.Budget)
         currentCoroutineContext().ensureActive()
         count++
         val reqNum=count
@@ -445,14 +494,13 @@ internal class Budget(
         if(provider is Gemini) {
             provider.currentStage=stage
             provider.currentRequestIndex=reqNum
+            provider.remainingSessionAttempts=(limits.maxHttpAttempts-httpAttempts).coerceAtLeast(1)
         }
         val a=try {
             provider.ask(prompt,sounds,schema)
         } catch(e:EngineerError) {
-            if(e.attempts.isNotEmpty()) {
-                requestLogs.addAll(e.attempts)
-            } else {
-                requestLogs.add(ApiAttemptLog(
+            val entries=if(e.attempts.isNotEmpty()) e.attempts else listOf(
+                ApiAttemptLog(
                     requestIndex=reqNum,
                     attempt=1,
                     stage=stage,
@@ -461,15 +509,19 @@ internal class Budget(
                     apiStatus=e.apiStatus.ifEmpty { e.kind.name },
                     inputTokens=0,
                     outputTokens=0,
+                    cachedTokens=0,
+                    usageReported=false,
                     estimatedInputTokens=estIn,
                     audioBytes=audio,
                     durationMs=System.currentTimeMillis()-startMs,
                     outcome="failed",
                     errorDetail=e.apiMessage.ifEmpty { e.safe },
-                ))
-            }
-            // Failed HTTP rejections with no response payload were not billed for output tokens; keep count accurate.
-            if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Quota,ErrorKind.Credentials,ErrorKind.Model,ErrorKind.Schema,ErrorKind.Audio,ErrorKind.Payload,ErrorKind.Malformed)) {
+                )
+            )
+            requestLogs.addAll(entries)
+            recordAttemptMetrics(entries)
+            // Failed HTTP rejections with no response payload returned no usageMetadata; keep reserved USD clear.
+            if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit,ErrorKind.Quota,ErrorKind.Credentials,ErrorKind.Model,ErrorKind.Schema,ErrorKind.Audio,ErrorKind.Payload,ErrorKind.Malformed,ErrorKind.Budget)) {
                 reserved=0.0
             }
             throw e
@@ -479,10 +531,8 @@ internal class Budget(
         retries+=a.retries
         reusedUploads+=a.reusedUploads
         newUploads+=a.newUploads
-        if(a.attempts.isNotEmpty()) {
-            requestLogs.addAll(a.attempts)
-        } else {
-            requestLogs.add(ApiAttemptLog(
+        val entries=if(a.attempts.isNotEmpty()) a.attempts else listOf(
+            ApiAttemptLog(
                 requestIndex=reqNum,
                 attempt=1+a.retries,
                 stage=stage,
@@ -491,19 +541,24 @@ internal class Budget(
                 apiStatus="OK",
                 inputTokens=a.input,
                 outputTokens=a.output,
+                cachedTokens=a.cachedTokens,
+                usageReported=true,
                 estimatedInputTokens=estIn,
                 audioBytes=audio,
                 reusedUploads=a.reusedUploads,
                 newUploads=a.newUploads,
                 durationMs=System.currentTimeMillis()-startMs,
                 outcome="success",
-            ))
-        }
+            )
+        )
+        requestLogs.addAll(entries)
+        recordAttemptMetrics(entries)
         guard(a.input>=0 && a.output>=0,"Usage unavailable. Stopped to protect your budget.",ErrorKind.Budget)
         val billedModel=Model.named(resolvedModelCode)
         val price=(a.input*billedModel.input+a.output*billedModel.output)/1e6
         input+=a.input
         output+=a.output
+        cachedTokens+=a.cachedTokens
         cost+=price
         reserved=0.0
         log(a.input,a.output,price)
@@ -579,10 +634,11 @@ internal class Gemini(
     private val jitter:()->Double={ kotlin.random.Random.nextDouble() },
     private val onRetry:(Int,Long,String)->Unit={ _,_,_ -> },
     private val fallbackModels:List<Model> = emptyList(),
-    private val fallbackMaxRetries:Int=2,
+    private val fallbackMaxRetries:Int=1,
     private val initialBackoffMs:Long=1500L,
     private val maxBackoffMs:Long=30_000L,
     private val maxNetworkRetries:Int=2,
+    private val maxTotalAttemptsPerCall:Int=6,
     private val uploadCache:AudioUploadCache?=null,
     internal val usesFilesApi:Boolean=false,
     private val uploadThresholdBytes:Int=65_536,
@@ -591,6 +647,7 @@ internal class Gemini(
 ):Provider {
     internal var currentStage:String=""
     internal var currentRequestIndex:Int=0
+    internal var remainingSessionAttempts:Int=Int.MAX_VALUE
 
     private val modelChain:List<Model> = (listOf(model)+fallbackModels).distinctBy { it.code }
     private var activeModel:Model = model
@@ -821,7 +878,8 @@ internal class Gemini(
             guard(usage!=null && usage.has("promptTokenCount") && usage.has("totalTokenCount"),
                 "Usage unavailable. Stopped to protect your budget.",ErrorKind.Budget)
             val input=usage!!.getInt("promptTokenCount")
-            return Answer(parsed,input,usage.getInt("totalTokenCount")-input)
+            val cached=usage.optInt("cachedContentTokenCount",0).coerceAtLeast(0)
+            return Answer(parsed,input,usage.getInt("totalTokenCount")-input,cachedTokens=cached)
         }
     }
 
@@ -1053,17 +1111,27 @@ internal class Gemini(
         val reqIdx=if(currentRequestIndex>0) currentRequestIndex else 1
         val stageLabel=currentStage
         val modelsToTry=candidateModelsForCall()
+        val effectiveCallCap=minOf(maxTotalAttemptsPerCall.coerceAtLeast(1),remainingSessionAttempts.coerceAtLeast(1))
         val allAttempts=mutableListOf<ApiAttemptLog>()
+        var attemptsUsedInCall=0
         var totalRetries=0
         var lastError:EngineerError?=null
         var prevModelCode=""
         var uploadsAccounted=false
+        var hitAttemptCap=false
 
-        for((modelIdx,candidate) in modelsToTry.withIndex()) {
+        outer@ for((modelIdx,candidate) in modelsToTry.withIndex()) {
             currentCoroutineContext().ensureActive()
+            if(attemptsUsedInCall>=effectiveCallCap) {
+                hitAttemptCap=true
+                break
+            }
             val hasNextModel=modelIdx<modelsToTry.lastIndex
             val nextModel=modelsToTry.getOrNull(modelIdx+1)
-            val modelRetryLimit=if(modelIdx==0) maxRetries else minOf(maxRetries,fallbackMaxRetries)
+            // When fallback models are configured, cap primary retries to 2 (3 attempts max) so
+            // failover happens promptly within the global HTTP attempt budget rather than amplifying 503s.
+            val primaryRetryLimit=if(modelsToTry.size>1) minOf(maxRetries,2) else maxRetries
+            val modelRetryLimit=if(modelIdx==0) primaryRetryLimit else minOf(maxRetries,fallbackMaxRetries)
             var retriesOnThisModel=0
             var netRetriesOnThisModel=0
             var fileRefreshed=false
@@ -1074,6 +1142,11 @@ internal class Gemini(
 
             while(true) {
                 currentCoroutineContext().ensureActive()
+                if(attemptsUsedInCall>=effectiveCallCap) {
+                    hitAttemptCap=true
+                    break@outer
+                }
+                attemptsUsedInCall++
                 val attemptNum=retriesOnThisModel+1
                 val attemptNewUploads=if(!uploadsAccounted) prepared.newUploadCount else 0
                 val attemptReusedUploads=if(!uploadsAccounted) prepared.reusedCount else prepared.reusedCount+prepared.newUploadCount
@@ -1091,6 +1164,8 @@ internal class Gemini(
                         apiStatus="OK",
                         inputTokens=ans.input,
                         outputTokens=ans.output,
+                        cachedTokens=ans.cachedTokens,
+                        usageReported=true,
                         estimatedInputTokens=estInputTokens,
                         payloadBytes=payload.contentLength(),
                         audioBytes=audioBytes,
@@ -1113,9 +1188,10 @@ internal class Gemini(
                     val dur=clock()-t0
                     lastError=e
                     val detail=e.apiMessage.ifEmpty { e.safe }
+                    val hasBudgetForMore=attemptsUsedInCall<effectiveCallCap
 
                     // If a cached Files API URI expired or was rejected, evict it, re-upload once, and retry cleanly.
-                    if(prepared.usedCacheKeys.isNotEmpty() && !fileRefreshed && isStaleFileUriError(e)) {
+                    if(hasBudgetForMore && prepared.usedCacheKeys.isNotEmpty() && !fileRefreshed && isStaleFileUriError(e)) {
                         fileRefreshed=true
                         uploadCache?.invalidate(prepared.usedCacheKeys)
                         prepared=prepareSoundParts(sounds)
@@ -1130,6 +1206,8 @@ internal class Gemini(
                             apiStatus=e.apiStatus.ifEmpty { e.kind.name },
                             inputTokens=0,
                             outputTokens=0,
+                            cachedTokens=0,
+                            usageReported=false,
                             estimatedInputTokens=estInputTokens,
                             payloadBytes=payload.contentLength(),
                             audioBytes=audioBytes,
@@ -1144,7 +1222,7 @@ internal class Gemini(
                     }
 
                     // If a fallback/discovered model rejects thinkingConfig, drop thinkingConfig once on that model.
-                    if(thinking!=null && e.httpCode==400 && detail.lowercase().contains("thinking")) {
+                    if(hasBudgetForMore && thinking!=null && e.httpCode==400 && detail.lowercase().contains("thinking")) {
                         thinking=null
                         payload=AudioRequest(prompt,prepared.parts,schema,null)
                         allAttempts.add(ApiAttemptLog(
@@ -1156,6 +1234,8 @@ internal class Gemini(
                             apiStatus=e.apiStatus.ifEmpty { "INVALID_ARGUMENT" },
                             inputTokens=0,
                             outputTokens=0,
+                            cachedTokens=0,
+                            usageReported=false,
                             estimatedInputTokens=estInputTokens,
                             payloadBytes=payload.contentLength(),
                             audioBytes=audioBytes,
@@ -1169,8 +1249,8 @@ internal class Gemini(
                         continue
                     }
 
-                    val canRetryNet=e.kind==ErrorKind.Network && e.retryable && netRetriesOnThisModel<maxNetworkRetries
-                    val canRetryHttp=e.kind!=ErrorKind.Network && e.retryable && retriesOnThisModel<modelRetryLimit
+                    val canRetryNet=hasBudgetForMore && e.kind==ErrorKind.Network && e.retryable && netRetriesOnThisModel<maxNetworkRetries
+                    val canRetryHttp=hasBudgetForMore && e.kind!=ErrorKind.Network && e.retryable && retriesOnThisModel<modelRetryLimit
                     if(canRetryNet || canRetryHttp) {
                         retriesOnThisModel++
                         totalRetries++
@@ -1187,6 +1267,8 @@ internal class Gemini(
                             apiStatus=e.apiStatus.ifEmpty { e.kind.name },
                             inputTokens=0,
                             outputTokens=0,
+                            cachedTokens=0,
+                            usageReported=false,
                             estimatedInputTokens=estInputTokens,
                             payloadBytes=payload.contentLength(),
                             audioBytes=audioBytes,
@@ -1203,7 +1285,10 @@ internal class Gemini(
                         continue
                     }
 
-                    val canFallback=hasNextModel && nextModel!=null && isFallbackEligible(e)
+                    val canFallback=hasBudgetForMore && hasNextModel && nextModel!=null && isFallbackEligible(e)
+                    if(!hasBudgetForMore && (e.retryable || (hasNextModel && isFallbackEligible(e)))) {
+                        hitAttemptCap=true
+                    }
                     if(e.kind in listOf(ErrorKind.Quota,ErrorKind.Model)) {
                         permanentlyUnavailable.add(candidate.code)
                     } else if(e.kind in listOf(ErrorKind.TransientService,ErrorKind.RateLimit)) {
@@ -1218,6 +1303,8 @@ internal class Gemini(
                         apiStatus=e.apiStatus.ifEmpty { e.kind.name },
                         inputTokens=0,
                         outputTokens=0,
+                        cachedTokens=0,
+                        usageReported=false,
                         estimatedInputTokens=estInputTokens,
                         payloadBytes=payload.contentLength(),
                         audioBytes=audioBytes,
@@ -1225,12 +1312,12 @@ internal class Gemini(
                         newUploads=attemptNewUploads,
                         durationMs=dur,
                         fallbackFrom=prevModelCode,
-                        outcome=if(canFallback) "fallback" else "failed",
+                        outcome=if(canFallback) "fallback" else if(hitAttemptCap) "capped" else "failed",
                         errorDetail=detail,
                     ))
-                    if(canFallback) {
+                    if(canFallback && nextModel!=null) {
                         prevModelCode=candidate.code
-                        onFallback(candidate.code,nextModel!!.code,detail)
+                        onFallback(candidate.code,nextModel.code,detail)
                         break
                     }
                     val chainSummary=if(modelsToTry.size>1 && allAttempts.map { it.model }.distinct().size>1) {
@@ -1241,8 +1328,9 @@ internal class Gemini(
                         }
                         " Tried models: $tried."
                     } else ""
+                    val capNote=if(hitAttemptCap) " Stopped at HTTP attempt cap ($attemptsUsedInCall/$effectiveCallCap)." else ""
                     throw EngineerError(
-                        safe=e.safe+chainSummary,
+                        safe=e.safe+chainSummary+capNote,
                         kind=e.kind,
                         retryable=e.retryable,
                         retryAfterMs=e.retryAfterMs,
@@ -1256,8 +1344,9 @@ internal class Gemini(
             }
         }
         val finalErr=lastError ?: EngineerError("All configured Gemini models failed.",ErrorKind.TransientService)
+        val capNote=if(hitAttemptCap) " Stopped at HTTP attempt cap ($attemptsUsedInCall/$effectiveCallCap)." else ""
         throw EngineerError(
-            safe=finalErr.safe,
+            safe=finalErr.safe+capNote,
             kind=finalErr.kind,
             retryable=finalErr.retryable,
             retryAfterMs=finalErr.retryAfterMs,

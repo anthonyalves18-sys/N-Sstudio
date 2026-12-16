@@ -965,8 +965,10 @@ class EngineerTest {
         val session=SessionRunner(song,catalog,Brief(Mission.Mix,"Julia Wolf dark shoegaze vocal",null,false),
             Budget(Limits(requests=6,passes=2),provider),dir,bounce,{}).run()
         assertEquals(3,calls)
-        assertTrue(prompts[0].contains("Stage A+B — Pitch & Tonal Foundation"))
-        assertTrue(prompts[1].contains("Stage C+D — Dynamics, Creative Texture & Section Automation"))
+        assertTrue(prompts[0].contains("Holistic Mix Pass 1 of 2"))
+        assertTrue(prompts[1].contains("Holistic Refinement Pass 2 of 2"))
+        assertFalse(prompts[0].contains("Stage A+B"))
+        assertFalse(prompts[1].contains("Stage C+D"))
         assertTrue(session.notes.any { it.contains("Verified ·") })
         assertTrue(session.notes.any { it.contains("Intended strategy:") })
         assertEquals(0.82f,session.versions.last().song.tracks.first().gain)
@@ -2016,7 +2018,7 @@ class EngineerTest {
                     else MockHttpResp(200,okGeminiEnvelope(obj("ok" to true),inTok=1200,outTok=45))
                 "fallback" -> when(modelId) {
                     Model.Lite.code -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","High demand on 3.5-flash-lite"))
-                    Model.Lite31.code -> MockHttpResp(429,errGeminiJson(429,"RESOURCE_EXHAUSTED","You exceeded your current quota, limit: 0 per day."))
+                    Model.Flash38.code -> MockHttpResp(429,errGeminiJson(429,"RESOURCE_EXHAUSTED","You exceeded your current quota, limit: 0 per day."))
                     Model.Flash.code -> MockHttpResp(200,okGeminiEnvelope(obj("verdict" to "keep","assessment" to "OK","strategy" to "None","remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),inTok=6100,outTok=310))
                     else -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","Busy"))
                 }
@@ -2041,29 +2043,29 @@ class EngineerTest {
             assertTrue(ansA.getBoolean("ok"))
             assertEquals(listOf(1500L,3000L,6000L),delaysA)
             assertEquals(4,budgetA.requestLogs.size)
-            assertEquals(3,budgetA.requestLogs.count { it.httpCode==503 && it.outcome=="retry" && it.outputTokens==0 && it.estimatedInputTokens>0 })
-            assertEquals(1,budgetA.requestLogs.count { it.httpCode==200 && it.outcome=="success" && it.inputTokens==1200 && it.outputTokens==45 })
+            assertEquals(3,budgetA.requestLogs.count { it.httpCode==503 && it.outcome=="retry" && !it.usageReported && it.outputTokens==0 && it.estimatedInputTokens>0 })
+            assertEquals(1,budgetA.requestLogs.count { it.httpCode==200 && it.outcome=="success" && it.usageReported && it.inputTokens==1200 && it.outputTokens==45 })
             assertEquals(3,budgetA.retries)
 
-            // B: Sustained 503 on 3.5-flash-lite + daily quota on 3.1-flash-lite -> automatic fallback to 3.6-flash + sticky session switch!
+            // B: Quality-first fallback order: 3.5-flash-lite -> 3.8-flash (quota 429) -> 3.6-flash (200 OK) + sticky session switch!
             mode="fallback"
             attemptsByModel.clear()
             paths.clear()
             val fallbacksSeen=mutableListOf<Pair<String,String>>()
             val fbChain=Model.resolveFallbacks(Model.Lite,Model.FALLBACK_AUTO)
-            assertTrue(fbChain.map { it.code }.containsAll(listOf(Model.Lite31.code,Model.Flash.code,Model.Flash38.code,Model.Lite25.code)))
+            assertEquals(listOf(Model.Flash38.code,Model.Flash.code,Model.Lite31.code,Model.Lite25.code),fbChain.map { it.code })
             val clientB=Gemini("token-b",Model.Lite,baseUrl,maxRetries=2,fallbackModels=fbChain,fallbackMaxRetries=1,
                 sleep={},jitter={ 0.0 },onFallback={ from,to,_ -> fallbacksSeen.add(from to to) })
             val budgetB=Budget(Limits(model=Model.Lite,usd=5.0),clientB)
             budgetB.call("Mix turn 1",emptyList(),decisionSchema,"Mix pass 1")
             assertEquals(Model.Flash.code,budgetB.activeModelCode)
-            assertEquals(listOf(Model.Lite.code to Model.Lite31.code, Model.Lite31.code to Model.Flash.code),fallbacksSeen)
-            // Turn 2 must go DIRECTLY to sticky healthy model (gemini-3.6-flash) with 0 wasted calls to 3.5-flash-lite or 3.1-flash-lite!
+            assertEquals(listOf(Model.Lite.code to Model.Flash38.code, Model.Flash38.code to Model.Flash.code),fallbacksSeen)
+            // Turn 2 must go DIRECTLY to sticky healthy model (gemini-3.6-flash) with 0 wasted calls to 3.5-flash-lite or 3.8-flash!
             val liteCountBeforeTurn2=attemptsByModel[Model.Lite.code] ?: 0
-            val lite31CountBeforeTurn2=attemptsByModel[Model.Lite31.code] ?: 0
+            val flash38CountBeforeTurn2=attemptsByModel[Model.Flash38.code] ?: 0
             budgetB.call("Mix turn 2",emptyList(),decisionSchema,"Mix review")
             assertEquals(liteCountBeforeTurn2,attemptsByModel[Model.Lite.code])
-            assertEquals(lite31CountBeforeTurn2,attemptsByModel[Model.Lite31.code])
+            assertEquals(flash38CountBeforeTurn2,attemptsByModel[Model.Flash38.code])
             assertEquals(2,attemptsByModel[Model.Flash.code])
             assertTrue(budgetB.summary().contains("fallback→${Model.Flash.code}"))
 
@@ -2284,16 +2286,18 @@ class EngineerTest {
         assertEquals(1,dryBounces)
         assertTrue(s3.notes.any { it.contains("Local analysis cache · reused 1 unchanged dry stem(s)") })
 
-        // 3. Repair & empty-edits recovery turns omit redundant baseline audio while listening review still receives both Baseline & Candidate audio.
+        // 3. Artistic recovery MUST retain full audio (stateless generateContent), while strictly technical validation repair omits audio and includes exact rejected edits JSON.
         val audioCountsByTurn=mutableListOf<Int>()
+        val capturedPromptsByTurn=mutableListOf<String>()
         var turn=0
-        val repairFlowProvider=Provider { _, audio, _ ->
+        val repairFlowProvider=Provider { prompt, audio, _ ->
             audioCountsByTurn.add(audio.size)
+            capturedPromptsByTurn.add(prompt)
             when(++turn) {
                 1 -> Answer(obj("verdict" to "keep","assessment" to "Vocal is boxy and loud","strategy" to "Trim gain and add EQ",
-                    "remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),1200,100) // triggers recovery
+                    "remaining" to "","edits" to JSONArray(),"regions" to JSONArray()),1200,100) // triggers artistic recovery
                 2 -> Answer(obj("verdict" to "keep","assessment" to "Applying","strategy" to "Invalid gain",
-                    "remaining" to "","edits" to JSONArray().put(edit("gain",99.0)),"regions" to JSONArray()),400,60) // triggers repair
+                    "remaining" to "","edits" to JSONArray().put(edit("gain",99.0)),"regions" to JSONArray()),400,60) // triggers strictly technical repair
                 3 -> response("keep",edit("gain",0.82))
                 else -> response("accept")
             }
@@ -2303,8 +2307,11 @@ class EngineerTest {
         assertEquals(0.82f,repaired.versions.last().song.tracks.first().gain)
         assertEquals(4,audioCountsByTurn.size)
         assertTrue("Turn 1 (initial) must include mix + dry audio",audioCountsByTurn[0]>=2)
-        assertEquals("Turn 2 (empty recovery) must omit redundant base audio",0,audioCountsByTurn[1])
-        assertEquals("Turn 3 (validation repair) must omit redundant base audio",0,audioCountsByTurn[2])
+        assertTrue("Turn 2 (stateless artistic recovery) MUST include full mix + dry audio",audioCountsByTurn[1]>=2)
+        assertTrue("Turn 2 prompt must note stateless audio-grounded recovery",capturedPromptsByTurn[1].contains("STATELESS ARTISTIC RECOVERY"))
+        assertEquals("Turn 3 (strictly technical validation repair #1) omits audio",0,audioCountsByTurn[2])
+        assertTrue("Turn 3 technical repair must include verbatim rejected edits JSON",capturedPromptsByTurn[2].contains("99"))
+        assertTrue("Turn 3 technical repair must be explicitly scoped to technical validation only",capturedPromptsByTurn[2].contains("STRICTLY TECHNICAL VALIDATION REPAIR"))
         assertEquals("Turn 4 (listening review) must include BOTH Baseline and Candidate audio",2,audioCountsByTurn[3])
         // Persist & reload apiLogs cleanly via EngineerStore.
         val store=EngineerStore(ApplicationProvider.getApplicationContext(),File(dir,"apilog-proj").apply { mkdirs() })
@@ -2442,6 +2449,185 @@ class EngineerTest {
         val wireReductionPct=100.0*(inlineReq.contentLength()-fileUriReq.contentLength())/inlineReq.contentLength().toDouble()
         println("WIRE PAYLOAD BENCHMARK (180 s audio): inline=${inlineReq.contentLength()} B -> fileData=${fileUriReq.contentLength()} B (${"%.2f".format(wireReductionPct)}% wire reduction)")
         assertTrue("Expected >99% HTTP wire payload reduction via Files API",wireReductionPct>99.0)
+    }
+
+    @Test fun audit_globalHttpAttemptCapPreventsRetryAmplificationAndFiltersNonMixingModels()=runBlocking {
+        // 1. Model discovery must filter out TTS, Live, Image, and Transcribe models that cannot run unary audio+JSON mixing.
+        val page=obj("models" to JSONArray()
+            .put(obj("name" to "models/gemini-3.8-flash","supportedGenerationMethods" to JSONArray().put("generateContent"),"inputTokenLimit" to 1048576,"outputTokenLimit" to 65536))
+            .put(obj("name" to "models/gemini-3.8-flash-tts","supportedGenerationMethods" to JSONArray().put("generateContent"),"inputTokenLimit" to 1048576,"outputTokenLimit" to 65536))
+            .put(obj("name" to "models/gemini-4-live","supportedGenerationMethods" to JSONArray().put("generateContent"),"inputTokenLimit" to 1048576,"outputTokenLimit" to 65536))
+            .put(obj("name" to "models/gemini-3.1-flash-lite-image","supportedGenerationMethods" to JSONArray().put("generateContent"),"inputTokenLimit" to 1048576,"outputTokenLimit" to 65536))
+            .put(obj("name" to "models/gemini-transcribe-1","supportedGenerationMethods" to JSONArray().put("generateContent"),"inputTokenLimit" to 1048576,"outputTokenLimit" to 65536))
+            .put(obj("name" to "models/gemini-3.6-flash","supportedGenerationMethods" to JSONArray().put("generateContent"),"inputTokenLimit" to 1048576,"outputTokenLimit" to 65536))
+        )
+        assertEquals(listOf("gemini-3.8-flash","gemini-3.6-flash"),candidates(page))
+
+        // 2. Global per-call AND per-session HTTP attempt budgets prevent retry amplification across 5-model Auto fallback chains.
+        val totalHttpHits=java.util.concurrent.atomic.AtomicInteger(0)
+        val (server,worker)=startMockHttpServer { _ ->
+            totalHttpHits.incrementAndGet()
+            MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","High demand across fleet"))
+        }
+        try {
+            val baseUrl="http://127.0.0.1:"+server.localPort+"/v1beta"
+            val fbChain=Model.resolveFallbacks(Model.Lite,Model.FALLBACK_AUTO)
+            assertEquals(4,fbChain.size)
+            // Even with maxRetries=4 + 4 fallback models, maxTotalAttemptsPerCall=6 caps call 1 to 6 attempts (NOT 17!),
+            // and Limits.maxHttpAttempts=9 caps call 2 to the remaining 3 attempts and blocks call 3 at 0 attempts!
+            val client=Gemini("token-cap",Model.Lite,baseUrl,maxRetries=4,fallbackModels=fbChain,fallbackMaxRetries=2,
+                maxTotalAttemptsPerCall=6,sleep={},jitter={ 0.0 })
+            val budget=Budget(Limits(model=Model.Lite,usd=5.0,maxHttpAttempts=9),client)
+
+            val err1=runCatching { budget.call("Turn 1",emptyList(),connectionSchema,"Mix") }.exceptionOrNull() as EngineerError
+            assertEquals(6,totalHttpHits.get())
+            assertEquals(6,budget.httpAttempts)
+            assertEquals(6,err1.attempts.size)
+            assertTrue(err1.safe.contains("Stopped at HTTP attempt cap (6/6)"))
+            assertEquals(0,budget.input) // Strictly API-reported: 0 because every attempt failed 503!
+            assertEquals(6,budget.unreportedFailedAttempts)
+            assertTrue(budget.estimatedUnreportedInputTokens>0)
+
+            val err2=runCatching { budget.call("Turn 2",emptyList(),connectionSchema,"Master") }.exceptionOrNull() as EngineerError
+            assertEquals(9,totalHttpHits.get())
+            assertEquals(9,budget.httpAttempts)
+            assertEquals(3,err2.attempts.size) // Remaining global session budget was 3!
+            assertTrue(err2.safe.contains("Stopped at HTTP attempt cap (3/3)"))
+
+            val err3=runCatching { budget.call("Turn 3",emptyList(),connectionSchema,"Review") }.exceptionOrNull() as EngineerError
+            assertEquals(ErrorKind.Budget,err3.kind)
+            assertEquals(9,totalHttpHits.get()) // 0 new HTTP requests fired!
+            assertTrue(err3.safe.contains("Global HTTP attempt budget (9) exhausted"))
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
+    }
+
+    @Test fun audit_distinguishesApiReportedModelCachingFromFilesApiAndLocalEstimates()=runBlocking {
+        var callNum=0
+        val (server,worker)=startMockHttpServer { req ->
+            when {
+                req.path.startsWith("/upload/v1beta/files") ->
+                    MockHttpResp(200,"{}",mapOf("X-Goog-Upload-URL" to "http://127.0.0.1:${req.headers["host"]!!.substringAfter(":")}/up/1"))
+                req.path.startsWith("/up/") ->
+                    MockHttpResp(200,obj("file" to obj("name" to "files/a1","uri" to "https://generativelanguage.googleapis.com/v1beta/files/a1","mimeType" to "audio/wav","state" to "ACTIVE","expirationTime" to "2099-01-01T00:00:00Z")).toString())
+                else -> when(++callNum) {
+                    1 -> MockHttpResp(503,errGeminiJson(503,"UNAVAILABLE","Busy")) // unreported failed attempt
+                    2 -> MockHttpResp(200,obj(
+                        "candidates" to JSONArray().put(obj("finishReason" to "STOP","content" to obj("parts" to JSONArray().put(obj("text" to obj("ok" to true).toString()))))),
+                        "usageMetadata" to obj("promptTokenCount" to 12000,"totalTokenCount" to 12800,"cachedContentTokenCount" to 4500),
+                    ).toString())
+                    else -> MockHttpResp(200,obj(
+                        "candidates" to JSONArray().put(obj("finishReason" to "STOP","content" to obj("parts" to JSONArray().put(obj("text" to obj("ok" to true).toString()))))),
+                        "usageMetadata" to obj("promptTokenCount" to 12000,"totalTokenCount" to 12500), // omitted cachedContentTokenCount -> 0 model-cached!
+                    ).toString())
+                }
+            }
+        }
+        try {
+            val baseUrl="http://127.0.0.1:"+server.localPort+"/v1beta"
+            val cache=AudioUploadCache(File(dir,"audit-up.json"))
+            val wav=ByteArray(80_000) { i -> (i and 0xFF).toByte() }
+            val sound=Sound("Lead",wav)
+            val client=Gemini("token-u",Model.Lite,baseUrl,maxRetries=2,sleep={},jitter={ 0.0 },uploadCache=cache,usesFilesApi=true)
+            val budget=Budget(Limits(model=Model.Lite,usd=5.0),client)
+
+            // Call 1: 1 failed 503 (unreported) + 1 HTTP 200 with 4500 API-reported cachedContentTokenCount
+            budget.call("Prompt 1",listOf(sound),connectionSchema,"Pass 1")
+            assertEquals(12000,budget.input)
+            assertEquals(800,budget.output)
+            assertEquals(4500,budget.cachedTokens)
+            assertEquals(1,budget.unreportedFailedAttempts)
+            assertTrue(budget.estimatedUnreportedInputTokens>0)
+            // Failed attempt estimate is NEVER mixed into API-reported input!
+            assertEquals(12000,budget.requestLogs.filter { it.usageReported }.sumOf { it.inputTokens })
+            assertEquals(0,budget.requestLogs.filter { !it.usageReported }.sumOf { it.inputTokens })
+            assertTrue(budget.requestLogs[0].formatLine().contains("API usage: unreported (local est."))
+            assertTrue(budget.requestLogs[1].formatLine().contains("API-reported: 12000 in / 800 out tok (4500 model-cached)"))
+            assertTrue(budget.summary().contains("API-reported: 12000 in / 800 out (4500 model-cached)"))
+            assertTrue(budget.summary().contains("1 failed HTTP (usage unreported; local est."))
+
+            // Call 2: Files API URI is reused (reusedUploads==1), but API omits cachedContentTokenCount -> model cachedTokens stays 4500 (adds 0)!
+            budget.call("Prompt 2",listOf(sound),connectionSchema,"Pass 2")
+            assertEquals(24000,budget.input)
+            assertEquals(4500,budget.cachedTokens) // Files API URI reuse did NOT fabricate model cache hits!
+            assertEquals(1,budget.reusedUploads)
+            assertTrue(budget.requestLogs.last().formatLine().contains("wire uploads: 1 URI reused, 0 uploaded"))
+            assertFalse(budget.requestLogs.last().formatLine().contains("model-cached"))
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
+    }
+
+    @Test fun audit_holisticMultipassRefinesCompleteMixRevisitsEarlierFxAndRetainsBestVerified()=runBlocking {
+        val fullCat=fullVocalCatalog()
+        val tuneDef=tuningPlugin.ports.map { it.def }
+        val tunedSong=Song("holistic-3pass",tracks=listOf(
+            Track(1,"Lead Vocal",effects=listOf(Effect(TUNE,tuneDef)),clips=listOf(Clip(7,"voice.wav",0,96000,0)))
+        ))
+        val prompts=mutableListOf<String>()
+        val audioCounts=mutableListOf<Int>()
+        var calls=0
+        val provider=Provider { prompt, audio, _ ->
+            prompts.add(prompt)
+            audioCounts.add(audio.size)
+            when(++calls) {
+                // Pass 1 (Holistic Mix Pass 1 of 3): adds EQ-7 (HPF 90 Hz + cut 350 Hz -3.0 dB) + Compressor + Reverb together!
+                1 -> response("keep",
+                    obj("op" to "add","track" to 1,"slot" to 1,"plugin" to "builtin:nos_eq7","port" to 0,"value" to 0,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Add EQ-7"),
+                    obj("op" to "set","track" to 1,"slot" to 1,"plugin" to "builtin:nos_eq7","port" to 1,"value" to 3,"start" to 0,"end" to 0,"aux" to 0,"reason" to "B1 HPF"),
+                    obj("op" to "set","track" to 1,"slot" to 1,"plugin" to "builtin:nos_eq7","port" to 2,"value" to 90,"start" to 0,"end" to 0,"aux" to 0,"reason" to "HPF 90 Hz"),
+                    obj("op" to "set","track" to 1,"slot" to 1,"plugin" to "builtin:nos_eq7","port" to 12,"value" to 350,"start" to 0,"end" to 0,"aux" to 0,"reason" to "B3 350 Hz"),
+                    obj("op" to "set","track" to 1,"slot" to 1,"plugin" to "builtin:nos_eq7","port" to 13,"value" to -3.0,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Cut mud -3 dB"),
+                    obj("op" to "add","track" to 1,"slot" to 2,"plugin" to "builtin:paw_comp","port" to 0,"value" to 0,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Add Comp"),
+                    obj("op" to "set","track" to 1,"slot" to 2,"plugin" to "builtin:paw_comp","port" to 0,"value" to -18.0,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Comp thresh"),
+                    obj("op" to "add","track" to 1,"slot" to 3,"plugin" to "builtin:paw_reverb","port" to 0,"value" to 0,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Add Reverb"),
+                    obj("op" to "wet","track" to 1,"slot" to 3,"plugin" to "builtin:paw_reverb","port" to 0,"value" to 0.25,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Reverb wet"),
+                    obj("op" to "gain","track" to 1,"slot" to 0,"plugin" to "","port" to 0,"value" to 0.90,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Balance level"),
+                )
+                // Listening Review of Pass 1 -> ACCEPTS Pass 1 AND emits Pass 2 holistic refinement revisiting Pass 1's EQ-7 + Compressor + Reverb!
+                2 -> response("accept",
+                    obj("op" to "set","track" to 1,"slot" to 1,"plugin" to "builtin:nos_eq7","port" to 13,"value" to -4.5,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Revisit Pass 1 EQ mud cut -> -4.5 dB"),
+                    obj("op" to "set","track" to 1,"slot" to 2,"plugin" to "builtin:paw_comp","port" to 0,"value" to -16.0,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Ease Pass 1 compressor threshold"),
+                    obj("op" to "wet","track" to 1,"slot" to 3,"plugin" to "builtin:paw_reverb","port" to 0,"value" to 0.18,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Tighten Pass 1 reverb"),
+                    obj("op" to "gain","track" to 1,"slot" to 0,"plugin" to "","port" to 0,"value" to 0.85,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Refine level"),
+                )
+                // Listening Review of Pass 2 -> ACCEPTS Pass 2 AND attempts Pass 3 over-aggressive push
+                3 -> response("accept",
+                    obj("op" to "gain","track" to 1,"slot" to 0,"plugin" to "","port" to 0,"value" to 0.55,"start" to 0,"end" to 0,"aux" to 0,"reason" to "Too quiet test"),
+                )
+                // Listening Review of Pass 3 -> REJECTS Pass 3; must retain best verified result (Pass 2)!
+                else -> response("reject")
+            }
+        }
+        val gainAwareBounce=Bounce { s, f, _ -> tone(f,s.tracks.first().gain*s.master.gain) }
+        val session=SessionRunner(tunedSong,fullCat,Brief(Mission.Mix,"Intimate, dark, lush vocal",null,locked=true),
+            Budget(Limits(requests=10,passes=3,usd=5.0),provider),dir,gainAwareBounce,{}).run()
+
+        assertEquals(4,calls)
+        // Holistic directives used on every pass (no predetermined FX categories)
+        assertTrue(prompts[0].contains("Holistic Mix Pass 1 of 3"))
+        assertTrue(prompts[1].contains("Holistic Refinement Pass 2 of 3"))
+        assertTrue(prompts[2].contains("Holistic Refinement Pass 3 of 3"))
+        assertTrue("Multipass review must include Pass 1 active EQ-7 settings so Pass 2 can revisit them",prompts[1].contains("350") && prompts[1].contains("-3"))
+        // Every pass & review carried audio
+        assertTrue(audioCounts.all { it>=2 })
+
+        // Best verified result (Pass 2) MUST be retained after Pass 3 rejection!
+        val finalTrack=session.versions.last().song.track(1)!!
+        assertEquals(0.85f,finalTrack.gain,0.001f)
+        assertEquals(tuneDef,finalTrack.effects[0].values) // Global AutoPitch lock strictly preserved!
+        assertEquals("builtin:nos_eq7",finalTrack.effects[1].pluginId)
+        assertEquals(90f,finalTrack.effects[1].values[2],0.01f) // Band 1 HPF preserved
+        assertEquals(-4.5f,finalTrack.effects[1].values[13],0.01f) // Pass 2 revisited Pass 1's EQ-7 cut!
+        assertEquals(-16f,finalTrack.effects[2].values[0],0.01f) // Pass 2 revisited Pass 1's Compressor!
+        assertEquals(0.18f,finalTrack.effects[3].mix,0.01f) // Pass 2 revisited Pass 1's Reverb!
+        // Safe rejected Pass 3 candidate is preserved for manual audition, and retention note is logged.
+        assertEquals(1,session.candidates.size)
+        assertTrue(session.candidates.single().name.contains("Mix pass 3"))
+        assertTrue(session.notes.any { it.contains("Retained best verified mix (Mix pass 2") })
     }
 }
 
