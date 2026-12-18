@@ -83,7 +83,9 @@ internal fun Tool(
             Modifier.size(size * 0.56f),
             tint = when {
                 !enabled -> Colors.muted
+                active && ink == Ceramic.porcelain -> Ceramic.cyan
                 active -> Colors.accent
+                (hover || pressed) && ink == Ceramic.porcelain -> Colors.text
                 else -> ink
             },
         )
@@ -142,6 +144,8 @@ internal fun desktopKeys(
             it.isCtrlPressed -> when {
                 it.key == Key.Z && !it.isShiftPressed -> c.undo()
                 it.key == Key.Y || it.key == Key.Z -> c.redo()
+                it.key == Key.M -> ui?.analyzing = true
+                it.key == Key.B -> ui?.comparing = true
                 it.key == Key.S -> c.flushProject()
                 it.key == Key.O -> library()
                 it.key == Key.D -> c.selectedClip?.let { (t, id) -> c.duplicateClip(t, id) }
@@ -168,7 +172,9 @@ internal fun DesktopMenu(
     val context = LocalContext.current
     val prefs = remember(context) { AppPrefs.of(context) }
     var engineer by remember { mutableStateOf(false) }
-    if (engineer) EngineerWindow(c, ui, tl) { engineer = false }
+    if (ui.comparing) ComparisonWindow(c,ui)
+    if (ui.analyzing) AnalysisWindow(c, ui, tl)
+    if (engineer && prefs.aiEnabled) EngineerWindow(c, ui, tl) { engineer = false }
     var menu by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -200,7 +206,7 @@ internal fun DesktopMenu(
         val wide = maxWidth >= 520.dp
         Column(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 6.dp),
+                Modifier.fillMaxWidth().height(28.dp).background(Ceramic.graphite).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -208,14 +214,14 @@ internal fun DesktopMenu(
                     Text(
                         "NôS",
                         Modifier.padding(horizontal = 6.dp),
-                        style = TitleStyle.copy(color = Colors.accent, fontSize = 13.sp),
+                        style = TitleStyle.copy(color = Ceramic.cyan, fontSize = 13.sp),
                     )
                 }
                 for (label in listOf("File", "Edit", "View")) Box {
                     Text(
                         label,
                         Modifier.clickable { menu = label }.padding(horizontal = 6.dp, vertical = 4.dp),
-                        style = NameStyle.copy(color = Colors.dim, fontSize = 11.sp),
+                        style = NameStyle.copy(color = Ceramic.porcelain, fontSize = 11.sp),
                     )
                     DropdownMenu(menu == label, { menu = "" }, containerColor = Colors.panel) {
                         when (label) {
@@ -259,7 +265,9 @@ internal fun DesktopMenu(
                                 item(if (StudioTheme.dark) "Theme: Switch to Ceramic Refined" else "Theme: Switch to Modern Industrial") {
                                     prefs.updateDarkTheme(!StudioTheme.dark)
                                 }
-                                item("AI Producer") { engineer = true }
+                                item("Mix Analysis   Ctrl+M") { ui.analyzing = true }
+                                item("Compare / snapshots   Ctrl+B") { ui.comparing = true }
+                                if (prefs.aiEnabled) item("AI Producer") { engineer = true }
                                 item("Audio I/O") { ui.open(SongPanel.Io) }
                                 item("Settings", run = settings)
                                 HorizontalDivider(color = Colors.line)
@@ -273,19 +281,21 @@ internal fun DesktopMenu(
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(2.dp))
-                        .background(Colors.accentFill)
-                        .border(1.dp, Colors.accent, RoundedCornerShape(2.dp))
-                        .clickable(onClickLabel = "AI Producer") { engineer = true }
+                        .background(Ceramic.cyan.copy(alpha=.1f))
+                        .border(1.dp, Ceramic.cyan.copy(alpha=.65f), RoundedCornerShape(2.dp))
+                        .clickable(onClickLabel = "Mix Analysis") { ui.analyzing = true }
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text("AI", style = MonoStyle.copy(color = Colors.accent, fontSize = 10.sp))
+                    Text(if (wide) "Mix Analysis" else "Analyze", style = MonoStyle.copy(color = Ceramic.cyan, fontSize = 10.sp))
                 }
+                Text("A/B", Modifier.clickable { ui.comparing = true }.padding(horizontal=6.dp,vertical=4.dp),
+                    style=MonoStyle.copy(color=Ceramic.cyan,fontSize=11.sp))
                 Text(
                     c.song.name,
                     Modifier.weight(1f).padding(horizontal = 8.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = NameStyle.copy(color = Colors.text, fontSize = 11.sp),
+                    style = NameStyle.copy(color = Ceramic.porcelain, fontSize = 11.sp),
                 )
                 if (wide || c.saveStatus == "Save failed") {
                     Text(
@@ -293,7 +303,7 @@ internal fun DesktopMenu(
                         Modifier.padding(end = 6.dp),
                         style = MonoDimStyle.copy(
                             fontSize = 10.sp,
-                            color = if (c.saveStatus == "Save failed") Colors.red else Colors.green,
+                            color = if (c.saveStatus == "Save failed") Colors.red else Color(0xFF69D4B4),
                         ),
                         maxLines = 1,
                     )
@@ -309,13 +319,13 @@ internal fun DesktopMenu(
                         padding = 6.dp,
                     )
                 }
-                Tool(R.drawable.lc_panels_top_left, "Arrangement (1)", ui.mode == SongMode.Tracks, size = 22.dp) {
+                Tool(R.drawable.lc_panels_top_left, "Arrangement (1)", ui.mode == SongMode.Tracks, ink = Ceramic.porcelain, size = 22.dp) {
                     ui.mode = SongMode.Tracks
                 }
-                Tool(R.drawable.lc_sliders_vertical, "Mixer (2)", ui.mode == SongMode.Mix, size = 22.dp) {
+                Tool(R.drawable.lc_sliders_vertical, "Mixer (2)", ui.mode == SongMode.Mix, ink = Ceramic.porcelain, size = 22.dp) {
                     ui.mode = SongMode.Mix
                 }
-                if (wide) Tool(R.drawable.lc_settings_2, "Settings", size = 22.dp, action = settings)
+                if (wide) Tool(R.drawable.lc_settings_2, "Settings", ink = Ceramic.porcelain, size = 22.dp, action = settings)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
         }

@@ -397,7 +397,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setEffectUnitState(
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
         JNIEnv* env, jobject, jlong gen, jint trackId, jintArray kinds, jintArray slots,
-        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values, jintArray curves) {
+        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values, jintArray curves, jdoubleArray phases) {
     const jsize nLanes = kinds ? env->GetArrayLength(kinds) : 0;
     if (nLanes <= 0) {
         AudioEngine::instance().setTrackAutomation(gen, trackId, nullptr);
@@ -410,6 +410,8 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
     env->GetIntArrayRegion(counts, 0, nLanes, c.data());
     const std::vector<int64_t> fr = toLongVector(env, frames);
     const std::vector<float> va = toFloatVector(env, values);
+    std::vector<jdouble> bounds(2*va.size());
+    if (!bounds.empty()) env->GetDoubleArrayRegion(phases,0,bounds.size(),bounds.data());
     std::vector<jint> modes(va.size());
     if (!modes.empty()) env->GetIntArrayRegion(curves, 0, modes.size(), modes.data());
     auto* set = new AutoSet();
@@ -423,7 +425,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
         lane.slot = s[i];
         lane.port = p[i];
         lane.points.reserve(cnt);
-        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j], modes[off + j]});
+        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j], modes[off + j], bounds[2*(off+j)],bounds[2*(off+j)+1]});
         off += cnt;
         if (!lane.points.empty()) set->lanes.push_back(std::move(lane));
     }
@@ -432,6 +434,17 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
         set = nullptr;
     }
     AudioEngine::instance().setTrackAutomation(gen, trackId, set);
+}
+
+JNIEXPORT jboolean JNICALL Java_org_paw_app_Engine_beginAudition(
+        JNIEnv* env, jobject, jlong gen, jstring a, jstring b, jfloat ga, jfloat gb, jint startSide, jlong frame) {
+    auto pair = std::make_shared<Audition>();
+    if (!pair->open(toStdString(env,a),toStdString(env,b),ga,gb,startSide,frame) || !pair->fill()) return false;
+    return AudioEngine::instance().beginAudition(gen,std::move(pair));
+}
+
+JNIEXPORT jlong JNICALL Java_org_paw_app_Engine_controlAudition(JNIEnv*, jobject, jlong gen,jint side) {
+    return AudioEngine::instance().controlAudition(gen,side);
 }
 
 // ---- Mixdown ----
@@ -474,7 +487,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownAddTrack(
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackAutomation(
         JNIEnv* env, jobject, jboolean isMaster, jintArray kinds, jintArray slots,
-        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values, jintArray curves) {
+        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values, jintArray curves, jdoubleArray phases) {
     MixdownTrack* target = isMaster ? &gMixMaster : (gMixTracks.empty() ? nullptr : &gMixTracks.back());
     if (!target) return;
     target->automation.lanes.clear();
@@ -487,6 +500,8 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackAutomation(
     env->GetIntArrayRegion(counts, 0, nLanes, c.data());
     const std::vector<int64_t> fr = toLongVector(env, frames);
     const std::vector<float> va = toFloatVector(env, values);
+    std::vector<jdouble> bounds(2*va.size());
+    if (!bounds.empty()) env->GetDoubleArrayRegion(phases,0,bounds.size(),bounds.data());
     std::vector<jint> modes(va.size());
     if (!modes.empty()) env->GetIntArrayRegion(curves, 0, modes.size(), modes.data());
     size_t off = 0;
@@ -498,7 +513,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackAutomation(
         lane.slot = s[i];
         lane.port = p[i];
         lane.points.reserve(cnt);
-        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j], modes[off + j]});
+        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j], modes[off + j], bounds[2*(off+j)],bounds[2*(off+j)+1]});
         off += cnt;
         if (!lane.points.empty()) target->automation.lanes.push_back(std::move(lane));
     }

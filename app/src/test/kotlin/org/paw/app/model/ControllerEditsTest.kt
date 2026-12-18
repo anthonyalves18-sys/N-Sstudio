@@ -68,6 +68,17 @@ class ControllerEditsTest {
     @After
     fun tearDown() = c.stop()
 
+    @Test fun restoreVersionIsOneUndoTransaction() {
+        val before = c.song
+        val after = before.withTrack(before.track(2)!!.copy(gain=.74f,pan=.44f))
+        c.approve(before,after)
+        assertEquals(after,c.song)
+        c.undo()
+        assertEquals(before,c.song)
+        c.redo()
+        assertEquals(after,c.song)
+    }
+
     @Test fun automationUndoAndGainCopies() {
         val key = AutoLane(AUTO_GAIN)
         val active = key.copy(points = listOf(AutoPoint(100, .2f, Curve.Smooth)))
@@ -104,6 +115,16 @@ class ControllerEditsTest {
         assertEquals(.15625f,curve(Curve.Smooth).evaluate(25)!!)
         assertEquals(.1192f,curve(Curve.Exponential).evaluate(50)!!,.001f)
         assertEquals(0f,curve(Curve.Hold).evaluate(99)!!)
+        for (mode in Curve.entries) {
+            val lane = curve(mode)
+            val punched = lane.punch(25,60,0f,listOf(AutoPoint(25,.92f,Curve.Hold)))
+            val pasted = lane.copy(points=lane.region(8,93,0f))
+            for (i in 0L..100L) {
+                assertEquals(if (i in 25L..59L) .92f else lane.evaluate(i)!!,punched.evaluate(i)!!,1e-6f)
+                if (i in 8L..93L) assertEquals(lane.evaluate(i)!!,pasted.evaluate(i-8)!!,1e-6f)
+            }
+            assertEquals(punched,autoLaneFromJson(org.json.JSONObject(punched.toJson().toString())))
+        }
         val edit = linear.punch(40,60,0f,listOf(AutoPoint(40,.8f,Curve.Hold)))
         assertEquals(.8f,edit.evaluate(59)!!)
         assertEquals(.6f,edit.evaluate(60)!!,.001f)

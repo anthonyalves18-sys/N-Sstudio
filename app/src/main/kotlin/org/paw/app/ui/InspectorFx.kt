@@ -243,12 +243,15 @@ private fun ControlRow(
     onCommit: () -> Unit,
     onReset: () -> Unit,
     accent: androidx.compose.ui.graphics.Color = Colors.accent,
+    automate: (() -> Unit)? = null,
+    reading: Boolean = false,
 ) {
     Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            label,
-            style = DimStyle,
-            modifier = Modifier.width(88.dp),
+            if (automate == null) label else "A · " + label,
+            style = DimStyle.copy(color=if (reading) productionInk else Colors.dim),
+            modifier = Modifier.width(88.dp).then(if (automate == null) Modifier else
+                Modifier.clickable(onClickLabel="Automate "+label,onClick=automate)),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -394,6 +397,8 @@ internal fun PortRow(
     }
     ControlRow(
         label = label,
+        automate = if (ui == null) null else ({ ui.reveal(controller, trackId, key) }),
+        reading = auto != null,
         onEdit = if (port.toggled) null else ({ edit = true }),
         value = live ?: portToPos(port, reading),
         readout = formatPortValue(port, live?.let { posToPort(port, it) } ?: reading, unit),

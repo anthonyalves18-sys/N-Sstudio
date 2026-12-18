@@ -91,6 +91,7 @@ internal fun AutomationSwitch(c: SongController, ui: SongUi, track: Track) {
             else {
                 ui.openLanes += track.id
                 if (track.automation.isEmpty()) ui.pickLane = track.id
+                else ui.scrollLane = track.automation.first().key(track.id)
             }
         }, contentAlignment = Alignment.Center) {
         Text(if (master) "M·A" else "A", style = MonoStyle.copy(fontSize = 10.sp,
@@ -198,6 +199,7 @@ private fun Envelope(c: SongController, ui: SongUi, id: LaneKey, tl: TimelineSta
                     val moving = lane.points.filter { group != null && it.frame in group }.map { it.frame }.toSet()
                     if (currentEvent.buttons.isSecondaryPressed && hit != null) {
                         selection = hit.frame..hit.frame
+                        mode = hit.curve
                         edit = true
                         down.consume()
                         return@awaitEachGesture
@@ -265,16 +267,14 @@ private fun Envelope(c: SongController, ui: SongUi, id: LaneKey, tl: TimelineSta
     ToolStrip {
         KeyCap(mode.name) {
             mode = Curve.entries[(mode.ordinal+1)%Curve.entries.size]
-            if (keys.isNotEmpty()) write(lane.copy(points = lane.points.map { if (it.frame in keys) it.copy(curve = mode) else it }))
+            if (keys.isNotEmpty()) write(lane.copy(points = lane.points.map { if (it.frame in keys) it.copy(curve = mode, phaseFrom = 0.0, phaseUntil = 1.0) else it }))
         }
         KeyCap("Loop range", enabled = c.song.loopEnd > c.song.loopStart) { selection = c.song.loopStart..c.song.loopEnd }
         KeyCap("Copy", enabled = range != null) {
             if (range != null) {
                 val a = range.first
                 val b = range.last
-                val pts = selected.map { it.copy(frame = it.frame-a) }.toMutableList()
-                if (pts.firstOrNull()?.frame != 0L) pts.add(0, AutoPoint(0, lane.evaluate(a) ?: target.base))
-                if (pts.lastOrNull()?.frame != b-a) pts.add(AutoPoint(b-a, lane.evaluate(b) ?: target.base))
+                val pts = lane.region(a,b,target.base)
                 ui.autoCopy = AutoCopy(target.spec, b-a+1, pts)
             }
         }
@@ -282,7 +282,8 @@ private fun Envelope(c: SongController, ui: SongUi, id: LaneKey, tl: TimelineSta
         KeyCap("Paste at head", enabled = copied?.spec == target.spec) {
             copied?.let {
                 val a = c.song.snapFrame(cursor, ui.snap)
-                write(lane.punch(a, a + it.length, target.base, it.points.map { p -> p.copy(frame = a+p.frame) }))
+                val shifted = it.points.map { p -> p.copy(frame = a+p.frame) }
+                write(if (it.length == 1L) lane.insert(shifted) else lane.punch(a, a + it.length, target.base, shifted))
                 selection = a..(a+it.length-1)
             }
         }
@@ -310,7 +311,7 @@ private fun Envelope(c: SongController, ui: SongUi, id: LaneKey, tl: TimelineSta
                 "   ·   Limits  " + target.display(target.spec.min).fixed() + " to " +
                 target.display(target.spec.max).fixed(), style = MonoDimStyle)
             if (isRange) Text("Returns to the prior curve at the end of the range.", style = DimStyle)
-            ToolStrip {
+            if (!isRange) ToolStrip {
                 Curve.entries.forEach { shape -> KeyCap(shape.name, shape == mode) { mode = shape } }
             }
             KeyCap(if (isRange) "Set range" else "Apply point", true,
@@ -321,7 +322,8 @@ private fun Envelope(c: SongController, ui: SongUi, id: LaneKey, tl: TimelineSta
                         selection = start..end
                     } else {
                         val cleaned = if (one != null) lane.clearRange(one.frame, one.frame) else lane
-                        write(cleaned.insert(listOf(AutoPoint(start, value, mode))))
+                        val point = if (one != null && one.curve == mode) one.copy(frame=start,value=value) else AutoPoint(start,value,mode)
+                        write(cleaned.insert(listOf(point)))
                         selection = start..start
                     }
                     edit = false

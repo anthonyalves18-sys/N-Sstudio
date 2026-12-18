@@ -19,6 +19,7 @@
 
 #include "EffectHost.h"
 #include "Mix.h"
+#include "Audition.h"
 #include "Mixdown.h"
 #include "Peaks.h"
 #include "Timeline.h"
@@ -674,10 +675,20 @@ static void testManualProduction() {
     b.length=sr-a.length;
     renderer.render({a,b},0,sr,split.data());
     check(signal==split,"split through word preserves envelope exactly");
+    b.gainDb=0;
+    renderer.render({a,b},0,sr,split.data());
+    check(split[23998]==split[24000] && split[24002]>split[24000] &&
+          std::abs(split[24480]-.2505936f)<1e-5,"separate gains across split use a 5 ms join");
+    std::vector<float> seek(300);
+    renderer.render({a,b},12032,150,seek.data());
+    check(std::equal(seek.begin(),seek.end(),split.begin()+24064),"gain join is seek invariant");
     AutoLaneC lane;
     lane.points={{0,0.f,1},{100,1.f}};
     check(lane.eval(25,0)==.15625f, "S curve interpolation");
-    lane.points[0].curve=2;
+    lane.points={{0,0.f,1,0,.4},{40,.352f,3},{60,.648f,1,.6,1},{100,1.f}};
+    check(std::abs(lane.eval(25,0)-.15625f)<.000001f && std::abs(lane.eval(75,0)-.84375f)<.000001f,
+          "split S-curve preserves both sides of automation punch");
+    lane.points={{0,0.f,2},{100,1.f}};
     check(std::fabs(lane.eval(50,0)-.11920292f)<.00001f,"exponential interpolation");
     lane.points[0].curve=3;
     check(lane.eval(99,1)==0 && lane.eval(100,0)==1,"hold changes at point");
@@ -739,7 +750,52 @@ static void testManualProduction() {
     check(bounce(-1)==sr*2 && stats.overFrames>0 && stats.firstOver==0,"legacy duration and pre-clamp overload reporting");
 }
 
+static void testAudition() {
+    auto write = [](const char* path, int level, int size=12288) {
+        WavWriter w;
+        w.open(path,48000,WavWriter::Format::I16,2);
+        std::vector<int16_t> data(size*2,level);
+        w.writeSamples(reinterpret_cast<const uint8_t*>(data.data()),data.size()*2);
+        w.finalize();
+    };
+    const char* a = "/tmp/nos-compare-a.wav";
+    const char* b = "/tmp/nos-compare-b.wav";
+    write(a,16384);
+    write(b,-8192);
+    Audition pair;
+    check(pair.open(a,b,.5f,1,0,256) && pair.fill(),"A/B aligned stereo files prebuffer");
+    std::remove(a);
+    std::remove(b);
+    std::vector<float> out(2048);
+    pair.mix(out.data(),1024);
+    check(pair.frame()==1280 && std::abs(out[2047]-.25f)<1e-4,"A/B playback offset and audition gain");
+    pair.select(1);
+    pair.mix(out.data(),1024);
+    bool smooth = true;
+    for (int i=1;i<1024;++i) smooth &= std::abs(out[2*i]-out[2*i-2]) < .0006f;
+    check(pair.frame()==2304 && smooth && std::abs(out[959])<.001 && std::abs(out[2047]+.25)<1e-4,
+          "A/B switch crossfades in place over 20 ms");
+    pair.select(-1);
+    pair.mix(out.data(),1024);
+    auto pause = pair.frame();
+    pair.mix(out.data(),1024);
+    check(pause>=2544 && pause<=2546 && pair.frame()==pause,"A/B pause holds both streams");
+    pair.select(0);
+    for(int i=0;i<12;i++) { pair.fill(); pair.mix(out.data(),1024); }
+    check(pair.frame()==pause,"A/B loops return to same sample across disk queue wrap");
+    pair.select(-2);
+    pair.mix(out.data(),1024);
+    check(!pair.mix(out.data(),1024) && pair.finished.load(),"A/B close fades then retires");
+    write(a,16384,512);
+    write(b,8192,513);
+    Audition mismatch;
+    check(!mismatch.open(a,b,1,1,0,0),"A/B rejects misaligned renders");
+    std::remove(a);
+    std::remove(b);
+}
+
 int main() {
+    testAudition();
     EffectHost::instance().scan("");
     testManualProduction();
     testWavRoundTrip();

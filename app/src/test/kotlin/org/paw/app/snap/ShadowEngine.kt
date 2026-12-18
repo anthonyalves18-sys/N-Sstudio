@@ -108,7 +108,7 @@ class ShadowEngine {
 
     @Implementation
     fun setTrackAutomation(gen: Long, trackId: Int, kinds: IntArray, slots: IntArray, ports: IntArray,
-                           counts: IntArray, frames: LongArray, values: FloatArray, curves: IntArray) {}
+                           counts: IntArray, frames: LongArray, values: FloatArray, curves: IntArray, phases: DoubleArray) {}
 
     @Implementation
     fun syncClips(

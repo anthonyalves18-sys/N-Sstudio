@@ -11,11 +11,16 @@ const val AUTO_FX_PARAM = 3
 
 enum class Curve { Linear, Smooth, Exponential, Hold }
 
-data class AutoPoint(val frame: Long, val value: Float, val curve: Curve = Curve.Linear) {
+data class AutoPoint(val frame: Long, val value: Float, val curve: Curve = Curve.Linear,
+    val phaseFrom: Double = 0.0, val phaseUntil: Double = 1.0) {
     init {
+        require(phaseFrom in 0.0..1.0 && phaseUntil in phaseFrom..1.0)
         require(frame >= 0L && value.isFinite()) { "Invalid automation point ($frame, $value)." }
     }
-    internal fun toJson(): JSONObject = JSONObject().put("frame", frame).put("value", value.toDouble()).put("curve", curve.ordinal)
+    internal fun toJson(): JSONObject = JSONObject().put("frame", frame).put("value", value.toDouble()).put("curve", curve.ordinal).apply {
+        if (phaseFrom != 0.0) put("phaseFrom",phaseFrom)
+        if (phaseUntil != 1.0) put("phaseUntil",phaseUntil)
+    }
 }
 
 data class AutoLane(
@@ -42,14 +47,17 @@ data class AutoLane(
         val a = points[lo]
         val b = points[hi]
         val span = (b.frame - a.frame).coerceAtLeast(1L)
-        val t = ((frame - a.frame).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
-        val x = when (a.curve) {
-            Curve.Linear -> t
-            Curve.Smooth -> t * t * (3f - 2f * t)
-            Curve.Exponential -> kotlin.math.expm1(4f * t) / kotlin.math.expm1(4f)
-            Curve.Hold -> 0f
+        val t = (frame - a.frame).toDouble() / span
+        fun shape(x: Double) = when (a.curve) {
+            Curve.Smooth -> x*x*(3-2*x)
+            Curve.Exponential -> kotlin.math.expm1(4*x)
+            else -> x
         }
-        return a.value + (b.value - a.value) * x
+        if (a.curve == Curve.Hold) return a.value
+        val low = shape(a.phaseFrom)
+        val width = shape(a.phaseUntil)-low
+        val x = if (width <= 1e-14) t else (shape(a.phaseFrom + t*(a.phaseUntil-a.phaseFrom))-low)/width
+        return a.value + (b.value - a.value) * x.toFloat()
     }
 
     fun upsert(frame: Long, value: Float): AutoLane {
@@ -80,7 +88,8 @@ internal fun autoLaneFromJson(o: JSONObject): AutoLane {
             List(a.length()) { i ->
                 val p = a.getJSONObject(i)
                 AutoPoint(p.getLong("frame"), p.getDouble("value").toFloat(),
-                    Curve.entries.getOrNull(p.optInt("curve", 0)) ?: Curve.Linear)
+                    Curve.entries.getOrNull(p.optInt("curve", 0)) ?: Curve.Linear,
+                    p.optDouble("phaseFrom",0.0),p.optDouble("phaseUntil",1.0))
             }.sortedBy { it.frame }
         }.orEmpty(),
     )
@@ -143,16 +152,41 @@ internal fun AutoLane.move(keys: Set<Long>, delta: Long, transform: (Float) -> F
     return copy(points = rest).insert(moving.map { it.copy(frame = it.frame + offset, value = transform(it.value)) })
 }
 
-/** Sample the original envelope before punching. The right edge is exclusive.
- * Ramp discontinuities are smoothed by the common native control stage. */
+/** A subinterval of a smooth curve is not another complete S. Retain
+ * the phase of each side when splitting the outgoing segment at a guard. */
+private fun AutoLane.cut(at: Long, base: Float): AutoLane {
+    val index = points.binarySearchBy(at) { it.frame }
+    if (index >= 0) return this
+    val i = -index-1
+    val a = points.getOrNull(i-1)
+    val b = points.getOrNull(i)
+    val v = evaluate(at) ?: base
+    if (a == null || b == null) return insert(listOf(AutoPoint(at,v,Curve.Hold)))
+    val u = (at-a.frame).toDouble() / (b.frame-a.frame)
+    val phase = a.phaseFrom + u*(a.phaseUntil-a.phaseFrom)
+    return insert(listOf(a.copy(phaseUntil=phase),a.copy(frame=at,value=v,phaseFrom=phase)))
+}
+
+internal fun AutoLane.region(start: Long, last: Long, base: Float) =
+    cut(start,base).cut(last,base).points.filter { it.frame in start..last }.map { it.copy(frame=it.frame-start) }
+
+/** Right edge exclusive. Ramp discontinuities are smoothed in the shared native control stage. */
 internal fun AutoLane.punch(start: Long, end: Long, base: Float, replacement: List<AutoPoint>): AutoLane {
     require(start >= 0 && end > start)
-    val guards = buildList {
-        if (start > 0) add(AutoPoint(start - 1, evaluate(start - 1) ?: base, Curve.Hold))
-        val mode = points.lastOrNull { it.frame <= end }?.curve ?: Curve.Linear
-        add(AutoPoint(end, evaluate(end) ?: base, mode))
+    val left = if (start>0) cut(start-1,base) else this
+    val bounded = left.cut(end,base)
+    val guards = if (start==0L) emptyList() else listOf(AutoPoint(start-1,evaluate(start-1) ?: base,Curve.Hold))
+    return bounded.clearRange(start,end-1).insert(guards + replacement)
+}
+
+internal fun List<AutoLane>.phaseBounds(): DoubleArray {
+    val result = DoubleArray(2*sumOf { it.points.size })
+    var i = 0
+    for (lane in this) for (p in lane.points) {
+        result[i++] = p.phaseFrom
+        result[i++] = p.phaseUntil
     }
-    return clearRange(start, end - 1).insert(guards + replacement)
+    return result
 }
 
 // Replacing a preset never assigns an unrelated processor a stale lane.

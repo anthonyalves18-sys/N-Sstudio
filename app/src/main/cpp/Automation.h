@@ -19,6 +19,7 @@ struct AutoPointC {
     int64_t frame = 0;
     float value = 0.0f;
     int curve = 0;
+    double phaseFrom = 0, phaseUntil = 1;
 };
 
 struct AutoLaneC {
@@ -41,14 +42,16 @@ struct AutoLaneC {
         const AutoPointC& a = points[lo];
         const AutoPointC& b = points[hi];
         const int64_t span = std::max<int64_t>(1, b.frame - a.frame);
-        const float t = std::clamp(static_cast<float>(frame - a.frame) / static_cast<float>(span), 0.0f, 1.0f);
-        float x = t;
-        switch (a.curve) {
-            case 1: x = t*t*(3.0f - 2.0f*t); break;
-            case 2: x = std::expm1(4.0f*t) / std::expm1(4.0f); break;
-            case 3: x = 0; break;
+        const double t = static_cast<double>(frame-a.frame)/span;
+        if (a.curve == 3) return a.value;
+        double x = t;
+        if (a.curve == 1 || a.curve == 2) {
+            auto shape = [&](double u) { return a.curve==1 ? u*u*(3-2*u) : std::expm1(4*u); };
+            const double low = shape(a.phaseFrom);
+            const double width = shape(a.phaseUntil)-low;
+            if (width>1e-14) x = (shape(a.phaseFrom+t*(a.phaseUntil-a.phaseFrom))-low)/width;
         }
-        return a.value + (b.value - a.value) * x;
+        return a.value + (b.value - a.value) * static_cast<float>(x);
     }
 };
 

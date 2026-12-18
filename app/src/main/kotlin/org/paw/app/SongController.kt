@@ -690,7 +690,7 @@ class SongController(
     private fun syncAutomation(track: Track) {
         val lanes = track.renderLanes()
         if (lanes.isEmpty()) {
-            Engine.setTrackAutomation(gen, track.id, IntArray(0), IntArray(0), IntArray(0), IntArray(0), LongArray(0), FloatArray(0), IntArray(0))
+            Engine.setTrackAutomation(gen, track.id, IntArray(0), IntArray(0), IntArray(0), IntArray(0), LongArray(0), FloatArray(0), IntArray(0), DoubleArray(0))
             return
         }
         val total = lanes.sumOf { it.points.size }
@@ -709,7 +709,7 @@ class SongController(
             }
         }
         Engine.setTrackAutomation(gen, track.id, kinds, slots, ports, counts, frames, values,
-            lanes.flatMap { lane -> lane.points.map { it.curve.ordinal } }.toIntArray())
+            lanes.flatMap { lane -> lane.points.map { it.curve.ordinal } }.toIntArray(), lanes.phaseBounds())
     }
 
     private fun syncAllToEngine() {
@@ -1853,6 +1853,10 @@ class SongController(
     internal var engineering by mutableStateOf(false)
         private set
 
+    internal fun openPair(a: File, b: File, gains: ListenGains, first: Int, start: Long) =
+        Engine.beginAudition(gen,a.absolutePath,b.absolutePath,gains.a,gains.b,first,start)
+    internal fun pairCommand(side: Int) = Engine.controlAudition(gen,side)
+
     internal fun engineerIdle() = !engineering && !exporting && !importing &&
         !status.recording && !status.recPending && status.transport==TRANSPORT_STOPPED
 
@@ -1868,7 +1872,63 @@ class SongController(
         if(next!=song) { pushUndo();applySnapshot(next) }
     }
 
+    // The user tools and the optional producer share only a local render.
+    // Alternate pitch settings go to disposable files outside the project.
+    private suspend fun renderVersion(snapshot: Song, candidate: Song, output: File, dir: File,
+                                      frozen: Map<Pair<Int,String>,String>, dry: Boolean, span: Span? = null): BounceStats {
+        val paths=if(dry) mutableMapOf<Pair<Int,String>,String>() else frozen.toMutableMap()
+        val temp=mutableListOf<File>()
+        try {
+            for(t in candidate.tracks) {
+                val fx=t.effects.firstOrNull()?.takeIf {it.pluginId==TUNE}
+                if (fx == null) {
+                    for (clip in t.clips) paths.remove(t.id to clip.take)
+                    continue
+                }
+                val prevTrack=snapshot.track(t.id)
+                if(dry || (prevTrack?.effects?.firstOrNull()==fx && prevTrack.pitchRegions==t.pitchRegions)) continue
+                for(take in t.clips.map {it.take}.distinct()) {
+                    paths.remove(t.id to take)
+                    val hasFormant=kotlin.math.abs(fx.values.getOrElse(7) { 0f }) > 0.01f
+                    if(fx.bypass || fx.mix==0f || (fx.values[2]==0f && !hasFormant && t.pitchRegions.isEmpty())) continue
+                    val file=File.createTempFile("tuned-", ".wav",dir)
+                    temp.add(file)
+                    val job=kotlinx.coroutines.currentCoroutineContext()
+                    val readings=Engine.tuneTake(absPath(take),file.absolutePath,tuneSettings(fx,t.pitchRegions,take),fx.mix) {
+                        !job.isActive
+                    }
+                    job.ensureActive()
+                    guard(readings!=null,"Vocal Tune render failed.")
+                    paths[t.id to take]=file.absolutePath
+                }
+            }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            return renderSong(candidate,output,paths,span=span)
+        } finally {temp.forEach {it.delete()}}
+    }
+
+    internal suspend fun <T> offline(block: suspend (Song, LocalRender) -> T): T {
+        check(engineerIdle()) { "Stop playback or recording and finish other renders first." }
+        val current = song
+        check(current.endFrame > 0L) { "Record or import audio first." }
+        check(current.tracks.all(tuning::ready)) { "Wait for Vocal Tune to finish rendering." }
+        val frozen = tuning.freeze()
+        engineering = true
+        try {
+            return withContext(Dispatchers.IO) {
+                block(current, LocalRender(context.cacheDir, projectDir) { candidate, output, span, raw ->
+                    ensureActive()
+                    renderVersion(current,candidate,output,context.cacheDir,frozen,raw,span)
+                })
+            }
+        } finally {
+            tuning.unfreeze()
+            engineering = false
+        }
+    }
+
     internal suspend fun engineer(brief:Brief,budget:Budget,archive:EngineerStore,progress:(String)->Unit):Session {
+        guard(prefs.aiEnabled,"AI Producer is disabled.")
         guard(engineerIdle(),"Stop playback and finish recording, importing or exporting first.")
         guard(catalog.any {it.isBuiltin && it.id!=TUNE},"Wait for the effects catalog to load.")
         val snapshot=song
@@ -1881,31 +1941,8 @@ class SongController(
         var saved=false
         try {
             val bounce=Bounce { candidate,output,dry ->
-                val paths=if(dry) mutableMapOf<Pair<Int,String>,String>() else frozen.toMutableMap()
-                val temp=mutableListOf<File>()
-                try {
-                    if(!dry) for(t in candidate.tracks) {
-                        val fx=t.effects.firstOrNull()?.takeIf {it.pluginId==TUNE} ?: continue
-                        val prevTrack=snapshot.track(t.id)
-                        if(prevTrack?.effects?.firstOrNull()==fx && prevTrack.pitchRegions==t.pitchRegions) continue
-                        for(take in t.clips.map {it.take}.distinct()) {
-                            paths.remove(t.id to take)
-                            val hasFormant=kotlin.math.abs(fx.values.getOrElse(7) { 0f }) > 0.01f
-                            if(fx.bypass || fx.mix==0f || (fx.values[2]==0f && !hasFormant && t.pitchRegions.isEmpty())) continue
-                            val file=File.createTempFile("tuned-", ".wav",dir)
-                            temp.add(file)
-                            val job=kotlinx.coroutines.currentCoroutineContext()
-                            val readings=Engine.tuneTake(absPath(take),file.absolutePath,tuneSettings(fx,t.pitchRegions,take),fx.mix) {
-                                !job.isActive
-                            }
-                            job.ensureActive()
-                            guard(readings!=null,"Tune could not render the proposal.")
-                            paths[t.id to take]=file.absolutePath
-                        }
-                    }
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    renderSong(candidate,output,paths)
-                } finally {temp.forEach {it.delete()}}
+                renderVersion(snapshot,candidate,output,dir,frozen,dry)
+                Unit
             }
             val result=withContext(Dispatchers.IO) {
                 SessionRunner(
@@ -2038,7 +2075,7 @@ class SongController(
                 IntArray(lanes.size) { lanes[it].points.size },
                 frames,
                 values,
-                lanes.flatMap { lane -> lane.points.map { it.curve.ordinal } }.toIntArray(),
+                lanes.flatMap { lane -> lane.points.map { it.curve.ordinal } }.toIntArray(), lanes.phaseBounds(),
             )
         }
     }

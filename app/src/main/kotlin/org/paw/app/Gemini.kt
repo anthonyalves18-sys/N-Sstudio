@@ -27,10 +27,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal fun obj(vararg pairs:Pair<String,Any?>) = JSONObject().apply {
-    for((k,v) in pairs) put(k,v)
-}
-internal fun JSONArray.rows()=List(length()) { getJSONObject(it) }
 internal fun sha256Hex(bytes:ByteArray):String = MessageDigest.getInstance("SHA-256")
     .digest(bytes).joinToString("") { "%02x".format(it) }
 internal fun sha256Hex(text:String):String = sha256Hex(text.toByteArray(Charsets.UTF_8))
@@ -644,6 +640,7 @@ internal class Gemini(
     private val uploadThresholdBytes:Int=65_536,
     private val onFallback:(String,String,String)->Unit={ _,_,_ -> },
     private val clock:()->Long={ System.currentTimeMillis() },
+    private val networkAllowed: () -> Boolean = { true },
 ):Provider {
     internal var currentStage:String=""
     internal var currentRequestIndex:Int=0
@@ -893,6 +890,7 @@ internal class Gemini(
                 .addPathSegments("v1beta/models").addQueryParameter("pageSize","100")
                 .apply {if(next.isNotBlank()) addQueryParameter("pageToken",next)}.build()
             val request=Request.Builder().url(url).header("x-goog-api-key",token).build()
+            guard(networkAllowed(), "AI Producer is disabled.")
             http.newCall(request).execute().use {
                 val body=it.body?.string()
                 if(!it.isSuccessful) throw classifyHttpErrorInfo(it.code,body,model.code,token)
@@ -905,6 +903,7 @@ internal class Gemini(
     }
 
     private suspend fun executeAsync(req:Request):Response = suspendCancellableCoroutine { cont ->
+        guard(networkAllowed(), "AI Producer is disabled.")
         val call=http.newCall(req)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object:Callback {

@@ -1338,11 +1338,12 @@ internal fun rejections(before:Song,after:Song,now:Song,plugins:List<PluginInfo>
         if(a.gain!=b.gain && t.gain==b.gain) add(label+"gain" to now.withTrack(t.copy(gain=a.gain)))
         if(a.pan!=b.pan && t.pan==b.pan) add(label+"pan" to now.withTrack(t.copy(pan=a.pan)))
         if(a.pitchRegions!=b.pitchRegions && t.pitchRegions==b.pitchRegions) add(label+"pitch edits" to now.withTrack(t.copy(pitchRegions=a.pitchRegions)))
-        if(a.automation!=b.automation && t.automation==b.automation) add(label+"automation" to now.withTrack(t.copy(automation=a.automation)))
+        if(a.automation!=b.automation && t.automation==b.automation && a.effects.map { it.pluginId } == t.effects.map { it.pluginId }) add(label+"automation" to now.withTrack(t.copy(automation=a.automation)))
         val ids=b.effects.map {it.pluginId}
         if(a.effects==b.effects || t.effects.map {it.pluginId}!=ids) continue
         if(a.effects.map {it.pluginId}!=ids || ids.distinct().size!=ids.size) {
-            if(t.effects==b.effects) add(label+"FX chain" to now.withTrack(t.copy(effects=a.effects)))
+            if(t.effects==b.effects) add(label+"FX chain" to now.withTrack(t.copy(effects=a.effects,
+                automation=if(t.automation==b.automation) a.automation else t.remapChain(a.effects))))
             continue
         }
         for(i in ids.indices) {

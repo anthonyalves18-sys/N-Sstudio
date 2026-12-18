@@ -123,9 +123,27 @@ private val shortTypes = listOf("Bell", "LS", "HS", "HP", "LP")
 @Composable
 internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect) {
     if (fx.values.size != 35) return
-    var band by remember(id, index) { mutableIntStateOf(1) }
+    val ui = LocalAutomationUi.current
+    val focus = ui?.eqFocus?.takeIf { it.first == id }?.second
+    val scan = ui?.analysis
+    val spectra = scan?.traces.orEmpty()
+    var showSpectrum by remember(scan) { mutableStateOf(spectra.any { it.id == id }) }
+    var band by remember(id, index, focus) {
+        mutableIntStateOf(if (focus == null) 1 else (0..6).minBy { kotlin.math.abs(log10(fx.values[it*5+2]/focus)) })
+    }
+    if (ui != null) ToolStrip {
+        KeyCap("Analyze") { ui.analysisTrack = id; ui.analyzing = true }
+        if (spectra.isNotEmpty()) KeyCap("Spectrum",showSpectrum) { showSpectrum = !showSpectrum }
+        if (focus != null) KeyCap(focus.fixed(1)+" Hz ×") { ui.eqFocus = null }
+        if (showSpectrum) Text("Last scan  −96…0 dBFS",style=MonoDimStyle)
+    }
     val base = band * 5
-    val v = fx.values
+    val lanes = c.song.track(id)?.automation.orEmpty().filter {
+        !it.bypass && it.slot == index && it.kind == org.paw.app.model.AUTO_FX_PARAM
+    }
+    val v = if (lanes.isEmpty()) fx.values else fx.values.toMutableList().apply {
+        for (lane in lanes) if (lane.port in indices) lane.evaluate(c.playheadFrame)?.let { set(lane.port,it) }
+    }
     val type = v[base + 1].toInt().coerceIn(0, 4)
     val rate = c.song.sampleRate
     val curve = remember(v, rate) { Engine.eqResponse(v.toFloatArray(), rate) }
@@ -172,6 +190,13 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
                 ) {
                     val w = size.width
                     val h = size.height
+                    if (showSpectrum) spectra.forEachIndexed { i,t ->
+                        drawSpectrumLine(t.spectrum.mean,traceColors[i].copy(alpha=.78f))
+                    }
+                    if (focus != null) {
+                        val xx = x(focus) * w
+                        drawLine(Ceramic.amber,Offset(xx,0f),Offset(xx,h),1.5.dp.toPx())
+                    }
                     for (db in -12..12 step 6) {
                         val yy = y(db.toFloat()) * h
                         drawLine(if (db == 0) zeroLine else gridLine, Offset(0f, yy), Offset(w, yy), if (db == 0) 1.2.dp.toPx() else 0.9.dp.toPx())
@@ -278,11 +303,11 @@ internal fun Equalizer(c: SongController, id: Int, index: Int, plugin: PluginInf
             verticalAlignment = Alignment.CenterVertically,
         ) {
             key(band) {
-                PortRow(c, id, index, base + 2, plugin.ports[base + 2], v[base + 2], dial = 48.dp, accent = Colors.accent)
+                PortRow(c, id, index, base + 2, plugin.ports[base + 2], fx.values[base + 2], dial = 48.dp, accent = Colors.accent)
                 if (type < 3) {
-                    PortRow(c, id, index, base + 3, plugin.ports[base + 3], v[base + 3], dial = 48.dp, accent = Colors.accent)
+                    PortRow(c, id, index, base + 3, plugin.ports[base + 3], fx.values[base + 3], dial = 48.dp, accent = Colors.accent)
                 }
-                PortRow(c, id, index, base + 4, plugin.ports[base + 4], v[base + 4], dial = 48.dp, accent = Colors.dim)
+                PortRow(c, id, index, base + 4, plugin.ports[base + 4], fx.values[base + 4], dial = 48.dp, accent = Colors.dim)
             }
         }
     }

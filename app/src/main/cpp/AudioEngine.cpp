@@ -243,6 +243,7 @@ std::string AudioEngine::openStreams(int inputDeviceId, int outputDeviceId, int 
 }
 
 void AudioEngine::closeStreamsLocked() {
+    setAuditionLocked(nullptr);
     mInRaw.store(nullptr, std::memory_order_release);
     if (mOutStream) mOutStream->stop();  // synchronous: no callback in flight after this
     if (mInStream) {
@@ -612,6 +613,12 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* aud
     const bool rolling = transport != kTransportStopped && primed && countdown == 0;
 
     const int frames = std::min(numFrames, static_cast<int32_t>(kMaxBurst));
+    // This bus is already printed post-master. Never feed a comparison
+    // back through the current live FX or through a record input.
+    if (transport == kTransportStopped) {
+        auto* pair = mAuditionRT.load(std::memory_order_acquire);
+        if (pair && pair->mix(out,frames)) return oboe::DataCallbackResult::Continue;
+    }
     mixTracks(frames, rolling, in != nullptr);
 
     // Master bus: its own chain, automation, and control surface.
@@ -659,13 +666,14 @@ void AudioEngine::diskLoop() {
     constexpr size_t chunkBytes = sizeof(float) * 2 * kChunkFrames;
 
     while (!mQuit.load(std::memory_order_acquire)) {
+        std::shared_ptr<Audition> pair;
         {
             // Every path that creates work here writes under mControlMutex and
             // sets mDiskWake, so no wake can slip between the check and the
             // wait. (onErrorAfterClose writes outside the lock, but it only ever
             // removes work.) The timeout is a fallback, not the mechanism.
             auto haveWork = [&] {
-                return mQuit.load(std::memory_order_relaxed) || mDiskWake || !ringsFull ||
+                return mQuit.load(std::memory_order_relaxed) || mDiskWake || !ringsFull || mAuditionOwned ||
                        !mRetired.empty() ||
                        mTransport.load(std::memory_order_relaxed) != kTransportStopped ||
                        mSeekGen.load(std::memory_order_relaxed) != diskGen ||
@@ -674,6 +682,10 @@ void AudioEngine::diskLoop() {
             std::unique_lock<std::mutex> lock(mControlMutex);
             mDiskCv.wait_for(lock, std::chrono::milliseconds(kIdleWaitMs), haveWork);
             mDiskWake = false;
+            if (mAuditionOwned && (mAuditionOwned->finished.load(std::memory_order_acquire) ||
+                !mStreamsOpen.load(std::memory_order_acquire) || mTransport.load()!=kTransportStopped))
+                setAuditionLocked(nullptr);
+            pair = mAuditionOwned;
             drainRetiredLocked(false);
             const uint64_t registry = mRegistryVersion.load(std::memory_order_relaxed);
             if (registry != seenRegistry) {
@@ -685,6 +697,7 @@ void AudioEngine::diskLoop() {
         }
         if (mQuit.load(std::memory_order_acquire)) break;
 
+        if (pair && !pair->fill()) pair->finished.store(true,std::memory_order_release);
         // A new song wipes the renderer whole: none of the closed song's takes
         // can be referenced by the one that just opened, and open file handles
         // would keep deleted takes audible.
@@ -789,8 +802,8 @@ void AudioEngine::diskLoop() {
         }
         // Keep the 2 ms cadence while there is filling left or the transport
         // is draining the rings; a truly idle loop parks on the CV instead.
-        if (!ringsFull || mTransport.load(std::memory_order_relaxed) != kTransportStopped)
-            sleepMs(2);
+        if (pair || !ringsFull || mTransport.load(std::memory_order_relaxed) != kTransportStopped)
+            sleepMs(pair ? 8 : 2);
     }
 }
 
@@ -906,6 +919,7 @@ bool AudioEngine::acceptGenLocked(int64_t gen, const char* what) {
 // Everything song-scoped, reset in one place: a new song-scoped member gets its
 // reset here, not at every call site that opens a song.
 void AudioEngine::resetSongScopeLocked() {
+    setAuditionLocked(nullptr);
     // The registry survives closeStreams (rotation relies on that), so without
     // this, tracks whose ids exist only in the previous song keep their clips,
     // and their open WavReaders keep even deleted takes audible.
@@ -1068,6 +1082,35 @@ void AudioEngine::setTrackAutomation(int64_t gen, int trackId, AutoSet* automati
 }
 
 // -------------------------------------------------------------- transport --
+
+void AudioEngine::setAuditionLocked(std::shared_ptr<Audition> pair) {
+    mAuditionRT.store(pair.get(),std::memory_order_release);
+    if (mAuditionOwned) {
+        Retired old;
+        old.pair = std::move(mAuditionOwned);
+        old.tick = mTicks.load(std::memory_order_acquire);
+        mRetired.push_back(std::move(old));
+    }
+    mAuditionOwned = std::move(pair);
+    wakeDiskLocked();
+}
+
+bool AudioEngine::beginAudition(int64_t gen, std::shared_ptr<Audition> pair) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen,"compare") || !mStreamsOpen.load() || mTransport.load()!=kTransportStopped)
+        return false;
+    setAuditionLocked(std::move(pair));
+    return true;
+}
+
+int64_t AudioEngine::controlAudition(int64_t gen, int side) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen,"audition") || !mAuditionOwned) return -1;
+    if (side >= -2 && side <= 1) mAuditionOwned->select(side);
+    return mAuditionOwned->frame();
+}
 
 void AudioEngine::playLocked() {
     if (mTransport.load(std::memory_order_relaxed) == kTransportStopped)

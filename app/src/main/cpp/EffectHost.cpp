@@ -377,9 +377,10 @@ void EffectChain::process(float* stereoInterleaved, int frames) {
     for (auto& unitPtr : mUnits) {
         EffectUnit& unit = *unitPtr;
 
-        // Settled fully dry: skip the plugin, keep src as this unit's output.
-        // Its state freezes while bypassed, so tails resume stale on re-enable.
-        if (unit.wetGoal() <= 0.0f && unit.wet < 1e-3f) {
+        // Keep delay and reverb state moving through automated dry sections.
+        // Explicit bypass and static dry inserts retain the legacy fast path.
+        if ((unit.mixOverride < 0 || unit.bypass.load(std::memory_order_relaxed)) &&
+            unit.wetGoal() <= 0.0f && unit.wet < 1e-3f) {
             unit.wet = 0.0f;
             continue;
         }

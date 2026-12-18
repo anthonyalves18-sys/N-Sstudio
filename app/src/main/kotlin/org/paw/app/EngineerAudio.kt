@@ -1,5 +1,7 @@
 package org.paw.app
 
+import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -9,6 +11,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlin.math.*
 
+internal fun obj(vararg pairs:Pair<String,Any?>) = JSONObject().apply {
+    for((k,v) in pairs) put(k,v)
+}
+internal fun JSONArray.rows()=List(length()) { getJSONObject(it) }
 // Offline only. Accept exactly the stereo PCM16 RIFF layout produced by Mixdown.cpp.
 internal const val RATE=48000
 internal data class Span(val from:Long,val until:Long) {
@@ -410,8 +416,8 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
     val bytes=f.length()-44
     val header=ByteArray(44)
     f.readFully(header)
-    guard(bytes in 4..Int.MAX_VALUE.toLong() && bytes%4==0L &&
-        header.contentEquals(wavHeader(bytes.toInt(),RATE,2)),"Unexpected or incomplete offline WAV.")
+    require(bytes in 4..Int.MAX_VALUE.toLong() && bytes%4==0L &&
+        header.contentEquals(wavHeader(bytes.toInt(),RATE,2))) { "Unexpected or incomplete offline WAV." }
     val left=Weight()
     val right=Weight()
     val trackerL=ClipRunTracker(isFloat=false)
@@ -503,6 +509,7 @@ internal suspend fun measure(file:File):Reading = RandomAccessFile(file,"r").use
         "p10_100msRmsDB" to rounded(sorted[sorted.size/10]),
         "p90_100msRmsDB" to rounded(sorted[sorted.size*9/10]),
         "leftMinusRightDB" to rounded(db(l2/frames)-db(r2/frames)),
+        "correlationDefined" to (l2>1e-12 && r2>1e-12),
         "correlation" to rounded(cross/max(1e-12,sqrt(l2*r2))),
         "sideToMidDB" to sideToMidDb,"monoCompatibilityLossDB" to monoLossDb,
         "monoLowPass180RmsDB" to rounded(db(bass/frames)),
@@ -877,8 +884,8 @@ internal suspend fun profile(file:File,voice:Boolean,base:Reading):Reading {
     val job=currentCoroutineContext()
     val data=Engine.offlineProfile(file.absolutePath,voice) {!job.isActive}
     job.ensureActive()
-    guard(data!=null && data.isNotEmpty(),"Offline analysis failed.")
-    val peak=data!![0].toDouble()
+    check(data!=null && data.isNotEmpty()) { "Offline analysis failed." }
+    val peak=data[0].toDouble()
     val tpDb=rounded(db(peak*peak))
     val metrics=org.json.JSONObject(base.metrics).put("estimated4xPeakDBTP",tpDb)
     if(tpDb>0.0) {

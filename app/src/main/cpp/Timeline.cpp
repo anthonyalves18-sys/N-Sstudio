@@ -73,11 +73,26 @@ void TimelineRenderer::render(const std::vector<ClipRef>& clips, int64_t startFr
         // Pre-insert gain operates only on the take. Do not modulate the
         // crossfade weights (otherwise a quieter clip reveals the take below).
         // This runs in the disk prefetcher or the offline renderer, never RT.
-        if (clip.gainDb != 0 || !clip.ranges.empty()) {
+        // Different static gains across a contiguous split would otherwise
+        // create a one-sample step. A seek into the join uses the same ramp.
+        float previousDb = clip.gainDb;
+        const int64_t join = std::min<int64_t>(kTakeCrossfadeFrames,clip.length/2);
+        if (clip.srcStart > 0 && s-clip.timelineStart < join && !clip.fadeIn) {
+            for (auto it=clips.rbegin(); it!=clips.rend(); ++it) {
+                if (it->timelineStart+it->length==clip.timelineStart && it->path==clip.path &&
+                    it->srcStart+it->length==clip.srcStart && !it->fadeOut) {
+                    previousDb = it->gainDb;
+                    break;
+                }
+            }
+        }
+        if (clip.gainDb != 0 || !clip.ranges.empty() || previousDb != clip.gainDb) {
             const float base = std::pow(10.f, clip.gainDb / 20.f);
             for (int64_t i=0; i<got; ++i) {
                 const int64_t source = srcPos+i;
                 float db = clip.gainDb;
+                if (previousDb!=db && source-clip.srcStart < join)
+                    db = previousDb + (db-previousDb)*float(source-clip.srcStart)/join;
                 for (const auto& r : clip.ranges) {
                     const auto edge = std::min(source-r.from, r.until-1-source);
                     if (edge <= 0) continue;

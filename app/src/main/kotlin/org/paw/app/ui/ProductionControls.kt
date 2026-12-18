@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 internal val productionInk get() = if (StudioTheme.dark) Ceramic.cyan else Ceramic.ink
 internal fun Number.fixed(n: Int = 2) = String.format(Locale.US, "%." + n + "f", toDouble())
@@ -44,8 +45,23 @@ internal fun KeyCap(label: String, active: Boolean = false, enabled: Boolean = t
 
 @Composable
 internal fun ToolStrip(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), content = content)
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(scroll),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), content = content)
+        if (scroll.maxValue in 1 until Int.MAX_VALUE) {
+            val more = scroll.canScrollForward
+            Box(Modifier.size(22.dp,25.dp).background(Colors.well)
+                .clickable(onClickLabel=if (more) "More controls" else "First controls") {
+                    scope.launch {
+                        scroll.animateScrollTo(if (more) minOf(scroll.maxValue,scroll.value+scroll.viewportSize*3/4) else 0)
+                    }
+                },contentAlignment=Alignment.Center) {
+                Text(if (more) "›" else "‹",style=NameStyle.copy(color=productionInk,fontSize=16.sp))
+            }
+        }
+    }
 }
 
 @Composable

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "RingBuffer.h"
+#include "Audition.h"
 #include "RtCheck.h"
 #include "Sampler.h"
 #include "Timeline.h"
@@ -176,6 +177,8 @@ public:
     // Takes ownership either way: a chain arriving for a stale generation is
     // deleted rather than installed.
     void setTrackChain(int64_t gen, int trackId, EffectChain* chain);
+    bool beginAudition(int64_t gen, std::shared_ptr<Audition> pair);
+    int64_t controlAudition(int64_t gen, int side);
     void setTrackAutomation(int64_t gen, int trackId, AutoSet* automation);
     float compression(int64_t gen, int trackId, int index);
     void setChainControl(int64_t gen, int trackId, int unitIdx, int controlIdx, float value);
@@ -366,6 +369,7 @@ private:
         SampleBank* bank = nullptr;
         HitList* hits = nullptr;
         AutoSet* automation = nullptr;
+        std::shared_ptr<Audition> pair;
         uint64_t tick = 0;
     };
 
@@ -417,6 +421,9 @@ private:
     // Callback only: starts the timeline hits and the preview hits that fall
     // in this burst.
     void scheduleHits(int frames, bool rolling);
+    void setAuditionLocked(std::shared_ptr<Audition> pair);
+    std::shared_ptr<Audition> mAuditionOwned;
+    std::atomic<Audition*> mAuditionRT{nullptr};
     void drainRetiredLocked(bool force);
     void wakeDiskLocked();
     void wakeRecordLocked();

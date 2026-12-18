@@ -134,7 +134,15 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         ).apply()
     }
 
-    var darkTheme: Boolean by mutableStateOf(prefs.getBoolean(KEY_DARK_THEME, true))
+    var aiEnabled by mutableStateOf(prefs.getBoolean("aiEnabled", false))
+        private set
+
+    fun enableAi(enabled: Boolean) {
+        aiEnabled = enabled
+        prefs.edit().putBoolean("aiEnabled",enabled).apply()
+    }
+
+    var darkTheme: Boolean by mutableStateOf(prefs.getBoolean(KEY_DARK_THEME, false))
         private set
 
     fun updateDarkTheme(dark: Boolean) {

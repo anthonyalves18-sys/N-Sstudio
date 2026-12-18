@@ -85,6 +85,13 @@ fun OptionsScreen(
                 }
             }
 
+            Section("Optional services") {
+                SettingRow("AI Producer") {
+                    Segmented(listOf("Off", "On"), selected = if (prefs.aiEnabled) 1 else 0,
+                        onSelect = { prefs.enableAi(it == 1) }, modifier = Modifier.weight(1f))
+                }
+                Text("Mix Analysis always runs locally. Enable AI Producer to use Gemini from View. Turning it off keeps the saved key and sessions.", style = DimStyle)
+            }
             Section("Timeline") {
                 SettingRow("Follow playhead") {
                     Segmented(

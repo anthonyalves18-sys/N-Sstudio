@@ -10,6 +10,7 @@ import org.paw.app.*
 import org.paw.app.model.*
 
 internal class EngineerDesk(context:Context,val c:SongController,val scope:CoroutineScope) {
+    private val appPrefs = AppPrefs.of(context)
     private val secret=Secret(context)
     private val prefs=context.getSharedPreferences("engineer-controls",Context.MODE_PRIVATE)
     private val store=EngineerStore(context,c.projectDir)
@@ -77,7 +78,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     }
     fun discover()=launchWork {
         progress="Checking available generation models…"
-        val ids=Gemini(withContext(Dispatchers.IO){secret.read()},model).discover()
+        val ids=Gemini(withContext(Dispatchers.IO){secret.read()},model,networkAllowed={ appPrefs.aiEnabled }).discover()
         models=(Model.entries.map {it.code}+listOf(code)+ids).distinct()
         prefs.edit().putStringSet("models",ids.toSet()).apply()
         progress=if(code in ids) "Found "+ids.size+" candidates. Test audio to check the selected model."
@@ -196,7 +197,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
         }
     }
     private fun launchWork(block:suspend ()->Unit) {
-        if(busy) return
+        if(busy || !appPrefs.aiEnabled) return
         stop()
         busy=true
         lastApiError=""
@@ -231,6 +232,7 @@ internal class EngineerDesk(context:Context,val c:SongController,val scope:Corou
     }
     private fun buildProvider(token:String,controls:Limits,enableFilesApi:Boolean):Gemini = Gemini(
         token=token,
+        networkAllowed = { appPrefs.aiEnabled },
         model=controls.model,
         maxRetries=maxRetries,
         fallbackModels=resolvedFallbacks(),

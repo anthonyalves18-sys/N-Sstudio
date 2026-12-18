@@ -1,11 +1,62 @@
 package org.paw.app.snap
 
 import org.junit.Test
+import org.paw.app.*
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import org.paw.app.model.*
 import org.paw.app.ui.*
 import org.robolectric.annotation.Config
 
 class ProductionSnapshots : SnapshotBase() {
+    private fun meter(name: String) {
+        StudioTheme.dark = false
+        val scan = runBlocking {
+            val file = File.createTempFile("meter-", ".wav")
+            try {
+                val traces = listOf(220.0,3500.0).mapIndexed { i,hz ->
+                    fixtureWave(file,hz)
+                    val raw = requireNotNull(inspectSourceWav(file))
+                    val r = measure(file)
+                    val metrics = org.json.JSONObject(r.metrics).put("estimated4xPeakDBTP",raw.estimated4xPeakDBTP)
+                    Trace(i,"Tone " + hz.toInt() + " Hz",false,r.copy(metrics=metrics.toString()),
+                        spectrum(file,8192),BounceStats(0,-1,false),raw)
+                }
+                Scan(AnalysisRequest(0,span=Span(0,4L*RATE),resolution=8192),traces)
+            } finally { file.delete() }
+        }
+        content {
+            Column(Modifier.fillMaxSize().background(Colors.panel).verticalScroll(rememberScrollState()).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                AnalysisReport(scan, {}, {_,_->})
+            }
+        }
+        snap("manual-analysis-" + name)
+    }
+    @Test @Config(qualifiers="w344dp-h810dp-240dpi") fun narrowSpectrum() = meter("cover")
+    @Test @Config(qualifiers="w864dp-h1060dp-160dpi") fun largeSpectrum() = meter("wide")
+
+    @Test @Config(qualifiers="w344dp-h810dp-240dpi") fun compareNarrow() {
+        val c = controller()
+        try {
+            StudioTheme.dark = false
+            val ui = SongUi()
+            ui.versionA = Print("Clean",c.song,"a")
+            ui.versionB = Print("Room",c.song.copy(master=c.song.master.copy(gain=.82f)),"a")
+            content {
+                Column(Modifier.fillMaxSize().background(Colors.panel).verticalScroll(rememberScrollState()).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Comparison(c,ui)
+                }
+            }
+            snap("manual-comparison-cover")
+        } finally { c.stop() }
+    }
+
     private fun lanes(name: String) {
         val c = controller()
         try {
@@ -21,6 +72,7 @@ class ProductionSnapshots : SnapshotBase() {
             c.selectedClip = 2 to 3
             c.selectedTrack = 2
             ui.openLanes = setOf(2)
+            if (name == "cover-wide") ui.scrollLane = lane.key(2)
             songWith(c,ui)
             snap("manual-" + name)
         } finally { c.stop() }

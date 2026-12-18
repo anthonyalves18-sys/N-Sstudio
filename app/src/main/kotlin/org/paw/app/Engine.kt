@@ -222,6 +222,9 @@ object Engine {
 
     // ---- Mixdown ----
 
+    external fun beginAudition(gen: Long, a: String, b: String, gainA: Float, gainB: Float,
+                               side: Int, frame: Long): Boolean
+    external fun controlAudition(gen: Long, side: Int): Long
     external fun mixdownBegin()
 
     /** The samples and hits the render plays, set once per mixdown. */
@@ -265,7 +268,7 @@ object Engine {
         counts: IntArray,
         frames: LongArray,
         values: FloatArray,
-        curves: IntArray,
+        curves: IntArray, phases: DoubleArray,
     )
 
     external fun mixdownSetTrackAutomation(
@@ -276,7 +279,7 @@ object Engine {
         counts: IntArray,
         frames: LongArray,
         values: FloatArray,
-        curves: IntArray,
+        curves: IntArray, phases: DoubleArray,
     )
 
     external fun mixdownRun(sampleRate: Int, outPath: String, tailMs: Int, from: Long, until: Long, stats: LongArray): String
