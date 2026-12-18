@@ -442,31 +442,6 @@ uint64_t AudioEngine::adoptSeek() {
     return gen;
 }
 
-// The smoother is per-track state, so this owns the read-modify-write of it.
-float AudioEngine::applyFaderPanMeter(TrackRT& tr, const float* in, float* out, int frames,
-                                      float gain, float pan, bool accumulate) {
-    const PanGains target = panGains(gain, pan);
-    float sl = tr.smoothL, sr = tr.smoothR;
-    float peak = 0.0f;
-    for (int i = 0; i < frames; ++i) {
-        sl += kSmooth * (target.l - sl);
-        sr += kSmooth * (target.r - sr);
-        const float l = in[2 * i] * sl;
-        const float r = in[2 * i + 1] * sr;
-        if (accumulate) {
-            out[2 * i] += l;
-            out[2 * i + 1] += r;
-        } else {
-            out[2 * i] = l;
-            out[2 * i + 1] = r;
-        }
-        peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
-    }
-    tr.smoothL = sl;
-    tr.smoothR = sr;
-    return peak;
-}
-
 // Runs even when stopped, because armed tracks meter their input and (with
 // monitor on) pass it through to the output.
 void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
@@ -529,20 +504,13 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
     int meterCount = 0;
     for (TrackRT* tr : arr->tracks) {
         EffectChain* chain = tr->chain.load(std::memory_order_acquire);
-        float trGain = tr->gain.load(std::memory_order_relaxed);
-        float trPan = tr->pan.load(std::memory_order_relaxed);
-        if (rolling) {
-            if (AutoSet* autoSet = tr->automation.load(std::memory_order_acquire)) {
-                applyAutomationAt(autoSet, ph, trGain, trPan, chain);
-            }
-        }
-        if (chain) chain->process(tr->scratch.data(), frames);
-
+        auto* lanes = rolling ? tr->automation.load(std::memory_order_acquire) : nullptr;
         const bool silent = tr->mute.load(std::memory_order_relaxed) ||
                             (anySolo && !tr->solo.load(std::memory_order_relaxed));
-        const float peak = applyFaderPanMeter(
-                *tr, tr->scratch.data(), mMixBuf.data(), frames,
-                silent ? 0.0f : trGain, trPan, true);
+        const float peak = processBus(tr->scratch.data(), mMixBuf.data(), frames, ph,
+                tr->gain.load(std::memory_order_relaxed), tr->pan.load(std::memory_order_relaxed),
+                silent, true, chain, lanes && lanes->owner == chain ? lanes : nullptr,
+                tr->smoothL, tr->smoothR);
 
         // Armed tracks always show what the input is doing, even when the
         // fader is down or monitoring is off.
@@ -648,17 +616,12 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* aud
 
     // Master bus: its own chain, automation, and control surface.
     EffectChain* masterChain = mMaster.chain.load(std::memory_order_acquire);
-    float mGain = mMaster.gain.load(std::memory_order_relaxed);
-    float mPan = mMaster.pan.load(std::memory_order_relaxed);
-    if (rolling) {
-        if (AutoSet* masterAuto = mMaster.automation.load(std::memory_order_acquire)) {
-            applyAutomationAt(masterAuto, mPlayhead.load(std::memory_order_relaxed), mGain, mPan, masterChain);
-        }
-    }
-    if (masterChain) masterChain->process(mMixBuf.data(), frames);
-    const float masterGain = mMaster.mute.load(std::memory_order_relaxed) ? 0.0f : mGain;
-    mMasterPeak.store(applyFaderPanMeter(mMaster, mMixBuf.data(), out, frames, masterGain, mPan, false),
-                      std::memory_order_relaxed);
+    auto* lanes = rolling ? mMaster.automation.load(std::memory_order_acquire) : nullptr;
+    mMasterPeak.store(processBus(mMixBuf.data(), out, frames, mPlayhead.load(std::memory_order_relaxed),
+            mMaster.gain.load(std::memory_order_relaxed), mMaster.pan.load(std::memory_order_relaxed),
+            mMaster.mute.load(std::memory_order_relaxed), false, masterChain,
+            lanes && lanes->owner == masterChain ? lanes : nullptr, mMaster.smoothL, mMaster.smoothR),
+            std::memory_order_relaxed);
 
     // Metronome, post-master so faders can't swallow it. During count-in the
     // click always sounds; while rolling it follows the toggle. Grid positions
@@ -1099,6 +1062,7 @@ void AudioEngine::setTrackAutomation(int64_t gen, int trackId, AutoSet* automati
         return;
     }
     TrackRT* tr = trackForParamsLocked(trackId);
+    if (automation) automation->owner = tr->chain.load(std::memory_order_acquire);
     AutoSet* old = tr->automation.exchange(automation, std::memory_order_acq_rel);
     if (old) retireLocked(nullptr, nullptr, nullptr, nullptr, nullptr, old);
 }

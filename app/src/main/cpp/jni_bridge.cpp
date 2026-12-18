@@ -83,7 +83,7 @@ std::vector<float> toFloatVector(JNIEnv* env, jfloatArray arr) {
 // of the song's clip list.
 std::vector<ClipRef> toClips(JNIEnv* env, jobjectArray paths, jlongArray srcStarts,
                              jlongArray lengths, jlongArray timelineStarts,
-                             jlongArray fadeIns, jlongArray fadeOuts) {
+                             jlongArray fadeIns, jlongArray fadeOuts, jlongArray gains) {
     const std::vector<std::string> p = toStringVector(env, paths);
     const std::vector<int64_t> ss = toLongVector(env, srcStarts);
     const std::vector<int64_t> ln = toLongVector(env, lengths);
@@ -96,6 +96,17 @@ std::vector<ClipRef> toClips(JNIEnv* env, jobjectArray paths, jlongArray srcStar
     for (size_t i = 0; i < n; ++i)
         clips.push_back({p[i], ss[i], ln[i], ts[i], i < fi.size() ? fi[i] : 0,
                          i < fo.size() ? fo[i] : 0});
+    const auto data = toLongVector(env, gains);
+    size_t cursor = 0;
+    for (auto& clip : clips) {
+        if (cursor + 2 > data.size()) break;
+        clip.gainDb = data[cursor++] / 1000.f;
+        const auto count = data[cursor++];
+        for (int64_t i = 0; i<count && cursor+3 <= data.size(); ++i) {
+            clip.ranges.push_back({data[cursor], data[cursor+1], data[cursor+2] / 1000.f});
+            cursor += 3;
+        }
+    }
     return clips;
 }
 
@@ -180,10 +191,10 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_openSong(JNIEnv*, jobject, jlong 
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_syncClips(
         JNIEnv* env, jobject, jlong gen, jint trackId, jobjectArray paths, jlongArray srcStarts,
-        jlongArray lengths, jlongArray timelineStarts, jlongArray fadeIns, jlongArray fadeOuts) {
+        jlongArray lengths, jlongArray timelineStarts, jlongArray fadeIns, jlongArray fadeOuts, jlongArray gains) {
     AudioEngine::instance().syncTrackClips(
             gen, trackId,
-            toClips(env, paths, srcStarts, lengths, timelineStarts, fadeIns, fadeOuts));
+            toClips(env, paths, srcStarts, lengths, timelineStarts, fadeIns, fadeOuts, gains));
 }
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_setMetronome(
@@ -386,7 +397,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setEffectUnitState(
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
         JNIEnv* env, jobject, jlong gen, jint trackId, jintArray kinds, jintArray slots,
-        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values) {
+        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values, jintArray curves) {
     const jsize nLanes = kinds ? env->GetArrayLength(kinds) : 0;
     if (nLanes <= 0) {
         AudioEngine::instance().setTrackAutomation(gen, trackId, nullptr);
@@ -399,6 +410,8 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
     env->GetIntArrayRegion(counts, 0, nLanes, c.data());
     const std::vector<int64_t> fr = toLongVector(env, frames);
     const std::vector<float> va = toFloatVector(env, values);
+    std::vector<jint> modes(va.size());
+    if (!modes.empty()) env->GetIntArrayRegion(curves, 0, modes.size(), modes.data());
     auto* set = new AutoSet();
     set->lanes.reserve(nLanes);
     size_t off = 0;
@@ -410,7 +423,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackAutomation(
         lane.slot = s[i];
         lane.port = p[i];
         lane.points.reserve(cnt);
-        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j]});
+        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j], modes[off + j]});
         off += cnt;
         if (!lane.points.empty()) set->lanes.push_back(std::move(lane));
     }
@@ -441,7 +454,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetSampler(
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownAddTrack(
         JNIEnv* env, jobject, jint trackId, jboolean isMaster, jfloat gain, jfloat pan, jboolean mute,
         jboolean solo, jobjectArray paths, jlongArray srcStarts, jlongArray lengths,
-        jlongArray timelineStarts, jlongArray fadeIns, jlongArray fadeOuts,
+        jlongArray timelineStarts, jlongArray fadeIns, jlongArray fadeOuts, jlongArray gains,
         jobjectArray effectIds, jobjectArray controlValues,
         jbooleanArray effectBypasses, jfloatArray effectMixes) {
     MixdownTrack t;
@@ -450,7 +463,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownAddTrack(
     t.pan = pan;
     t.mute = mute;
     t.solo = solo;
-    t.clips = toClips(env, paths, srcStarts, lengths, timelineStarts, fadeIns, fadeOuts);
+    t.clips = toClips(env, paths, srcStarts, lengths, timelineStarts, fadeIns, fadeOuts, gains);
     t.effectIds = toStringVector(env, effectIds);
     t.effectValues = toFloatArrays(env, controlValues);
     t.effectBypasses = toBoolVector(env, effectBypasses);
@@ -461,7 +474,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownAddTrack(
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackAutomation(
         JNIEnv* env, jobject, jboolean isMaster, jintArray kinds, jintArray slots,
-        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values) {
+        jintArray ports, jintArray counts, jlongArray frames, jfloatArray values, jintArray curves) {
     MixdownTrack* target = isMaster ? &gMixMaster : (gMixTracks.empty() ? nullptr : &gMixTracks.back());
     if (!target) return;
     target->automation.lanes.clear();
@@ -474,6 +487,8 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackAutomation(
     env->GetIntArrayRegion(counts, 0, nLanes, c.data());
     const std::vector<int64_t> fr = toLongVector(env, frames);
     const std::vector<float> va = toFloatVector(env, values);
+    std::vector<jint> modes(va.size());
+    if (!modes.empty()) env->GetIntArrayRegion(curves, 0, modes.size(), modes.data());
     size_t off = 0;
     for (jsize i = 0; i < nLanes; ++i) {
         const size_t cnt = c[i] > 0 ? static_cast<size_t>(c[i]) : 0;
@@ -483,17 +498,21 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackAutomation(
         lane.slot = s[i];
         lane.port = p[i];
         lane.points.reserve(cnt);
-        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j]});
+        for (size_t j = 0; j < cnt; ++j) lane.points.push_back({fr[off + j], va[off + j], modes[off + j]});
         off += cnt;
         if (!lane.points.empty()) target->automation.lanes.push_back(std::move(lane));
     }
 }
 
 JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_mixdownRun(
-        JNIEnv* env, jobject, jint sampleRate, jstring outPath) {
+        JNIEnv* env, jobject, jint sampleRate, jstring outPath, jint tailMs,
+        jlong from, jlong until, jlongArray report) {
+    RenderStats stats;
     const std::string err =
             renderMixdown(gMixTracks, gMixMaster, gMixBank, gMixHits, sampleRate,
-                          toStdString(env, outPath));
+                          toStdString(env, outPath), {tailMs, from, until}, &stats);
+    const jlong data[] = {stats.overFrames, stats.firstOver, stats.limitReached ? 1 : 0};
+    if (report && env->GetArrayLength(report) >= 3) env->SetLongArrayRegion(report, 0, 3, data);
     gMixTracks.clear();
     gMixBank = SampleBank{};
     gMixHits = HitList{};

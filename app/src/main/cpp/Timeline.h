@@ -21,6 +21,9 @@ struct ClipRef {
     // depends on.
     int64_t fadeIn = 0;
     int64_t fadeOut = 0;
+    float gainDb = 0;
+    struct Range { int64_t from, until; float db; };
+    std::vector<Range> ranges{};
 };
 
 // Renders windows of a clip list into interleaved stereo float buffers.

@@ -1,5 +1,7 @@
 package org.paw.app.ui
 import androidx.compose.ui.graphics.toArgb
+import kotlin.math.pow
+import androidx.compose.ui.input.pointer.isShiftPressed
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -759,6 +761,8 @@ fun ClipLane(
     // Drag preview: applied to the model only on release. Both states must be
     // unkeyed: the gesture coroutine captures the delegates from the
     // composition it launched in.
+    var gainPreview by remember { mutableStateOf<Clip?>(null) }
+    var gainSelection by remember { mutableStateOf<LongRange?>(null) }
     var dragMode by remember { mutableStateOf<DragMode?>(null) }
     var dragDeltaFrames by remember { mutableLongStateOf(0L) }
 
@@ -771,6 +775,11 @@ fun ClipLane(
                     context=null
                     run()
                 })
+            }
+            if (!hit.isPattern) command("Clip gain…") {
+                controller.selectedClip = track.id to hit.id
+                ui.gainSpan = null
+                ui.gainEditor = controller.selectedClip
             }
             command("Loop clip") { controller.setLoopRegion(hit.start,hit.end) }
             command("Duplicate") { controller.duplicateClip(track.id,id) }
@@ -793,6 +802,53 @@ fun ClipLane(
                             down.consume()
                         }
                         return@awaitEachGesture
+                    }
+                    val selected = controller.selectedClip
+                    val clip = controller.song.track(track.id)?.clips?.find { selected == track.id to it.id && !it.isPattern }
+                    if (clip != null) {
+                        val l = maxOf(tl.pxOf(clip.start), 0f)
+                        val r = minOf(tl.pxOf(clip.end), size.width.toFloat())
+                        val rangeMode = ui.gainSelecting == selected
+                        val knob = r-l > 56.dp.toPx() && down.position.y > size.height - 28.dp.toPx() &&
+                            kotlin.math.abs(down.position.x - (l+r)/2) < 26.dp.toPx()
+                        if ((knob || rangeMode) && down.position.x in l..r) {
+                            down.consume()
+                            val first = tl.frameAt(down.position.x).coerceIn(clip.start,clip.end)
+                            var changed = false
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val p = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    p.consume()
+                                    if (rangeMode) {
+                                        val last = tl.frameAt(p.position.x).coerceIn(clip.start,clip.end)
+                                        gainSelection = minOf(first,last)..maxOf(first,last)
+                                    } else {
+                                        val dy = (down.position.y-p.position.y)/density.density
+                                        if (kotlin.math.abs(dy)>1f) changed = true
+                                        val db = clip.gainDb + dy * (if (ev.keyboardModifiers.isShiftPressed) .025f else .2f)
+                                        gainPreview = clip.copy(gainDb = db.coerceIn(-36f,18f))
+                                    }
+                                    if (!p.pressed) {
+                                        if (rangeMode) {
+                                            ui.gainSelecting = null
+                                            ui.gainSpan = gainSelection?.takeIf { it.last-it.first >= 3 }
+                                            ui.gainEditor = selected
+                                        } else if (changed) {
+                                            gainPreview?.let { controller.gainEdit(track.id, it) }
+                                        } else {
+                                            ui.gainSpan = null
+                                            ui.gainEditor = selected
+                                        }
+                                        break
+                                    }
+                                }
+                            } finally {
+                                gainPreview = null
+                                gainSelection = null
+                            }
+                            return@awaitEachGesture
+                        }
                     }
                     val slop = viewConfiguration.touchSlop
                     var acc = Offset.Zero
@@ -896,7 +952,7 @@ fun ClipLane(
             // The in-flight drag previews through the same snap and clamp
             // functions the commit uses, so what is drawn is what will land.
             val m = dragMode
-            val preview = if (m == null || m is DragMode.Pan || m.clipId != clip.id) clip else {
+            val preview = gainPreview?.takeIf { it.id == clip.id } ?: if (m == null || m is DragMode.Pan || m.clipId != clip.id) clip else {
                 val to = snappedTarget(m, dragDeltaFrames, controller.song, ui.snap)
                 when (m) {
                     is DragMode.Move -> clip.movedTo(to)
@@ -933,7 +989,7 @@ fun ClipLane(
             } else {
                 drawWaveform(
                     waveCache, peaks[clip.take], clip.take, srcStart, length,
-                    x0, x1, tl.framesPerPx, wavePaint, waveLines,
+                    x0, x1, tl.framesPerPx, wavePaint, waveLines, preview,
                 )
             }
 
@@ -973,6 +1029,25 @@ fun ClipLane(
                 drawRect(Colors.accent, topLeft = Offset((x1 - barW).coerceAtLeast(x0), top), size = Size(barW, bh))
                 // Subtle precision corner fade flags (no oversized mobile circles)
                 if (!clip.isPattern) {
+                    val left = x0.coerceAtLeast(0f)
+                    val right = x1.coerceAtMost(size.width)
+                    val mid = (left + right) / 2
+                    for (range in clip.gainRanges) {
+                        val a = tl.pxOf(clip.start + range.from - srcStart).coerceIn(x0,x1)
+                        val b = tl.pxOf(clip.start + range.until - srcStart).coerceIn(x0,x1)
+                        if (b > a) drawLine(Ceramic.ink, Offset(a, top+4f), Offset(b, top+4f), 3.dp.toPx())
+                    }
+                    gainSelection?.let {
+                        val a = tl.pxOf(it.first)
+                        drawRect(Ceramic.cyan.copy(alpha=.32f), Offset(a,top), Size(tl.pxOf(it.last)-a,bot-top))
+                    }
+                    if (right-left > 56.dp.toPx()) {
+                        val y = bot - 12.dp.toPx()
+                        drawRoundRect(Ceramic.porcelain,Offset(mid-26.dp.toPx(),y-9.dp.toPx()),
+                            Size(52.dp.toPx(),18.dp.toPx()),CornerRadius(3.dp.toPx()))
+                        val text = preview.gainDb.fixed(1) + " dB"
+                        drawContext.canvas.nativeCanvas.drawText(text,mid-labelPaint.measureText(text)*.5f,y+4.dp.toPx(),labelPaint)
+                    }
                     val fSize = 8.dp.toPx()
                     val leftFlag = Path().apply {
                         moveTo(fxL, top)
@@ -1126,11 +1201,12 @@ private fun DrawScope.drawWaveform(
     framesPerPx: Float,
     paint: android.graphics.Paint,
     lines: FloatArray,
+    clip: Clip,
 ) {
     peaks ?: return
     if (peaks.data.size < 2 || x1 - x0 < 1f) return
     val cols = (x1 - x0).toInt()
-    if (cols in 1..MAX_WAVE_COLS) {
+    if (cols in 1..MAX_WAVE_COLS && clip.gainDb == 0f && clip.gainRanges.isEmpty()) {
         val arr = cache.get(WaveKey(take, srcStart, length), framesPerPx, size.height) {
             buildWaveLines(peaks, srcStart, length, x1 - x0, size.height)
         }
@@ -1149,7 +1225,9 @@ private fun DrawScope.drawWaveform(
     for (x in left until right) {
         val f0 = srcStart + ((x - x0) * perPx).toLong()
         val f1 = (srcStart + ((x + 1 - x0) * perPx).toLong()).coerceAtLeast(f0 + 1)
-        n = appendColumn(peaks, lines, n, x.toFloat(), f0, f1, midY, amp)
+        // Peaks are stored in the square-root domain.
+        val scale = 10f.pow(clip.gainAt((f0+f1)/2) / 40f)
+        n = appendColumn(peaks, lines, n, x.toFloat(), f0, f1, midY, amp * scale)
     }
     if (right > left) {
         // Centerline across the clip: true silence reads as a flat line, not

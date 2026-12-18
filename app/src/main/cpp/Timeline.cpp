@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 
 WavReader* TimelineRenderer::readerFor(const std::string& path) {
     auto it = mReaders.find(path);
@@ -68,6 +69,26 @@ void TimelineRenderer::render(const std::vector<ClipRef>& clips, int64_t startFr
         mScratch.resize(static_cast<size_t>(frames) * 2);
         const int64_t got = reader->readFrames(srcPos, frames, mScratch.data(), 2);
         float* out = dstStereo + (s - startFrame) * 2;
+
+        // Pre-insert gain operates only on the take. Do not modulate the
+        // crossfade weights (otherwise a quieter clip reveals the take below).
+        // This runs in the disk prefetcher or the offline renderer, never RT.
+        if (clip.gainDb != 0 || !clip.ranges.empty()) {
+            const float base = std::pow(10.f, clip.gainDb / 20.f);
+            for (int64_t i=0; i<got; ++i) {
+                const int64_t source = srcPos+i;
+                float db = clip.gainDb;
+                for (const auto& r : clip.ranges) {
+                    const auto edge = std::min(source-r.from, r.until-1-source);
+                    if (edge <= 0) continue;
+                    const auto ramp = std::max<int64_t>(1, std::min<int64_t>(240, (r.until-r.from)/2));
+                    db += r.db * std::min(1.f, static_cast<float>(edge) / ramp);
+                }
+                const float gain = db == clip.gainDb ? base : std::pow(10.f,std::clamp(db,-60.f,24.f)/20.f);
+                mScratch[i*2] *= gain;
+                mScratch[i*2+1] *= gain;
+            }
+        }
 
         // Edge ramps, linear over clip-relative positions. The gain is 0 at
         // the first sample of a fade-in and at the last sample of a fade-out;

@@ -25,10 +25,21 @@ struct MixdownTrack {
     AutoSet automation;
 };
 
-// Blocking; call off the UI thread. Renders from frame 0 to the last clip end
-// or the last hit's end, plus a one-second effect tail. The sampler's hits play
+// -1 preserves the original fixed internal preview length. A positive tail
+// is an explicit export, 0 waits for decay. A bounded span takes precedence
+// and rolls the processors from zero to preserve delay and compressor state.
+struct RenderOptions {
+    int tailMs = -1;
+    int64_t from = 0, until = 0;
+};
+struct RenderStats {
+    int64_t overFrames = 0, firstOver = -1;
+    bool limitReached = false;
+};
+
+// Blocking; call off the UI thread. The sampler's hits play
 // through the same voice pool the callback uses, into their track ahead of its
 // chain. Returns "" on success, else an error.
 std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const MixdownTrack& master,
                           const SampleBank& bank, const HitList& hits, int sampleRate,
-                          const std::string& outPath);
+                          const std::string& outPath, RenderOptions options = {}, RenderStats* stats = nullptr);

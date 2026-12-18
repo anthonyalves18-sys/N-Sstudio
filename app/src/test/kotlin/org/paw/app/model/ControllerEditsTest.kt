@@ -68,6 +68,73 @@ class ControllerEditsTest {
     @After
     fun tearDown() = c.stop()
 
+    @Test fun automationUndoAndGainCopies() {
+        val key = AutoLane(AUTO_GAIN)
+        val active = key.copy(points = listOf(AutoPoint(100, .2f, Curve.Smooth)))
+        c.writeLane(2, key, active)
+        c.writeLane(2, key, active.copy(bypass = true))
+        assertTrue(c.song.track(2)!!.renderLanes().isEmpty())
+        c.writeLane(2, key, null)
+        assertTrue(c.song.track(2)!!.automation.isEmpty())
+        c.undo()
+        c.undo()
+        assertEquals(active, c.song.track(2)!!.renderLanes().single())
+        c.redo()
+        assertTrue(c.song.track(2)!!.automation.single().bypass)
+        val clip = Clip(90,"v.wav",400,48000,0).gainRegion(19000,25000,-5f)
+        c.updateTrack(2) { it.copy(clips=listOf(clip)) }
+        c.gainEdit(2,clip.copy(gainDb=-2f))
+        c.splitClip(2,90,22000)
+        c.duplicateClip(2,90)
+        val parts = c.song.track(2)!!.clips
+        assertEquals(3,parts.size)
+        assertTrue(parts.all { it.gainDb == -2f && it.gainRanges == clip.gainRanges })
+        c.gainEdit(2, parts.last().copy(gainDb=4f))
+        assertEquals(-2f,c.song.track(2)!!.clips.first().gainDb)
+        c.undo()
+        assertEquals(parts,c.song.track(2)!!.clips)
+        c.redo()
+        assertEquals(4f,c.song.track(2)!!.clips.last().gainDb)
+    }
+
+    @Test fun curvesAndCompatibility() {
+        val linear = AutoLane(AUTO_FX_PARAM,0,0,listOf(AutoPoint(0,0f),AutoPoint(100,1f)))
+        fun curve(mode: Curve) = linear.insert(listOf(AutoPoint(0,0f,mode)))
+        assertEquals(.25f,linear.evaluate(25)!!)
+        assertEquals(.15625f,curve(Curve.Smooth).evaluate(25)!!)
+        assertEquals(.1192f,curve(Curve.Exponential).evaluate(50)!!,.001f)
+        assertEquals(0f,curve(Curve.Hold).evaluate(99)!!)
+        val edit = linear.punch(40,60,0f,listOf(AutoPoint(40,.8f,Curve.Hold)))
+        assertEquals(.8f,edit.evaluate(59)!!)
+        assertEquals(.6f,edit.evaluate(60)!!,.001f)
+        assertEquals(.1f,edit.evaluate(10)!!,.001f)
+        val moved = edit.move(setOf(39,40), 5) { it }
+        assertTrue(moved.points.map { it.frame }.containsAll(listOf(44L,45L)))
+        val fx = listOf(Effect("delay",listOf(1f)), Effect("eq",listOf(1f)))
+        val clip = Clip(8,"vox.wav",900,4800,300,gainDb=3f).gainRegion(700,1900,-6f)
+        assertEquals(-3f,clip.trimmedLeft(600).gainAt(1900))
+        val tr = Track(5,"Lead",effects=fx,clips=listOf(clip),automation=listOf(edit.copy(bypass=true)))
+        assertEquals(1,tr.remapChain(fx.reversed()).single().slot)
+        assertTrue(tr.remapChain(fx.drop(1)).isEmpty())
+        assertEquals(1,tr.automation.shiftSlotsOnInsert(0).single().slot)
+        assertEquals(1,tr.automation.shiftSlotsOnMove(0,1).single().slot)
+        assertTrue(tr.automation.shiftSlotsOnRemove(0).isEmpty())
+        val s = Song("Manual",tracks=listOf(tr))
+        assertEquals(s,songFromJson(s.toJson()))
+        val legacy = s.toJson()
+        val track = legacy.getJSONArray("tracks").getJSONObject(0)
+        val old = track.getJSONArray("clips").getJSONObject(0)
+        old.remove("gainDb")
+        old.remove("gainRanges")
+        val lane = track.getJSONArray("automation").getJSONObject(0)
+        lane.remove("bypass")
+        lane.getJSONArray("points").getJSONObject(2).remove("curve")
+        val prev = songFromJson(legacy).tracks.single()
+        assertEquals(0f,prev.clips.single().gainDb)
+        assertTrue(prev.clips.single().gainRanges.isEmpty())
+        assertEquals(Curve.Linear,prev.renderLanes().single().points[2].curve)
+    }
+
     private fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
 
     @Test

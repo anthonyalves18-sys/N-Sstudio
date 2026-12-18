@@ -29,7 +29,7 @@ struct AutoSet;
 //    reads params from atomics and never frees graph memory it stops using. Its
 //    one piece of setup is the FPU flush-to-zero mode, set on its first burst
 //    because that mode is per-thread. onAudioReady is the whole thread:
-//    captureInput, adoptSeek, mixTracks, applyFaderPanMeter and advancePlayhead
+//    captureInput, adoptSeek, mixTracks, processBus and advancePlayhead
 //    are its private steps, called from nowhere else, and the RT scope claimed
 //    at the top of the burst covers all of them.
 //  - Disk thread: renders clips from take files into per-track SPSC rings,
@@ -280,7 +280,6 @@ private:
     // Filling the whole 682 ms ring first would make every seek and clip edit
     // an audible gap; the disk thread tops the rings up afterwards.
     static constexpr size_t kMinPrimeBytes = sizeof(float) * 2 * kChunkFrames * 2;
-    static constexpr float kSmooth = 0.00416f;  // ~5 ms one-pole at 48 kHz
     static constexpr int kIdleWaitMs = 500;      // service-thread CV fallback
     static constexpr int kFinishDrainMs = 2000;  // teardown-only record drain
     // Compile-time maxima for the callback-visible buffers. The engine is
@@ -380,14 +379,12 @@ private:
     ~AudioEngine();
 
     // Callback thread only, all five, and only from onAudioReady.
-    // applyFaderPanMeter is the fader/pan/meter tail both the tracks and the
+    // processBus is the fader/pan/meter tail both the tracks and the
     // master run: with accumulate it sums into the mix bus (tracks), otherwise
     // it overwrites (master). It returns the burst peak of what it wrote.
     void captureInput(oboe::AudioStream* in, bool countInDone);
     uint64_t adoptSeek();
     void mixTracks(int frames, bool rolling, bool inputLive);
-    float applyFaderPanMeter(TrackRT& tr, const float* in, float* out, int frames, float gain,
-                             float pan, bool accumulate);
     void advancePlayhead(int frames);
 
     void diskLoop();

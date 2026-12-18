@@ -18,6 +18,15 @@ const val MASTER_TRACK_ID = -1
 /** Minimum clip length after a trim or a split: 10 ms. */
 const val MIN_CLIP_FRAMES = 480L
 
+// Source frames keep the envelope registered through splits, moves and trims.
+data class GainRange(val from: Long, val until: Long, val db: Float) {
+    fun weight(frame: Long): Float {
+        val edge = minOf(frame-from, until-1-frame)
+        if (edge <= 0) return 0f
+        return (edge.toFloat() / minOf(240L, (until-from)/2).coerceAtLeast(1L)).coerceAtMost(1f)
+    }
+}
+
 data class Clip(
     val id: Int,
     val take: String,      // path relative to the project dir, e.g. "audio/x.wav"
@@ -31,9 +40,31 @@ data class Clip(
     // repeats for as long as the clip runs, so trim, split and duplicate keep
     // working on the same arithmetic as audio clips.
     val pattern: Int? = null,
+    val gainDb: Float = 0f,
+    val gainRanges: List<GainRange> = emptyList(),
 ) {
     val end: Long get() = start + length
     val isPattern: Boolean get() = pattern != null
+
+    fun gainAt(source: Long): Float {
+        var gain = gainDb
+        for (range in gainRanges) gain += range.weight(source)*range.db
+        return gain.coerceIn(-60f,24f)
+    }
+
+    fun gainRegion(a: Long, b: Long, db: Float): Clip {
+        require(a >= start && b <= end && b-a >= 3 && db in -36f..18f)
+        val r = GainRange(a-start+srcStart, b-start+srcStart, db)
+        val rest = gainRanges.filterNot { it.from == r.from && it.until == r.until }
+        return copy(gainRanges = if (db == 0f) rest else rest+r)
+    }
+
+    fun splitAt(at: Long, newId: Int): Pair<Clip, Clip> {
+        val offset = at-start
+        require(offset >= MIN_CLIP_FRAMES && length-offset >= MIN_CLIP_FRAMES)
+        return copy(length = offset, fadeOut = 0).clampFades() to
+            copy(id = newId, srcStart = srcStart+offset, length = length-offset, start = at, fadeIn = 0).clampFades()
+    }
 }
 
 // The clip edit clamps live on the data because the lane's drag preview and
@@ -312,6 +343,10 @@ private fun Clip.toJson() = JSONObject().apply {
     if (fadeIn > 0) put("fadeIn", fadeIn)
     if (fadeOut > 0) put("fadeOut", fadeOut)
     pattern?.let { put("pattern", it) }
+    if (gainDb != 0f) put("gainDb", gainDb.toDouble())
+    if (gainRanges.isNotEmpty()) put("gainRanges", JSONArray(gainRanges.map {
+        JSONArray().put(it.from).put(it.until).put(it.db.toDouble())
+    }))
 }
 
 private fun Sample.toJson() = JSONObject().apply {
@@ -414,6 +449,16 @@ private fun clipFromJson(o: JSONObject) = Clip(
     fadeIn = o.optLong("fadeIn", 0),
     fadeOut = o.optLong("fadeOut", 0),
     pattern = if (o.has("pattern")) o.getInt("pattern") else null,
+    gainDb = o.optDouble("gainDb", 0.0).toFloat().takeIf { it in -36f..18f } ?: 0f,
+    gainRanges = o.optJSONArray("gainRanges")?.let { a ->
+        (0 until a.length()).mapNotNull { i ->
+            val r = a.optJSONArray(i) ?: return@mapNotNull null
+            val from = r.optLong(0,-1)
+            val until = r.optLong(1,-1)
+            val db = r.optDouble(2).toFloat()
+            if (from >= 0 && until-from >= 3 && db in -36f..18f) GainRange(from, until, db) else null
+        }
+    }.orEmpty(),
 )
 
 private fun sampleFromJson(o: JSONObject) = Sample(

@@ -341,7 +341,9 @@ private fun FloatingDesktopPluginWindow(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    PluginControls(c, track, index, plugin, fx, shallow)
+                    CompositionLocalProvider(LocalAutomationUi provides ui) {
+                        PluginControls(c, track, index, plugin, fx, shallow)
+                    }
                 }
                 HorizontalDivider(color = Colors.line, thickness = 1.dp)
                 Box(
@@ -350,7 +352,9 @@ private fun FloatingDesktopPluginWindow(
                         .background(if (dark) Color(0xFF14171D) else Colors.surface)
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
-                    MixRow(c, id, index, fx.bypass, fx.mix)
+                    CompositionLocalProvider(LocalAutomationUi provides ui) {
+                        MixRow(c, id, index, fx.bypass, fx.mix)
+                    }
                 }
             }
         }

@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.paw.app.model.Clip
+import org.paw.app.model.*
 import org.paw.app.model.Hit
 import org.paw.app.model.Pattern
 import org.paw.app.model.Sample
@@ -614,6 +614,23 @@ class SongController(
 
     private fun absPath(rel: String) = File(projectDir, rel).absolutePath
 
+    // Flat [millidecibels, count, (startFrame, endFrame, millidecibels)*]
+    // avoids converting long take positions to imprecise Float offsets.
+    private fun gainData(clips: List<Clip>): LongArray {
+        val data = LongArray(clips.sumOf { 2 + it.gainRanges.size * 3 })
+        var i = 0
+        for (clip in clips) {
+            data[i++] = Math.round(clip.gainDb.toDouble() * 1000)
+            data[i++] = clip.gainRanges.size.toLong()
+            for (r in clip.gainRanges) {
+                data[i++] = r.from
+                data[i++] = r.until
+                data[i++] = Math.round(r.db.toDouble() * 1000)
+            }
+        }
+        return data
+    }
+
     private fun syncClips(track: Track) {
         tuning.update(track, scope) {
             song.track(track.id)?.let { syncClips(it) }
@@ -629,6 +646,7 @@ class SongController(
             clips.map { it.start }.toLongArray(),
             clips.map { it.fadeIn }.toLongArray(),
             clips.map { it.fadeOut }.toLongArray(),
+            gainData(clips),
         )
     }
 
@@ -650,12 +668,29 @@ class SongController(
             track.effects.map { it.bypass }.toBooleanArray(),
             track.effects.map { it.mix }.toFloatArray(),
         )
+        syncAutomation(track)
+    }
+
+    internal fun writeLane(id: Int, key: AutoLane, next: AutoLane?) {
+        val track = song.track(id) ?: return
+        val old = track.automation.firstOrNull { it.sameTarget(key) }
+        if (old == next || status.recording || status.recPending) return
+        val lanes = when {
+            next == null -> track.automation - (old ?: return)
+            old == null -> track.automation + next
+            else -> track.automation.map { if (it.sameTarget(key)) next else it }
+        }
+        pushUndo()
+        val updated = track.copy(automation = lanes)
+        song = song.withTrack(updated)
+        saveFlow.value = song
+        syncAutomation(updated)
     }
 
     private fun syncAutomation(track: Track) {
-        val lanes = track.automation.filter { it.points.isNotEmpty() }
+        val lanes = track.renderLanes()
         if (lanes.isEmpty()) {
-            Engine.setTrackAutomation(gen, track.id, IntArray(0), IntArray(0), IntArray(0), IntArray(0), LongArray(0), FloatArray(0))
+            Engine.setTrackAutomation(gen, track.id, IntArray(0), IntArray(0), IntArray(0), IntArray(0), LongArray(0), FloatArray(0), IntArray(0))
             return
         }
         val total = lanes.sumOf { it.points.size }
@@ -673,7 +708,8 @@ class SongController(
                 off++
             }
         }
-        Engine.setTrackAutomation(gen, track.id, kinds, slots, ports, counts, frames, values)
+        Engine.setTrackAutomation(gen, track.id, kinds, slots, ports, counts, frames, values,
+            lanes.flatMap { lane -> lane.points.map { it.curve.ordinal } }.toIntArray())
     }
 
     private fun syncAllToEngine() {
@@ -681,11 +717,9 @@ class SongController(
             syncParams(t)
             syncClips(t)
             syncChain(t)
-            syncAutomation(t)
         }
         syncParams(song.master)
         syncChain(song.master)
-        syncAutomation(song.master)
     }
 
     /** Pushes only the slices that differ. A clip sync re-primes the ring
@@ -695,7 +729,7 @@ class SongController(
         if (prev == null || !paramsMatch(prev, next)) syncParams(next)
         if (next.id != MASTER_TRACK_ID && (prev?.clips != next.clips || prev.pitchRegions != next.pitchRegions)) syncClips(next)
         if (prev?.effects != next.effects) syncChain(next)
-        if (prev?.automation != next.automation || prev.effects != next.effects) syncAutomation(next)
+        else if (prev.automation != next.automation) syncAutomation(next)
     }
 
     /** Exactly the fields setTrackParams pushes, including the routing that
@@ -1010,6 +1044,11 @@ class SongController(
         editClip(trackId, clipId) { it.withFades(fadeIn, fadeOut) }
     }
 
+    internal fun gainEdit(trackId: Int, clip: Clip) {
+        if (clip.isPattern || status.recording || status.recPending) return
+        editClip(trackId, clip.id) { it.copy(gainDb = clip.gainDb.coerceIn(-36f,18f), gainRanges = clip.gainRanges) }
+    }
+
     fun splitClip(trackId: Int, clipId: Int, atFrame: Long) {
         val track = song.track(trackId) ?: return
         val clip = track.clips.find { it.id == clipId } ?: return
@@ -1018,17 +1057,7 @@ class SongController(
         pushUndo()
         // The cut edges get no fade, so a split renders identically to the
         // original.
-        val left = clip.copy(length = offset, fadeOut = 0).clampFades()
-        val right = Clip(
-            id = song.nextClipId,
-            take = clip.take,
-            srcStart = clip.srcStart + offset,
-            length = clip.length - offset,
-            start = clip.start + offset,
-            fadeIn = 0,
-            fadeOut = clip.fadeOut.coerceAtMost(clip.length - offset),
-            pattern = clip.pattern,
-        )
+        val (left, right) = clip.splitAt(atFrame, song.nextClipId)
         val updated = track.copy(
             clips = track.clips.flatMap { if (it.id == clipId) listOf(left, right) else listOf(it) },
         )
@@ -1221,7 +1250,8 @@ class SongController(
         val t=song.track(id) ?: return
         if(t.kind!=TRACK_AUDIO || id==MASTER_TRACK_ID || t.effects.any { it.pluginId==TUNE }) return
         val ports=listOf(song.projectKey.toFloat(),song.projectScale.toFloat())+tuningPlugin.ports.drop(2).map { it.def }
-        val next=t.copy(effects=listOf(Effect(TUNE,ports))+t.effects,followKey=true)
+        val next=t.copy(effects=listOf(Effect(TUNE,ports))+t.effects,followKey=true,
+            automation=t.automation.shiftSlotsOnInsert(0))
         pushUndo()
         commit(song.withTrack(next))
         syncChain(next)
@@ -1243,15 +1273,12 @@ class SongController(
         val keepTune = track.effects.firstOrNull()?.pluginId==TUNE && chain.none { it.pluginId==TUNE }
         val slots = if(keepTune) track.effects.take(1)+chain else chain
         if (slots == track.effects) return true
-        val prependedTune = track.effects.firstOrNull()?.pluginId != TUNE &&
-            slots.firstOrNull()?.pluginId == TUNE && slots.drop(1) == track.effects
         val updated = track.copy(followKey=keepTune && track.followKey,
             effects = slots.map { it.copy(values = it.values.toList()) },
-            automation = if (prependedTune) track.automation.shiftSlotsOnInsert(0) else track.automation)
+            automation = track.remapChain(slots))
         pushUndo()
         commit(song.withTrack(updated))
         syncChain(updated)
-        if (prependedTune) syncAutomation(updated)
         return true
     }
 
@@ -1278,7 +1305,6 @@ class SongController(
         )
         commit(song.withTrack(updated))
         syncChain(updated)
-        syncAutomation(updated)
     }
 
     /** Move a chain slot one step; rebuilds the chain (brief state reset). */
@@ -1296,7 +1322,6 @@ class SongController(
         )
         commit(song.withTrack(updated))
         syncChain(updated)
-        syncAutomation(updated)
     }
 
     /** Live bypass / wet-dry: writes the running chain slot, no rebuild.
@@ -1916,7 +1941,8 @@ class SongController(
 
     // ---- mixdown ----
 
-    suspend fun exportMixdown(filename: String = suggestedName(song.name)): android.net.Uri? {
+    internal var exportSummary by mutableStateOf<ExportSummary?>(null)
+    suspend fun exportMixdown(filename: String = suggestedName(song.name), tailMs: Int = 0): android.net.Uri? {
         if (engineering || exporting || status.recording || status.recPending) return null
         val name = exportName(filename) ?: return null
         val snapshot = song
@@ -1930,15 +1956,17 @@ class SongController(
             val uri = withContext(Dispatchers.IO) {
                 val out = File.createTempFile("mix-", ".wav", context.cacheDir)
                 try {
-                    renderSong(snapshot, out, paths)
-                    publishWav(context.contentResolver, out, name)
+                    val stats = renderSong(snapshot, out, paths, tailMs)
+                    val reading = profile(out, false, measure(out))
+                    val summary = ExportSummary(name, out.length(), snapshot.sampleRate, reading, stats)
+                    publishWav(context.contentResolver, out, name) to summary
                 } finally {
                     out.delete()
                 }
             }
-            lastExport = uri
+            exportSummary = uri.second.copy(uri = uri.first)
             message = "Saved to Music/NôS Studio"
-            return uri
+            return uri.first
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1950,7 +1978,8 @@ class SongController(
         }
     }
 
-    private fun renderSong(song: Song, out: File, paths: Map<Pair<Int, String>, String>) = synchronized(Engine) {
+    private fun renderSong(song: Song, out: File, paths: Map<Pair<Int, String>, String>,
+                           tailMs: Int = -1, span: Span? = null) = synchronized(Engine) {
         Engine.mixdownBegin()
         val bank = bankOf(song)
         val hits = hitsOf(song, bank)
@@ -1963,8 +1992,11 @@ class SongController(
         )
         for (t in song.tracks) mixdownAdd(t, false, paths)
         mixdownAdd(song.master, true, paths)
-        val err = Engine.mixdownRun(song.sampleRate, out.absolutePath)
+        val stats = LongArray(3)
+        val err = Engine.mixdownRun(song.sampleRate, out.absolutePath, tailMs,
+            span?.from ?: 0L, span?.until ?: 0L, stats)
         if (err.isNotEmpty()) throw java.io.IOException(err)
+        BounceStats(stats[0],stats[1],stats[2] == 1L)
     }
 
     private fun mixdownAdd(track: Track, isMaster: Boolean, paths: Map<Pair<Int, String>, String>) {
@@ -1979,12 +2011,13 @@ class SongController(
             clips.map { it.start }.toLongArray(),
             clips.map { it.fadeIn }.toLongArray(),
             clips.map { it.fadeOut }.toLongArray(),
+            gainData(clips),
             track.effects.map { it.pluginId }.toTypedArray(),
             track.effects.map { it.values.toFloatArray() }.toTypedArray(),
             track.effects.map { it.bypass }.toBooleanArray(),
             track.effects.map { it.mix }.toFloatArray(),
         )
-        val lanes = track.automation.filter { it.points.isNotEmpty() }
+        val lanes = track.renderLanes()
         if (lanes.isNotEmpty()) {
             val total = lanes.sumOf { it.points.size }
             val frames = LongArray(total)
@@ -2005,6 +2038,7 @@ class SongController(
                 IntArray(lanes.size) { lanes[it].points.size },
                 frames,
                 values,
+                lanes.flatMap { lane -> lane.points.map { it.curve.ordinal } }.toIntArray(),
             )
         }
     }

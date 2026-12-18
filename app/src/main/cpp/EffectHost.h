@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -72,6 +73,16 @@ public:
     std::vector<float> controlValues;
     // Written by the control thread, read by the callback.
     std::vector<std::atomic<float>> controlTargets;
+    // Only the DSP thread reads/writes overrides. Manual atomics are never overwritten.
+    std::vector<float> overrides;
+    float mixOverride = -1;
+    float target(size_t i) const {
+        return std::isfinite(overrides[i]) ? overrides[i] : controlTargets[i].load(std::memory_order_relaxed);
+    }
+    float wetGoal() const {
+        if (mixOverride < 0) return wetTarget.load(std::memory_order_relaxed);
+        return bypass.load(std::memory_order_relaxed) ? 0.f : mixOverride;
+    }
     std::vector<uint8_t> controlSnap;   // 1 = integer/toggled: no smoothing
     std::vector<float> controlOutputs;  // dummy storage for output controls
     // Audio port indices resolved at build time. Stereo units use both
@@ -100,7 +111,9 @@ public:
     void setControl(size_t unitIdx, size_t controlIdx, float value);
     // Live bypass / wet-dry, no rebuild. mix is clamped to [0, 1].
     void setUnitState(size_t unitIdx, bool bypass, float mix);
-    void setUnitMix(size_t unitIdx, float mix);
+    void automateMix(size_t unitIdx, float mix);
+    void automateControl(size_t slot, size_t port, float value);
+    void clearOverrides();
     float compressorLevel(size_t sourceIndex) const;
     size_t unitCount() const { return mUnits.size(); }
 

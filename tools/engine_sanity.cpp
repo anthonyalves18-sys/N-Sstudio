@@ -650,7 +650,98 @@ static void testMixdownAutomation() {
     check(eL > eR * 10.0 && lR > lL * 10.0, "pan automation sweeps left-to-right cleanly");
 }
 
+static void testManualProduction() {
+    constexpr int sr = 48000;
+    const std::string take = "/tmp/nos_gain.wav", out = "/tmp/nos_bounce.wav";
+    WavWriter writer;
+    writer.open(take, sr, WavWriter::Format::I16, 1);
+    std::vector<int16_t> data(sr, 16384);
+    writer.writeSamples(reinterpret_cast<const uint8_t*>(data.data()), data.size()*2);
+    writer.finalize();
+    TimelineRenderer renderer;
+    ClipRef clip{take,0,sr,0};
+    clip.gainDb = -12.f;
+    clip.ranges = {{6000,18000,-6.f}};
+    std::vector<float> signal(sr*2), split(sr*2);
+    renderer.render({clip},0,sr,signal.data());
+    check(std::fabs(signal[200]-.1255943f)<1e-5f && std::fabs(signal[14000]-.0629463f)<1e-5f,
+          "clip gain and range gain combine in dB before inserts");
+    check(signal[11998]==signal[12000] && signal[12002]<signal[12000] && signal[36000]==signal[35998],
+          "word boundaries ramp from and return to clip gain");
+    auto a=clip, b=clip;
+    a.length=12000;
+    b.timelineStart=b.srcStart=a.length;
+    b.length=sr-a.length;
+    renderer.render({a,b},0,sr,split.data());
+    check(signal==split,"split through word preserves envelope exactly");
+    AutoLaneC lane;
+    lane.points={{0,0.f,1},{100,1.f}};
+    check(lane.eval(25,0)==.15625f, "S curve interpolation");
+    lane.points[0].curve=2;
+    check(std::fabs(lane.eval(50,0)-.11920292f)<.00001f,"exponential interpolation");
+    lane.points[0].curve=3;
+    check(lane.eval(99,1)==0 && lane.eval(100,0)==1,"hold changes at point");
+    auto& host = EffectHost::instance();
+    MixdownTrack t, master;
+    t.clips={clip};
+    t.effectIds={"builtin:paw_comp"};
+    t.effectValues={{-24,8,1,50,0}};
+    t.automation.lanes={{kAutoPan,-1,-1,{{0,-.5f,1},{sr,.7f}}}, {kAutoFxParam,0,0,{{0,-18.f},{sr,-35.f}}}};
+    check(renderMixdown({t},master,{}, {},sr,out,{-1,0,sr}).empty(),"bounded mix for offline audition");
+    WavReader wav;
+    std::string err;
+    wav.open(out,err);
+    wav.readFrames(0,sr,split.data(),2);
+    wav.close();
+    std::unique_ptr<EffectChain> chain(host.buildChain(t.effectIds,t.effectValues,{}, {},sr,192));
+    float l=0,r=0, maxDiff=0;
+    for (int i=0;i<sr;i+=192) {
+        processBus(signal.data()+2*i,signal.data()+2*i,192,i,1,0,false,false,chain.get(),&t.automation,l,r);
+        for (int j=i*2;j<(i+192)*2;++j)
+            maxDiff=std::max(maxDiff,std::fabs(signal[j]-split[j]));
+    }
+    check(maxDiff<.00005f,"192-frame callback and 4096-frame export agree through automation and compression");
+    auto rms=[&](const std::vector<float>& buf,int from,int n){
+        double sum=0;
+        for(int i=from;i<from+n;++i) sum+=buf[2*i]*buf[2*i];
+        return std::sqrt(sum/n);
+    };
+    chain->setUnitState(0,false,0.f);
+    std::fill(signal.begin(),signal.end(),.5f);
+    AutoSet wet;
+    wet.lanes={{kAutoFxWet,0,-1,{{0,1.f}}}};
+    l=r=1;
+    for(int i=0;i<sr;i+=192)
+        processBus(signal.data()+2*i,signal.data()+2*i,192,i,1,0,false,false,chain.get(),i<sr/2?&wet:nullptr,l,r);
+    check(rms(signal,15000,4000)<.2 && rms(signal,42000,4000)>.499,"removing wet automation restores untouched manual dry");
+    t.automation={};
+    t.effectIds={"builtin:paw_delay"};
+    t.effectValues={{2000,40,100}};
+    RenderStats stats;
+    auto bounce=[&](int ms) {
+        const auto error=renderMixdown({t},master,{}, {},sr,out,{ms},&stats);
+        WavReader read;
+        if (!error.empty() || !read.open(out,err)) return int64_t(0);
+        split.resize(2*read.frames());
+        return read.readFrames(0,read.frames(),split.data(),2);
+    };
+    const auto automatic=bounce(0);
+    check(automatic>sr*6 && !stats.limitReached && rms(split,sr*4+100,500)>.01,"auto tail survives gaps between two-second echoes");
+    for(int ms : {1000,3000,5000,10000,1750}) {
+        check(bounce(ms)==sr+48*ms && split.back()==0,"manual tail length and fade " + std::to_string(ms));
+    }
+    t.effectIds={"builtin:paw_reverb"};
+    t.effectValues={{100,0,160,100}};
+    const auto reverb=bounce(0);
+    check(reverb>sr*2.5 && rms(split,sr*2,10000)>.00003,"long reverb continues past one second");
+    t.effectIds.clear();
+    t.clips[0].gainDb=12;
+    check(bounce(-1)==sr*2 && stats.overFrames>0 && stats.firstOver==0,"legacy duration and pre-clamp overload reporting");
+}
+
 int main() {
+    EffectHost::instance().scan("");
+    testManualProduction();
     testWavRoundTrip();
     testCrashRecovery();
     testTimelineRender();

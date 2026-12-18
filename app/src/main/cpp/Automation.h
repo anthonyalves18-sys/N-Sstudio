@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
+#include "Mix.h"
 #include <cstdint>
 #include <vector>
 
@@ -16,6 +18,7 @@ enum AutoKind : int {
 struct AutoPointC {
     int64_t frame = 0;
     float value = 0.0f;
+    int curve = 0;
 };
 
 struct AutoLaneC {
@@ -39,12 +42,21 @@ struct AutoLaneC {
         const AutoPointC& b = points[hi];
         const int64_t span = std::max<int64_t>(1, b.frame - a.frame);
         const float t = std::clamp(static_cast<float>(frame - a.frame) / static_cast<float>(span), 0.0f, 1.0f);
-        return a.value + (b.value - a.value) * t;
+        float x = t;
+        switch (a.curve) {
+            case 1: x = t*t*(3.0f - 2.0f*t); break;
+            case 2: x = std::expm1(4.0f*t) / std::expm1(4.0f); break;
+            case 3: x = 0; break;
+        }
+        return a.value + (b.value - a.value) * x;
     }
 };
 
 struct AutoSet {
     std::vector<AutoLaneC> lanes;
+    // Capture the corresponding live chain at publication. A callback straddling
+    // an insert/reorder must not apply these slots to another chain.
+    const EffectChain* owner = nullptr;
 };
 
 inline void applyAutomationAt(const AutoSet* set, int64_t frame, float& gain, float& pan,
@@ -61,12 +73,12 @@ inline void applyAutomationAt(const AutoSet* set, int64_t frame, float& gain, fl
                 break;
             case kAutoFxWet:
                 if (chain && lane.slot >= 0) {
-                    chain->setUnitMix(static_cast<size_t>(lane.slot), lane.eval(frame, 1.0f));
+                    chain->automateMix(static_cast<size_t>(lane.slot), lane.eval(frame, 1.0f));
                 }
                 break;
             case kAutoFxParam:
                 if (chain && lane.slot >= 0 && lane.port >= 0) {
-                    chain->setControl(static_cast<size_t>(lane.slot),
+                    chain->automateControl(static_cast<size_t>(lane.slot),
                                       static_cast<size_t>(lane.port),
                                       lane.eval(frame, 0.0f));
                 }
@@ -75,4 +87,33 @@ inline void applyAutomationAt(const AutoSet* set, int64_t frame, float& gain, fl
                 break;
         }
     }
+}
+
+// Shared callback and bounce path. Without lanes the fast path retains the
+// existing full-buffer processing and static export faders. With lanes, use
+// 64-frame control periods and the same 5 ms fader ramp for both consumers.
+inline float processBus(float* input, float* out, int frames, int64_t pos,
+                        float gain, float pan, bool mute, bool add, EffectChain* chain,
+                        const AutoSet* set, float& left, float& right, bool offline = false) {
+    const bool automated = set && !set->lanes.empty();
+    float peak = 0;
+    for (int off = 0; off < frames;) {
+        const int n = automated ? std::min(64 - int((pos+off)&63), frames-off) : frames;
+        float g = gain, p = pan;
+        if (chain) chain->clearOverrides();
+        if (automated) applyAutomationAt(set, pos + off, g, p, chain);
+        if (chain) chain->process(input + 2*off, n);
+        const PanGains target = panGains(mute ? 0.f : g, p);
+        if (offline && !automated) { left = target.l; right = target.r; }
+        for (int i = off; i < off+n; ++i) {
+            left += 0.00416f * (target.l - left);
+            right += 0.00416f * (target.r - right);
+            const float l = input[2*i] * left, r = input[2*i+1] * right;
+            out[2*i] = (add ? out[2*i] : 0.f) + l;
+            out[2*i+1] = (add ? out[2*i+1] : 0.f) + r;
+            peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
+        }
+        off += n;
+    }
+    return peak;
 }

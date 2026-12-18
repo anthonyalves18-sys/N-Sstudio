@@ -40,6 +40,12 @@ sealed interface SongPanel {
 @Stable
 class SongUi(initialMode: SongMode = SongMode.Tracks) {
     val windows = PluginWindowManager()
+    internal var openLanes by mutableStateOf(emptySet<Int>())
+    internal var collapsed by mutableStateOf(emptySet<LaneKey>())
+    internal var hidden by mutableStateOf(emptySet<LaneKey>())
+    internal var pickLane by mutableStateOf<Int?>(null)
+    internal var scrollLane by mutableStateOf<LaneKey?>(null)
+    internal var autoCopy by mutableStateOf<AutoCopy?>(null)
 
     /** Backward-compatible accessor for the focused floating plugin window. */
     var plugin: OpenFx?
@@ -49,6 +55,9 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
             else windows.open(value)
         }
 
+    internal var gainEditor by mutableStateOf<Pair<Int, Int>?>(null)
+    internal var gainSelecting by mutableStateOf<Pair<Int, Int>?>(null)
+    internal var gainSpan by mutableStateOf<LongRange?>(null)
     var laneSize by mutableStateOf(1)
     var mode: SongMode by mutableStateOf(initialMode)
     var panel: SongPanel? by mutableStateOf(null)

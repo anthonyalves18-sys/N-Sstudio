@@ -107,6 +107,10 @@ class ShadowEngine {
     }
 
     @Implementation
+    fun setTrackAutomation(gen: Long, trackId: Int, kinds: IntArray, slots: IntArray, ports: IntArray,
+                           counts: IntArray, frames: LongArray, values: FloatArray, curves: IntArray) {}
+
+    @Implementation
     fun syncClips(
         gen: Long,
         trackId: Int,
@@ -116,6 +120,7 @@ class ShadowEngine {
         timelineStarts: LongArray,
         fadeIns: LongArray,
         fadeOuts: LongArray,
+        gains: LongArray,
     ) {
     }
 
@@ -344,6 +349,7 @@ class ShadowEngine {
         timelineStarts: LongArray,
         fadeIns: LongArray,
         fadeOuts: LongArray,
+        gains: LongArray,
         effectIds: Array<String>,
         controlValues: Array<FloatArray>,
         effectBypasses: BooleanArray,
@@ -352,7 +358,7 @@ class ShadowEngine {
     }
 
     @Implementation
-    fun mixdownRun(sampleRate: Int, outPath: String): String = "snapshot harness: no mixdown"
+    fun mixdownRun(sampleRate: Int, outPath: String, tailMs: Int, from: Long, until: Long, stats: LongArray): String = "snapshot harness: no mixdown"
 }
 
 /** Mirrors EffectHost::catalogJson() for the eight built-ins, ids and names

@@ -13,22 +13,11 @@ namespace {
 
 constexpr int kChunk = 4096;
 
-// Same law the callback's fader stage uses (Mix.h), minus the smoothing: an
-// offline render has no zipper noise to avoid, and static faders are what the
-// smoother converges to.
-void applyGainPan(float* stereo, int frames, float gain, float pan) {
-    const PanGains g = panGains(gain, pan);
-    for (int i = 0; i < frames; ++i) {
-        stereo[2 * i] *= g.l;
-        stereo[2 * i + 1] *= g.r;
-    }
-}
-
 }  // namespace
 
 std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const MixdownTrack& master,
                           const SampleBank& bank, const HitList& hits, int sampleRate,
-                          const std::string& outPath) {
+                          const std::string& outPath, RenderOptions options, RenderStats* stats) {
     int64_t endFrame = 0;
     for (const MixdownTrack& t : tracks)
         for (const ClipRef& c : t.clips)
@@ -37,7 +26,30 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
         if (h.sample >= 0 && h.sample < static_cast<int>(bank.samples.size()))
             endFrame = std::max(endFrame, h.frame + bank.samples[h.sample].frames);
     if (endFrame == 0) return "nothing to render";
-    endFrame += sampleRate;  // effect tail
+    if (stats) *stats = {};
+    const int64_t eventEnd = endFrame;
+    const bool bounded = options.until > 0;
+    const bool automatic = options.tailMs == 0 && !bounded;
+    const int tailMs = automatic ? 60000 : options.tailMs < 0 ? 1000 : std::clamp(options.tailMs, 50, 120000);
+    endFrame = bounded ? options.until : eventEnd + int64_t(sampleRate)*tailMs/1000;
+    if (options.from < 0 || options.from >= endFrame || endFrame-options.from > 1073741800LL)
+        return "invalid WAV duration";
+    // Silence between repeats is not decay. Allow the longest series of
+    // two-second taps including a further bus delay and reverb pre-delay.
+    auto waitMs = [](const MixdownTrack& t) {
+        int wait = 0;
+        for (const auto& id : t.effectIds) {
+            if (id == "builtin:paw_delay") wait += 2050;
+            else if (id == "builtin:paw_reverb") wait += 400;
+            else if (id.find("builtin:") != 0) wait += 3000;
+        }
+        return wait;
+    };
+    int longest = 0;
+    for (const auto& track : tracks) longest = std::max(longest, waitMs(track));
+    const int64_t quietFrames = int64_t(sampleRate)*(500 + longest + waitMs(master))/1000;
+    int64_t lastSound = eventEnd;
+    const int64_t fade = options.tailMs >= 0 && !bounded ? sampleRate / 50 : 0;
 
     WavWriter writer;
     if (!writer.open(outPath, sampleRate, WavWriter::Format::I16, 2))
@@ -50,6 +62,7 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
     struct TrackState {
         const MixdownTrack* model;
         TimelineRenderer renderer;
+        float left = 0, right = 0;
         std::unique_ptr<EffectChain> chain;
         std::vector<float> buf;
     };
@@ -73,6 +86,7 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
                                                             sampleRate, kChunk));
 
     std::vector<float> mixBuf(kChunk * 2);
+    float masterL = 0, masterR = 0;
     VoicePool voices;
     voices.adopt(&bank);
     std::vector<int16_t> pcm(kChunk * 2);
@@ -91,46 +105,36 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
             return nullptr;
         });
 
-        constexpr int kAutoStep = 256;
         for (TrackState& st : states) {
             const MixdownTrack& t = *st.model;
             if (t.mute || (anySolo && !t.solo)) continue;
-            if (t.automation.lanes.empty()) {
-                if (st.chain) st.chain->process(st.buf.data(), frames);
-                applyGainPan(st.buf.data(), frames, t.gain, t.pan);
-            } else {
-                for (int off = 0; off < frames; off += kAutoStep) {
-                    const int n = std::min(kAutoStep, frames - off);
-                    float g = t.gain, p = t.pan;
-                    applyAutomationAt(&t.automation, pos + off, g, p, st.chain.get());
-                    if (st.chain) st.chain->process(st.buf.data() + off * 2, n);
-                    applyGainPan(st.buf.data() + off * 2, n, g, p);
-                }
-            }
-            for (int i = 0; i < frames * 2; ++i) mixBuf[i] += st.buf[i];
+            processBus(st.buf.data(), mixBuf.data(), frames, pos, t.gain, t.pan, false, true,
+                       st.chain.get(), &t.automation, st.left, st.right, true);
         }
+        processBus(mixBuf.data(), mixBuf.data(), frames, pos, master.gain, master.pan, false,
+                   false, masterChain.get(), &master.automation, masterL, masterR, true);
 
-        if (master.automation.lanes.empty()) {
-            if (masterChain) masterChain->process(mixBuf.data(), frames);
-            applyGainPan(mixBuf.data(), frames, master.gain, master.pan);
-        } else {
-            for (int off = 0; off < frames; off += kAutoStep) {
-                const int n = std::min(kAutoStep, frames - off);
-                float g = master.gain, p = master.pan;
-                applyAutomationAt(&master.automation, pos + off, g, p, masterChain.get());
-                if (masterChain) masterChain->process(mixBuf.data() + off * 2, n);
-                applyGainPan(mixBuf.data() + off * 2, n, g, p);
+        const int first = static_cast<int>(std::clamp<int64_t>(options.from-pos, 0, frames));
+        for (int i = first; i < frames; ++i) {
+            const int64_t at = pos + i;
+            const float scale = master.mute ? 0.f : fade && at >= endFrame-fade
+                    ? static_cast<float>(endFrame-1-at)/fade : 1.f;
+            const float l = mixBuf[2*i]*scale, r = mixBuf[2*i+1]*scale;
+            if (!std::isfinite(l) || !std::isfinite(r)) return "non-finite processing output";
+            const float peak = std::max(std::fabs(l), std::fabs(r));
+            if (automatic && peak >= 0.000031623f) lastSound = std::max(lastSound, at+1); // -90 dBFS
+            if (stats && peak > 1.f) {
+                if (!stats->overFrames) stats->firstOver = at;
+                ++stats->overFrames;
             }
+            pcm[2*i] = static_cast<int16_t>(std::lround(std::clamp(l,-1.f,1.f)*32767.f));
+            pcm[2*i+1] = static_cast<int16_t>(std::lround(std::clamp(r,-1.f,1.f)*32767.f));
         }
-
-        // Master mute is applied here, on the samples, and nowhere else, so
-        // there is only ever one mute rule.
-        for (int i = 0; i < frames * 2; ++i) {
-            const float v = std::clamp(master.mute ? 0.0f : mixBuf[i], -1.0f, 1.0f);
-            pcm[i] = static_cast<int16_t>(std::lround(v * 32767.0f));
-        }
-        writer.writeSamples(reinterpret_cast<const uint8_t*>(pcm.data()),
-                            static_cast<size_t>(frames) * 4);
+        if (frames > first)
+            writer.writeSamples(reinterpret_cast<const uint8_t*>(pcm.data()+first*2),
+                                static_cast<size_t>(frames-first)*4);
+        if (automatic && pos+frames-lastSound >= quietFrames) break;
+        if (stats && automatic && pos+frames >= endFrame) stats->limitReached = true;
     }
 
     if (!writer.finalize()) return "failed writing " + outPath;

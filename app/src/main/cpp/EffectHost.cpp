@@ -214,6 +214,7 @@ EffectChain* EffectHost::buildChain(const std::vector<std::string>& ids,
         unit->sourceIndex = i;
         unit->info = info;
         unit->controlValues.resize(info->controls.size());
+        unit->overrides.assign(info->controls.size(), NAN);
         unit->controlTargets = std::vector<std::atomic<float>>(info->controls.size());
         unit->controlSnap.resize(info->controls.size());
         for (size_t p = 0; p < info->controls.size(); ++p) {
@@ -301,20 +302,30 @@ void EffectChain::setUnitState(size_t unitIdx, bool bypass, float mix) {
     unit.wetTarget.store(bypass ? 0.0f : clamped, std::memory_order_relaxed);
 }
 
-void EffectChain::setUnitMix(size_t unitIdx, float mix) {
-    auto slot = std::find_if(mUnits.begin(),mUnits.end(),[unitIdx](const auto& u){ return u->sourceIndex == unitIdx; });
-    if (slot == mUnits.end()) return;
-    EffectUnit& unit = **slot;
-    const float clamped = std::min(std::max(mix, 0.0f), 1.0f);
-    unit.mix.store(clamped, std::memory_order_relaxed);
-    unit.wetTarget.store(unit.bypass.load(std::memory_order_relaxed) ? 0.0f : clamped,
-                         std::memory_order_relaxed);
+void EffectChain::clearOverrides() {
+    for (auto& u : mUnits) {
+        u->mixOverride = -1;
+        std::fill(u->overrides.begin(), u->overrides.end(), NAN);
+    }
+}
+
+void EffectChain::automateMix(size_t slot, float mix) {
+    for (auto& u : mUnits) if (u->sourceIndex == slot)
+        u->mixOverride = std::clamp(mix, 0.f, 1.f);
+}
+
+void EffectChain::automateControl(size_t slot, size_t port, float value) {
+    for (auto& u : mUnits) if (u->sourceIndex == slot && port < u->overrides.size()) {
+        const auto& hint = u->info->controls[port];
+        if (!u->controlSnap[port] && hint.min < hint.max)
+            u->overrides[port] = std::clamp(value, hint.min, hint.max);
+    }
 }
 
 bool EffectChain::settled(const EffectUnit& unit) {
-    if (unit.wet != unit.wetTarget.load(std::memory_order_relaxed)) return false;
+    if (unit.wet != unit.wetGoal()) return false;
     for (size_t ci = 0; ci < unit.controlValues.size(); ++ci) {
-        if (unit.controlValues[ci] != unit.controlTargets[ci].load(std::memory_order_relaxed))
+        if (unit.controlValues[ci] != unit.target(ci))
             return false;
     }
     return true;
@@ -322,7 +333,7 @@ bool EffectChain::settled(const EffectUnit& unit) {
 
 void EffectChain::smoothControls(EffectUnit& unit) const {
     for (size_t ci = 0; ci < unit.controlValues.size(); ++ci) {
-        const float target = unit.controlTargets[ci].load(std::memory_order_relaxed);
+        const float target = unit.target(ci);
         // Mode switches must not glide through in-between values.
         if (unit.controlSnap[ci]) {
             unit.controlValues[ci] = target;
@@ -368,7 +379,7 @@ void EffectChain::process(float* stereoInterleaved, int frames) {
 
         // Settled fully dry: skip the plugin, keep src as this unit's output.
         // Its state freezes while bypassed, so tails resume stale on re-enable.
-        if (unit.wetTarget.load(std::memory_order_relaxed) <= 0.0f && unit.wet < 1e-3f) {
+        if (unit.wetGoal() <= 0.0f && unit.wet < 1e-3f) {
             unit.wet = 0.0f;
             continue;
         }
@@ -386,7 +397,7 @@ void EffectChain::process(float* stereoInterleaved, int frames) {
             float w1 = w0;
             if (!isSettled) {
                 smoothControls(unit);
-                const float target = unit.wetTarget.load(std::memory_order_relaxed);
+                const float target = unit.wetGoal();
                 w1 = w0 + mCtlCoef * (target - w0);
                 if (std::fabs(w1 - target) < 1e-4f) w1 = target;
                 unit.wet = w1;

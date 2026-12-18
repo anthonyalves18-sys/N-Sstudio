@@ -64,6 +64,7 @@ object Engine {
         timelineStarts: LongArray,
         fadeIns: LongArray,
         fadeOuts: LongArray,
+        gains: LongArray,
     )
 
     external fun removeTrack(gen: Long, trackId: Int)
@@ -248,6 +249,7 @@ object Engine {
         timelineStarts: LongArray,
         fadeIns: LongArray,
         fadeOuts: LongArray,
+        gains: LongArray,
         effectIds: Array<String>,
         controlValues: Array<FloatArray>,
         effectBypasses: BooleanArray,
@@ -263,6 +265,7 @@ object Engine {
         counts: IntArray,
         frames: LongArray,
         values: FloatArray,
+        curves: IntArray,
     )
 
     external fun mixdownSetTrackAutomation(
@@ -273,9 +276,10 @@ object Engine {
         counts: IntArray,
         frames: LongArray,
         values: FloatArray,
+        curves: IntArray,
     )
 
-    external fun mixdownRun(sampleRate: Int, outPath: String): String
+    external fun mixdownRun(sampleRate: Int, outPath: String, tailMs: Int, from: Long, until: Long, stats: LongArray): String
 }
 
 // ---- Recorder engine state ----

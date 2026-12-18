@@ -131,7 +131,8 @@ internal fun TracksView(
     }
     // Prefix offsets keep viewport culling correct during the animation.
     val density=LocalDensity.current
-    val offsets=heights.runningFold(0f) { y,h -> y+with(density){h.roundToPx()} }
+    val offsets = heights.mapIndexed { i,h -> h + ui.autoHeight(song.tracks[i]) }
+        .runningFold(with(density) { ui.autoHeight(song.master).toPx() }) { y,h -> y+with(density){h.roundToPx()} }
 
     Column(Modifier.fillMaxSize()) {
 
@@ -201,6 +202,16 @@ internal fun TracksView(
                     .scrollCues(laneScroll, vertical = true)
                     .verticalScroll(laneScroll),
             ) {
+                Lanes(controller, ui, song.master, tl, headerW)
+                androidx.compose.runtime.LaunchedEffect(ui.scrollLane) {
+                    val wanted = ui.scrollLane ?: return@LaunchedEffect
+                    val t = song.track(wanted.id) ?: return@LaunchedEffect
+                    val i = song.tracks.indexOf(t)
+                    val previous = t.copy(automation = t.automation.takeWhile { it.key(t.id) != wanted })
+                    val y = if (i < 0) 0f else offsets[i] + with(density) { heights[i].toPx() }
+                    laneScroll.animateScrollTo((y + with(density) { ui.autoHeight(previous).toPx() }).toInt())
+                    ui.scrollLane = null
+                }
                 song.tracks.forEachIndexed { index, track ->
                     key(track.id) {
                         val selected = focus == track.id
@@ -223,9 +234,9 @@ internal fun TracksView(
                                 }
                             }
                         }
+                        Lanes(controller, ui, track, tl, headerW)
                     }
                 }
-
             }
         }
     }
@@ -270,6 +281,7 @@ private fun RulerBlock(controller: SongController, ui: SongUi, tl: TimelineState
                     }
                 }
             }
+            AutomationSwitch(controller, ui, controller.song.master)
             SnapButton(ui, Modifier.weight(1f))
         }
         Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
@@ -356,6 +368,7 @@ private fun TrackHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                AutomationSwitch(controller, ui, track)
                 if (!beat && wide) {
                     Box(
                         Modifier

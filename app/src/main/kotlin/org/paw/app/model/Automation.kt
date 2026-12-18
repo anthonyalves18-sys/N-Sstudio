@@ -9,11 +9,13 @@ const val AUTO_PAN = 1
 const val AUTO_FX_WET = 2
 const val AUTO_FX_PARAM = 3
 
-data class AutoPoint(val frame: Long, val value: Float) {
+enum class Curve { Linear, Smooth, Exponential, Hold }
+
+data class AutoPoint(val frame: Long, val value: Float, val curve: Curve = Curve.Linear) {
     init {
         require(frame >= 0L && value.isFinite()) { "Invalid automation point ($frame, $value)." }
     }
-    internal fun toJson(): JSONObject = JSONObject().put("frame", frame).put("value", value.toDouble())
+    internal fun toJson(): JSONObject = JSONObject().put("frame", frame).put("value", value.toDouble()).put("curve", curve.ordinal)
 }
 
 data class AutoLane(
@@ -21,6 +23,7 @@ data class AutoLane(
     val slot: Int = -1,
     val port: Int = -1,
     val points: List<AutoPoint> = emptyList(),
+    val bypass: Boolean = false,
 ) {
     init {
         require(kind in AUTO_GAIN..AUTO_FX_PARAM) { "Invalid automation kind $kind." }
@@ -40,7 +43,13 @@ data class AutoLane(
         val b = points[hi]
         val span = (b.frame - a.frame).coerceAtLeast(1L)
         val t = ((frame - a.frame).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
-        return a.value + (b.value - a.value) * t
+        val x = when (a.curve) {
+            Curve.Linear -> t
+            Curve.Smooth -> t * t * (3f - 2f * t)
+            Curve.Exponential -> kotlin.math.expm1(4f * t) / kotlin.math.expm1(4f)
+            Curve.Hold -> 0f
+        }
+        return a.value + (b.value - a.value) * x
     }
 
     fun upsert(frame: Long, value: Float): AutoLane {
@@ -53,6 +62,7 @@ data class AutoLane(
 
     internal fun toJson(): JSONObject = JSONObject().apply {
         put("kind", kind)
+        if (bypass) put("bypass", true)
         if (slot >= 0) put("slot", slot)
         if (port >= 0) put("port", port)
         put("points", JSONArray(points.map { it.toJson() }))
@@ -63,12 +73,14 @@ internal fun autoLaneFromJson(o: JSONObject): AutoLane {
     val pts = o.optJSONArray("points")
     return AutoLane(
         kind = o.getInt("kind"),
+        bypass = o.optBoolean("bypass", false),
         slot = o.optInt("slot", -1),
         port = o.optInt("port", -1),
         points = pts?.let { a ->
             List(a.length()) { i ->
                 val p = a.getJSONObject(i)
-                AutoPoint(p.getLong("frame"), p.getDouble("value").toFloat())
+                AutoPoint(p.getLong("frame"), p.getDouble("value").toFloat(),
+                    Curve.entries.getOrNull(p.optInt("curve", 0)) ?: Curve.Linear)
             }.sortedBy { it.frame }
         }.orEmpty(),
     )
@@ -115,4 +127,46 @@ internal fun List<AutoLane>.shiftSlotsOnMove(fromSlot: Int, toSlot: Int): List<A
         }
         if (nextSlot == lane.slot) lane else lane.copy(slot = nextSlot)
     }
+}
+
+
+internal fun AutoLane.sameTarget(other: AutoLane) =
+    kind == other.kind && slot == other.slot && port == other.port
+
+/** New points win collisions. Manual edits can be as close as one sample. */
+internal fun AutoLane.insert(add: List<AutoPoint>) =
+    copy(points = (points + add).associateBy { it.frame }.values.sortedBy { it.frame })
+
+internal fun AutoLane.move(keys: Set<Long>, delta: Long, transform: (Float) -> Float): AutoLane {
+    val (moving, rest) = points.partition { it.frame in keys }
+    val offset = maxOf(delta, -(moving.minOfOrNull { it.frame } ?: 0L))
+    return copy(points = rest).insert(moving.map { it.copy(frame = it.frame + offset, value = transform(it.value)) })
+}
+
+/** Sample the original envelope before punching. The right edge is exclusive.
+ * Ramp discontinuities are smoothed by the common native control stage. */
+internal fun AutoLane.punch(start: Long, end: Long, base: Float, replacement: List<AutoPoint>): AutoLane {
+    require(start >= 0 && end > start)
+    val guards = buildList {
+        if (start > 0) add(AutoPoint(start - 1, evaluate(start - 1) ?: base, Curve.Hold))
+        val mode = points.lastOrNull { it.frame <= end }?.curve ?: Curve.Linear
+        add(AutoPoint(end, evaluate(end) ?: base, mode))
+    }
+    return clearRange(start, end - 1).insert(guards + replacement)
+}
+
+// Replacing a preset never assigns an unrelated processor a stale lane.
+// Same-type duplicates keep their relative occurrence. Explicit moves use shiftSlotsOnMove.
+internal fun Track.remapChain(next: List<Effect>) = automation.mapNotNull { lane ->
+    if (lane.kind < AUTO_FX_WET) return@mapNotNull lane
+    val id = effects.getOrNull(lane.slot)?.pluginId ?: return@mapNotNull null
+    val occurrence = effects.take(lane.slot).count { it.pluginId == id }
+    val slot = next.indices.filter { next[it].pluginId == id }.getOrNull(occurrence) ?: return@mapNotNull null
+    lane.copy(slot = slot)
+}
+
+internal fun Track.renderLanes() = automation.filter {
+    !it.bypass && it.points.isNotEmpty() && (it.kind < AUTO_FX_WET ||
+        effects.getOrNull(it.slot)?.let { fx -> fx.pluginId != "builtin:nos_tune" &&
+            (it.kind == AUTO_FX_WET || it.port in fx.values.indices) } == true)
 }

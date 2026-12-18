@@ -62,6 +62,7 @@ internal fun ClipBar(
     val clip = track.clips.find { it.id == clipId } ?: return
     var page by remember(sel) { mutableStateOf(ClipPage.Main) }
     val rowH = 30.dp
+    if (ui.gainEditor == sel) ClipGainEditor(controller, ui, trackId, clip)
 
     BoxWithConstraints(
         modifier
@@ -117,6 +118,15 @@ internal fun ClipBar(
 /** Split, Duplicate and Delete. */
 @Composable
 private fun RowScope.EditActions(controller: SongController, ui: SongUi, track: Track, clip: Clip) {
+    if (!clip.isPattern) {
+        val sel = track.id to clip.id
+        val selecting = ui.gainSelecting == sel
+        KeyCap(if (selecting) "Drag word…" else clip.gainDb.fixed(1) + " dB", selecting) {
+            ui.gainSpan = null
+            ui.gainSelecting = null
+            ui.gainEditor = sel
+        }
+    }
     val at = controller.song.snapFrame(controller.playheadFrame, ui.snap)
     Tool(
         R.drawable.lc_scissors, "Split at playhead", ink = Colors.text, size = 24.dp,
@@ -314,4 +324,60 @@ internal fun takeLabel(take: String): String {
     val m = TakeName.matchEntire(file) ?: return file
     val (h, min, s, t) = m.destructured
     return "Take $h:$min:$s · $t"
+}
+
+@Composable
+private fun ClipGainEditor(c: SongController, ui: SongUi, trackId: Int, clip: Clip) {
+    val rate = c.song.sampleRate
+    var region by remember { mutableStateOf(ui.gainSpan != null) }
+    var from by remember { mutableStateOf(((ui.gainSpan?.first ?: clip.start).toDouble()/rate).fixed(6)) }
+    var until by remember { mutableStateOf(((ui.gainSpan?.last ?: clip.end).toDouble()/rate).fixed(6)) }
+    var level by remember(region) { mutableStateOf(if (region) "0" else clip.gainDb.fixed(3)) }
+    fun close() { ui.gainSpan = null; ui.gainEditor = null; ui.gainSelecting = null }
+    StudioSheet("Clip gain   /   before FX", ::close) {
+        ToolStrip {
+            KeyCap("Clip", !region) { region = false }
+            KeyCap("Range", region) { region = true }
+            KeyCap("Select on wave") {
+                close()
+                ui.gainSelecting = trackId to clip.id
+            }
+            val l = maxOf(clip.start,c.song.loopStart)
+            val r = minOf(clip.end,c.song.loopEnd)
+            KeyCap("Use loop", enabled = r-l >= 3) {
+                from = (l.toDouble()/rate).fixed(6)
+                until = (r.toDouble()/rate).fixed(6)
+                region = true
+            }
+        }
+        if (region) {
+            StudioInput("Start (s)", from) { from = it }
+            StudioInput("End (s)", until) { until = it }
+            Text("Range offsets add to clip gain. Edges ramp over up to 5 ms.", style = DimStyle)
+        }
+        StudioInput(if (region) "Offset (dB)" else "Gain (dB)", level) { level = it }
+        val a = from.secondsFrame(rate)
+        val b = until.secondsFrame(rate)
+        val db = parseFx(level,-36f,18f,false)
+        val ok = a != null && b != null && a >= clip.start && b <= clip.end && b-a >= 3
+        Text("−36 to +18 dB   ·   Clip " + (clip.start.toDouble()/rate).fixed(3) + " – " +
+            (clip.end.toDouble()/rate).fixed(3) + " s", style = MonoDimStyle)
+        ToolStrip {
+            KeyCap("Apply", true, db != null && (!region || ok)) {
+                if (db != null) c.gainEdit(trackId, if (region && a != null && b != null) clip.gainRegion(a,b,db) else clip.copy(gainDb = db))
+                close()
+            }
+            KeyCap("Unity") { c.gainEdit(trackId, clip.copy(gainDb = 0f)); close() }
+            KeyCap("Reset all") { c.gainEdit(trackId, clip.copy(gainDb = 0f, gainRanges = emptyList())); close() }
+        }
+        clip.gainRanges.forEach { r ->
+            val start = clip.start + r.from-clip.srcStart
+            val end = clip.start + r.until-clip.srcStart
+            if (start < clip.end && end > clip.start) ToolStrip {
+                KeyCap("Remove") { c.gainEdit(trackId,clip.copy(gainRanges = clip.gainRanges-r)) }
+                Text((maxOf(start,clip.start).toDouble()/rate).fixed(3) + " – " +
+                    (minOf(end,clip.end).toDouble()/rate).fixed(3) + " s    " + r.db.fixed() + " dB", style = MonoStyle)
+            }
+        }
+    }
 }

@@ -1,5 +1,6 @@
 package org.paw.app.ui
 import org.paw.app.R
+import org.paw.app.model.*
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -274,7 +275,11 @@ private fun ControlRow(
 internal fun MixRow(controller: SongController, trackId: Int, index: Int, bypassed: Boolean, mix: Float) {
     // Wet/dry under the plugin's own controls; 100% = fully wet.
     var live by remember { mutableStateOf<Float?>(null) }
-    val shown = live ?: mix
+    val track = controller.song.track(trackId)
+    val ui = LocalAutomationUi.current?.takeUnless { track?.effects?.getOrNull(index)?.pluginId == org.paw.app.TUNE }
+    val key = AutoLane(AUTO_FX_WET, index)
+    val auto = track?.automation?.find { !it.bypass && it.sameTarget(key) }
+    val shown = live ?: auto?.evaluate(controller.playheadFrame) ?: mix
     var edit by remember(trackId, index, controller.song.track(trackId)?.effects) { mutableStateOf(false) }
     if (edit) FxDialog("Wet (%)", mix, 0f, 1f, false, true, { edit = false }, onReset = {
         if (mix != 1f) controller.setEffectState(trackId, index, bypassed, 1f)
@@ -286,7 +291,8 @@ internal fun MixRow(controller: SongController, trackId: Int, index: Int, bypass
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("PARALLEL MIX", style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 1.1.sp, color = Colors.dim))
+        if (ui != null) KeyCap("A", auto != null) { ui.reveal(controller, trackId, key) }
+        Text(if (ui == null) "PARALLEL MIX" else "MIX", style = LabelStyle.copy(fontSize = 9.sp, letterSpacing = 1.1.sp, color = Colors.dim))
         MilledHorizontalFader(
             value = shown,
             onMove = { pos ->
@@ -329,6 +335,11 @@ internal fun PortRow(
 ) {
     var live by remember { mutableStateOf<Float?>(null) }
     val (label, unit) = splitPortName(port.name)
+    val track = controller.song.track(trackId)
+    val ui = LocalAutomationUi.current?.takeIf { port.canAutomate() && track?.effects?.getOrNull(index)?.pluginId != org.paw.app.TUNE }
+    val key = AutoLane(AUTO_FX_PARAM, index, portIndex)
+    val auto = track?.automation?.find { !it.bypass && it.sameTarget(key) }
+    val reading = auto?.evaluate(controller.playheadFrame) ?: value
     var edit by remember(trackId, index, portIndex, controller.song.track(trackId)?.effects) { mutableStateOf(false) }
     fun applyNumber(number: Float) {
         if (value == number) return
@@ -347,15 +358,18 @@ internal fun PortRow(
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
-                label.uppercase(),
-                style = LabelStyle.copy(fontSize = 10.5.sp, letterSpacing = 0.5.sp, color = Colors.dim),
+                (if (ui == null) "" else "A · ") + label.uppercase(),
+                modifier = if (ui == null) Modifier else Modifier.clickable(onClickLabel = "Automate " + label) {
+                    ui.reveal(controller, trackId, key)
+                },
+                style = LabelStyle.copy(fontSize = 10.sp, letterSpacing = 0.25.sp, color = if (auto == null) Colors.dim else productionInk),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Dial(
                 label = label,
-                value = live ?: portToPos(port, value),
+                value = live ?: portToPos(port, reading),
                 diameter = dial,
                 onMove = { p ->
                     live = p
@@ -371,7 +385,7 @@ internal fun PortRow(
                 style = knobStyle,
             )
             InsetReadoutBox(
-                text = formatPortValue(port, live?.let { posToPort(port, it) } ?: value, unit),
+                text = formatPortValue(port, live?.let { posToPort(port, it) } ?: reading, unit),
                 modifier = Modifier.widthIn(min = 56.dp),
                 onClick = { edit = true },
             )
@@ -381,8 +395,8 @@ internal fun PortRow(
     ControlRow(
         label = label,
         onEdit = if (port.toggled) null else ({ edit = true }),
-        value = live ?: portToPos(port, value),
-        readout = formatPortValue(port, live?.let { posToPort(port, it) } ?: value, unit),
+        value = live ?: portToPos(port, reading),
+        readout = formatPortValue(port, live?.let { posToPort(port, it) } ?: reading, unit),
         onChange = { p ->
             live = p
             controller.previewEffectValue(trackId, index, portIndex, posToPort(port, p))
@@ -406,14 +420,14 @@ internal fun PortRow(
 }
 
 /** "Threshold (dB)" -> "Threshold" and "dB": the unit rides with the value. */
-private fun splitPortName(name: String): Pair<String, String> {
+internal fun splitPortName(name: String): Pair<String, String> {
     val open = name.lastIndexOf(" (")
     if (open < 0 || !name.endsWith(")")) return name to ""
     return name.substring(0, open) to name.substring(open + 2, name.length - 1)
 }
 
 // Slider position <-> port value, honoring the LADSPA log/integer hints.
-private fun portToPos(port: PluginPort, value: Float): Float {
+internal fun portToPos(port: PluginPort, value: Float): Float {
     if (port.toggled) return if (value > 0.5f) 1f else 0f
     return if (port.logarithmic && port.min > 0f) {
         (ln(value.coerceIn(port.min, port.max) / port.min) / ln(port.max / port.min))
@@ -422,7 +436,7 @@ private fun portToPos(port: PluginPort, value: Float): Float {
     }
 }
 
-private fun posToPort(port: PluginPort, pos: Float): Float {
+internal fun posToPort(port: PluginPort, pos: Float): Float {
     if (port.toggled) return if (pos > 0.5f) 1f else 0f
     var v = if (port.logarithmic && port.min > 0f) {
         port.min * (port.max / port.min).pow(pos)

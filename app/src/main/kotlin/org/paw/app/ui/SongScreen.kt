@@ -66,6 +66,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.paw.app.AppPrefs
 import org.paw.app.PeakData
+import org.paw.app.estimatedPeakDB
 import org.paw.app.SongController
 import org.paw.app.TRANSPORT_RECORDING
 import org.paw.app.TRANSPORT_STOPPED
@@ -307,29 +308,48 @@ private fun SongTopBar(
     var filename by remember(controller) { mutableStateOf<String?>(null) }
     val canExport = hasAudio && !controller.exporting && !controller.status.recording && !controller.status.recPending
     filename?.let { input ->
+        var tail by remember { mutableStateOf("Auto") }
+        var custom by remember { mutableStateOf("8.0") }
         val valid = org.paw.app.exportName(input)
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { filename = null },
-            title = { Text("Export entire song") },
-            text = {
-                androidx.compose.material3.OutlinedTextField(
-                    value = input, onValueChange = { filename = it }, singleLine = true,
-                    label = { Text("WAV filename") }, isError = valid == null,
-                    supportingText = {
-                        Text(if (valid == null) "Choose a valid filename" else "Music/NôS Studio/$valid")
-                    },
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(enabled = valid != null && canExport, onClick = {
-                    filename = null
-                    scope.launch { controller.exportMixdown(input) }
-                }) { Text("Save and share") }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { filename = null }) { Text("Cancel") }
-            },
-        )
+        val seconds = if (tail == "Custom") custom.replace(',', '.').toDoubleOrNull()?.takeIf { it in .05..120.0 }
+            else if (tail == "Auto") 0.0 else tail.toDouble()
+        StudioSheet("Export   /   Stereo WAV", { filename = null }) {
+            StudioInput("Filename",input) { filename = it }
+            Text(if (valid == null) "Choose a valid filename" else "Music/NôS Studio/" + valid, style = DimStyle)
+            Text("Effects tail   ·   seconds", style = NameStyle)
+            ToolStrip {
+                listOf("Auto","1","3","5","10","Custom").forEach { mode ->
+                    KeyCap(mode, mode == tail) { tail = mode }
+                }
+            }
+            if (tail == "Custom") StudioInput("0.05–120 s",custom) { custom = it }
+            if (tail == "Auto") Text("Wait for decay below −90 dBFS, up to 60 seconds.", style = DimStyle)
+            val frames = song.endFrame + ((seconds ?: 0.0)*song.sampleRate).toLong()
+            Text("PCM 16-bit   ·   " + song.sampleRate + " Hz   ·   " +
+                ((frames*4+44)/1048576.0).fixed(1) + " MiB" + (if (tail == "Auto") " + tail" else " estimated"), style = MonoDimStyle)
+            KeyCap("Export without normalization",true, canExport && valid != null && seconds != null) {
+                filename = null
+                scope.launch { controller.exportMixdown(input, Math.round((seconds ?: 0.0)*1000).toInt()) }
+            }
+        }
+    }
+    controller.exportSummary?.let { s ->
+        StudioSheet("Saved   /   " + s.name, { controller.exportSummary = null }) {
+            Text("Stereo WAV   ·   16-bit PCM   ·   " + s.rate + " Hz", style = NameStyle)
+            Text(((s.bytes-44)/4.0/s.rate).fixed(3) + " s    " + (s.bytes / 1048576.0).fixed(2) + " MiB", style = MonoStyle)
+            val tp = s.reading.estimatedPeakDB()
+            Text("Integrated    " + (if (s.reading.lufs <= -70) "—" else s.reading.lufs.fixed() + " LUFS"), style = MonoStyle)
+            Text("Est. true peak    " + (if (s.reading.peak > 0) tp.fixed() + " dBTP" else "—"), style = MonoStyle)
+            if (s.stats.overFrames > 0) Text("Output clipped on " + s.stats.overFrames + " frames. Lower the master and export again.",
+                style = BodyStyle.copy(color = Colors.red))
+            else if (s.reading.clipped > 0) Text("Near full scale on " + s.reading.clipped + " frames.",style = DimStyle)
+            if (tp > 0.0) Text("Estimated intersample overs. Check playback headroom.",style = BodyStyle.copy(color = Colors.warn))
+            if (s.stats.limitReached) Text("Reached the 60 s tail limit. Use Custom for a longer decay.", style = DimStyle)
+            ToolStrip {
+                KeyCap("Share", true) { controller.lastExport = s.uri; controller.exportSummary = null }
+                KeyCap("Done") { controller.exportSummary = null }
+            }
+        }
     }
     DesktopMenu(controller,ui,files,tl,onBack,onOpenSettings,onRename,canExport) {
         filename=org.paw.app.suggestedName(song.name)

@@ -63,3 +63,7 @@ internal suspend fun publishWav(resolver: ContentResolver, source: File, name: S
         if (!published) runCatching { resolver.delete(uri, null, null) }
     }
 }
+
+internal data class BounceStats(val overFrames: Long, val firstOver: Long, val limitReached: Boolean)
+internal data class ExportSummary(val name: String, val bytes: Long, val rate: Int, val reading: Reading,
+                                  val stats: BounceStats, val uri: Uri? = null)
