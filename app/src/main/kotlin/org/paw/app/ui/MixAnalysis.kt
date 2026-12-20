@@ -55,7 +55,7 @@ internal fun AnalysisWindow(c: SongController, ui: SongUi, tl: TimelineState) {
                         isolated = false
                     }
                 }
-                if (clip != null && selection != null) KeyCap("Selected clip",isolated) {
+                if (clip != null) KeyCap("Selected clip",isolated) {
                     primary = selection.first
                     overlays = overlays-primary
                     isolated = true
@@ -286,8 +286,10 @@ private fun MeterReadout(trace: Trace, span: Span, seek: (Long)->Unit, mark: (Fl
     row("Stereo correlation",if (m.optBoolean("correlationDefined")) db("correlation") else "—")
     row("Mono fold-down change",db("monoCompatibilityLossDB")+" dB")
     if (raw != null) {
-        Text("Source windows   ·   " + raw.classification.label + "   ·   " + raw.confirmedClipRuns + " flat-top runs",
+        val sourceLabel = if (raw.confirmedClipRuns > 0) "Clipping evidence" else raw.classification.label
+        Text("Source windows   ·   " + sourceLabel + "   ·   " + raw.confirmedClipRuns + " near-rail runs",
             style = BodyStyle.copy(color = if (raw.confirmedClipRuns > 0) Colors.red else Colors.dim))
+        if (raw.confirmedClipRuns > 0) Text("Source contains repeated same-sign samples at the digital limit. Lowering a fader cannot recover any information already lost upstream.",style=DimStyle)
         if (raw.floatOverFrames>0) Text("Float source above unity on " + raw.floatOverFrames + " frames. Gain reduction can recover float overs.",style = DimStyle)
     }
     val stats = trace.stats

@@ -20,6 +20,7 @@
 #include "EffectHost.h"
 #include "Mix.h"
 #include "Audition.h"
+#include "effects/BuiltinEffects.h"
 #include "Mixdown.h"
 #include "Peaks.h"
 #include "Timeline.h"
@@ -712,6 +713,25 @@ static void testManualProduction() {
             maxDiff=std::max(maxDiff,std::fabs(signal[j]-split[j]));
     }
     check(maxDiff<.00005f,"192-frame callback and 4096-frame export agree through automation and compression");
+    auto irregular = [&](int block) {
+        std::vector<float> buf(2*sr);
+        renderer.render({clip},0,sr,buf.data());
+        std::unique_ptr<EffectChain> insert(host.buildChain(t.effectIds,t.effectValues,{}, {},sr,4096));
+        AutoSet automation=t.automation;
+        automation.lanes.push_back({kAutoFxWet,0,-1,{{0,1.f,3},{2817,.05f},{35111,.82f,1},{38000,.1f}}});
+        float L=0,R=0;
+        for(int i=0;i<sr;i+=block)
+            processBus(buf.data()+2*i,buf.data()+2*i,std::min(block,sr-i),i,1,0,false,false,
+                       insert.get(),&automation,L,R);
+        return buf;
+    };
+    auto reference=irregular(4096);
+    for(int len : {96,127,240}) {
+        auto result=irregular(len);
+        float error=0;
+        for(size_t i=0;i<reference.size();i++) error=std::max(error,std::abs(result[i]-reference[i]));
+        check(error<.00005f, "automated FX keep timing across "+std::to_string(len)+"-frame callbacks, max diff "+std::to_string(error));
+    }
     auto rms=[&](const std::vector<float>& buf,int from,int n){
         double sum=0;
         for(int i=from;i<from+n;++i) sum+=buf[2*i]*buf[2*i];
@@ -748,6 +768,49 @@ static void testManualProduction() {
     t.effectIds.clear();
     t.clips[0].gainDb=12;
     check(bounce(-1)==sr*2 && stats.overFrames>0 && stats.firstOver==0,"legacy duration and pre-clamp overload reporting");
+}
+
+static void testControlClock() {
+    auto& host = EffectHost::instance();
+    constexpr int frames=14431;
+    for (unsigned long k=0;k<kPawBuiltinCount;++k) {
+        const auto* d=pawBuiltinDescriptor(k);
+        const std::string id=std::string("builtin:")+d->Label;
+        const auto* info=host.find(id);
+        if (!info) { check(false,"missing insert "+id); continue; }
+        AutoSet lanes;
+        lanes.lanes.push_back({kAutoFxWet,0,-1,{{0,1.f},{7000,.21f,1},{11000,.83f}}});
+        std::vector<float> values;
+        for (size_t j=0;j<info->controls.size();++j) {
+            const auto& p=info->controls[j];
+            values.push_back(p.def);
+            if (p.integer || p.toggled || p.max<=p.min) continue;
+            float target=p.def*.75f+.25f*(p.min+(p.max-p.min)*.57f);
+            lanes.lanes.push_back({kAutoFxParam,0,int(j),{{0,p.def,1},{8000,target,2},{13000,p.def}}});
+        }
+        auto render=[&](int chunk) {
+            std::unique_ptr<EffectChain> chain(host.buildChain({id},{values},{},{},48000,4096));
+            std::vector<float> samples(2*frames);
+            for (int i=0;i<frames;++i) {
+                samples[2*i]=.37f*std::sin(.092f*i)+.06f*std::sin(.892f*i);
+                samples[2*i+1]=.38f*std::sin(.067f*i);
+            }
+            float l=1,r=1;
+            for (int i=0;i<frames;i+=chunk) {
+                processBus(samples.data()+2*i,samples.data()+2*i,std::min(chunk,frames-i),i,
+                           1,0,false,false,chain.get(),&lanes,l,r);
+            }
+            return samples;
+        };
+        const auto reference=render(4096);
+        const auto other=render(127);
+        float error=0;
+        for (int i=0;i<2*frames;++i) {
+            if (!std::isfinite(reference[i]) || !std::isfinite(other[i])) error=1;
+            error=std::max(error,std::abs(reference[i]-other[i]));
+        }
+        check(error<.00005f,id+" automated 127/4096-frame parity, max diff "+std::to_string(error));
+    }
 }
 
 static void testAudition() {
@@ -798,6 +861,7 @@ int main() {
     testAudition();
     EffectHost::instance().scan("");
     testManualProduction();
+    testControlClock();
     testWavRoundTrip();
     testCrashRecovery();
     testTimelineRender();

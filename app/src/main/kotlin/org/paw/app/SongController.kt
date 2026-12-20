@@ -1942,7 +1942,6 @@ class SongController(
         try {
             val bounce=Bounce { candidate,output,dry ->
                 renderVersion(snapshot,candidate,output,dir,frozen,dry)
-                Unit
             }
             val result=withContext(Dispatchers.IO) {
                 SessionRunner(

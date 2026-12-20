@@ -94,6 +94,8 @@ public:
     // out = wet * processed + (1 - wet) * dry. Control-side writes wetTarget;
     // the callback owns wet and ramps it toward the target.
     float wet = 1.0f;
+    float wetAtBoundary = 1.0f;
+    void (*setPhase)(LADSPA_Handle, int) = nullptr;
     std::atomic<float> wetTarget{1.0f};
     // Control-side memory of the two knobs behind wetTarget.
     std::atomic<bool> bypass{false};
@@ -106,7 +108,7 @@ public:
 
     // Real-time safe. stereoInterleaved holds frames*2 floats, processed in
     // place. frames must be <= the maxFrames the chain was built with.
-    void process(float* stereoInterleaved, int frames);
+    void process(float* stereoInterleaved, int frames, int64_t timeline = -1);
 
     void setControl(size_t unitIdx, size_t controlIdx, float value);
     // Live bypass / wet-dry, no rebuild. mix is clamped to [0, 1].
@@ -119,6 +121,7 @@ public:
 
 private:
     friend class EffectHost;
+    int64_t nextFrame = -1;
 
     // Controls step once per this many frames; small enough that even a full-
     // range jump moves in inaudible increments, and a multiple of the

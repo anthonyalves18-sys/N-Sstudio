@@ -511,7 +511,9 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
         const float peak = processBus(tr->scratch.data(), mMixBuf.data(), frames, ph,
                 tr->gain.load(std::memory_order_relaxed), tr->pan.load(std::memory_order_relaxed),
                 silent, true, chain, lanes && lanes->owner == chain ? lanes : nullptr,
-                tr->smoothL, tr->smoothR);
+                tr->smoothL, tr->smoothR, false,
+                mLoopEnabled.load(std::memory_order_acquire) ? mLoopStart.load(std::memory_order_relaxed) : -1,
+                mLoopEnd.load(std::memory_order_relaxed));
 
         // Armed tracks always show what the input is doing, even when the
         // fader is down or monitoring is off.
@@ -627,7 +629,9 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* aud
     mMasterPeak.store(processBus(mMixBuf.data(), out, frames, mPlayhead.load(std::memory_order_relaxed),
             mMaster.gain.load(std::memory_order_relaxed), mMaster.pan.load(std::memory_order_relaxed),
             mMaster.mute.load(std::memory_order_relaxed), false, masterChain,
-            lanes && lanes->owner == masterChain ? lanes : nullptr, mMaster.smoothL, mMaster.smoothR),
+            lanes && lanes->owner == masterChain ? lanes : nullptr, mMaster.smoothL, mMaster.smoothR, false,
+            mLoopEnabled.load(std::memory_order_acquire) ? mLoopStart.load(std::memory_order_relaxed) : -1,
+            mLoopEnd.load(std::memory_order_relaxed)),
             std::memory_order_relaxed);
 
     // Metronome, post-master so faders can't swallow it. During count-in the

@@ -34,5 +34,8 @@ constexpr unsigned long kPawBuiltinCount = 17;
 // the same way.
 const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index);
 
+// Only the built-in descriptors expose this extra host hook. A plain
+// LADSPA run keeps its original stepping and has no automation clock.
+struct BuiltinClock { void (*setPhase)(LADSPA_Handle, int); };
 float compressorGain(LADSPA_Handle);
 void eqCurve(const float*,float,float*,int);

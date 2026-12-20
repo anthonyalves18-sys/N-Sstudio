@@ -526,7 +526,7 @@ private fun trackFromJson(o: JSONObject): Track {
         }.orEmpty(),
         followKey = o.optBoolean("followKey",false),
         automation = o.optJSONArray("automation")?.let { a ->
-            List(a.length()) { i -> autoLaneFromJson(a.getJSONObject(i)) }.filter { it.points.isNotEmpty() }
+            List(a.length()) { i -> autoLaneFromJson(a.getJSONObject(i)) }
         }.orEmpty(),
         effects = (0 until effects.length()).map { effectFromJson(effects.getJSONObject(it)) },
     )

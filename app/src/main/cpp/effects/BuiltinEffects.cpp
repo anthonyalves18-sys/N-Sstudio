@@ -76,16 +76,18 @@ inline unsigned long wrapInc(unsigned long i, unsigned long len) {
 class Smooth {
 public:
     void configure(float coeff) { mCoeff = coeff; }
-    void snap(float v) { mValue = v; }
-    float value() const { return mValue; }
+    void snap(float v) { mPrevious = mValue = v; }
+    float value(unsigned long phase) const { return phase ? mPrevious : mValue; }
 
-    float step(float target) {
+    float step(float target, unsigned long phase) {
+        if (phase) return mValue;
+        mPrevious = mValue;
         mValue = target + mCoeff * (mValue - target);
         return mValue;
     }
 
 private:
-    float mValue = 0.0f;
+    float mPrevious = 0.0f, mValue = 0.0f;
     float mCoeff = 0.0f;
 };
 
@@ -185,6 +187,18 @@ struct EffectBase {
     float mRate = 48000.0f;
     float mSmoothCoeff = 0.0f;
     bool mSnap = true;
+    // A host buffer can end inside a 32-frame smoothing interval. Only an
+    // automated chain supplies a phase. Resume that interval once, including
+    // its partially consumed ramp, without advancing a control twice.
+    int mRunPhase = -1;
+    unsigned long chunkPhase(unsigned long done) const {
+        return mRunPhase < 0 ? 0 : (mRunPhase+done)%kChunk;
+    }
+    float rampFrames(unsigned long n) const { return static_cast<float>(mRunPhase < 0 ? n : kChunk); }
+    static float resumeRamp(float from, float increment, unsigned long phase) {
+        for (unsigned long i=0; i<phase; ++i) from+=increment;
+        return from;
+    }
 
     void initBase(float rate) {
         mRate = rate;
@@ -264,14 +278,15 @@ struct Eq3 : EffectBase<8> {
                  {&mHighDb, highTarget}});
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
 
             // Coefficients update at chunk rate off smoothed gains; only the
             // filters whose setting moved are recomputed.
-            const float lowDb = mLowDb.step(lowTarget);
-            const float midDb = mMidDb.step(midTarget);
-            const float midHz = mMidHz.step(hzTarget);
-            const float highDb = mHighDb.step(highTarget);
+            const float lowDb = mLowDb.step(lowTarget,phase);
+            const float midDb = mMidDb.step(midTarget,phase);
+            const float midHz = mMidHz.step(hzTarget,phase);
+            const float highDb = mHighDb.step(highTarget,phase);
             if (lowDb != mSetLowDb) {
                 mLow.setLowShelf(kLowShelfHz, lowDb, mRate);
                 mSetLowDb = lowDb;
@@ -347,15 +362,16 @@ struct Comp : EffectBase<9> {
         }
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float threshLin = dbToGain(mThresh.step(threshTarget));
-            const float slope = 1.0f - 1.0f / mRatioS.step(ratioTarget);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float threshLin = dbToGain(mThresh.step(threshTarget,phase));
+            const float slope = 1.0f - 1.0f / mRatioS.step(ratioTarget,phase);
             // Makeup is a straight gain, so ramp it per sample. The envelope
             // ballistics already keep the compression gain itself smooth.
-            const float makeupFrom = dbToGain(mMakeup.value());
-            const float makeupTo = dbToGain(mMakeup.step(makeupTarget));
-            const float makeupInc = (makeupTo - makeupFrom) / static_cast<float>(n);
-            float makeup = makeupFrom;
+            const float makeupFrom = dbToGain(mMakeup.value(phase));
+            const float makeupTo = dbToGain(mMakeup.step(makeupTarget,phase));
+            const float makeupInc = (makeupTo - makeupFrom) / rampFrames(n);
+            float makeup = resumeRamp(makeupFrom, makeupInc, phase);
 
             for (unsigned long i = done; i < done + n; ++i) {
                 const float l = io.inL[i];
@@ -431,16 +447,20 @@ struct Delay : EffectBase<7> {
         float* bufR = mBuf + mLen;
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float fn = static_cast<float>(n);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float fn = rampFrames(n);
             // Everything ramps per sample: a stepped delay time clicks, and a
             // stepped mix or feedback zippers.
-            float d = mDelay.value();
-            float fb = mFb.value();
-            float mix = mMix.value();
-            const float dInc = (mDelay.step(delayTarget) - d) / fn;
-            const float fbInc = (mFb.step(fbTarget) - fb) / fn;
-            const float mixInc = (mMix.step(mixTarget) - mix) / fn;
+            float d = mDelay.value(phase);
+            float fb = mFb.value(phase);
+            float mix = mMix.value(phase);
+            const float dInc = (mDelay.step(delayTarget,phase) - d) / fn;
+            d = resumeRamp(d, dInc, phase);
+            const float fbInc = (mFb.step(fbTarget,phase) - fb) / fn;
+            fb = resumeRamp(fb, fbInc, phase);
+            const float mixInc = (mMix.step(mixTarget,phase) - mix) / fn;
+            mix = resumeRamp(mix, mixInc, phase);
 
             for (unsigned long i = done; i < done + n; ++i) {
                 d += dInc;
@@ -608,17 +628,20 @@ struct Reverb : EffectBase<8> {
                  {&mMix, mixTarget}});
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float fn = static_cast<float>(n);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float fn = rampFrames(n);
             // Size and damping are filter coefficients, so chunk rate is enough.
             // Pre-delay and mix ramp per sample, same as the delay's do.
-            const float feedback = mSize.step(sizeTarget) * kRoomScale + kRoomOffset;
-            const float damp1 = mDamp.step(dampTarget) * kDampScale;
+            const float feedback = mSize.step(sizeTarget,phase) * kRoomScale + kRoomOffset;
+            const float damp1 = mDamp.step(dampTarget,phase) * kDampScale;
             const float damp2 = 1.0f - damp1;
-            float pre = mPredelay.value();
-            float mix = mMix.value();
-            const float preInc = (mPredelay.step(preTarget) - pre) / fn;
-            const float mixInc = (mMix.step(mixTarget) - mix) / fn;
+            float pre = mPredelay.value(phase);
+            float mix = mMix.value(phase);
+            const float preInc = (mPredelay.step(preTarget,phase) - pre) / fn;
+            pre = resumeRamp(pre, preInc, phase);
+            const float mixInc = (mMix.step(mixTarget,phase) - mix) / fn;
+            mix = resumeRamp(mix, mixInc, phase);
 
             for (unsigned long i = done; i < done + n; ++i) {
                 pre += preInc;
@@ -699,13 +722,16 @@ struct Chorus : EffectBase<7> {
         float* bufR = mBuf + mLen;
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float fn = static_cast<float>(n);
-            float depth = mDepth.value();
-            float mix = mMix.value();
-            const float step = mRateS.step(rateTarget) / mRate;
-            const float depthInc = (mDepth.step(depthTarget) - depth) / fn;
-            const float mixInc = (mMix.step(mixTarget) - mix) / fn;
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float fn = rampFrames(n);
+            float depth = mDepth.value(phase);
+            float mix = mMix.value(phase);
+            const float step = mRateS.step(rateTarget,phase) / mRate;
+            const float depthInc = (mDepth.step(depthTarget,phase) - depth) / fn;
+            depth = resumeRamp(depth, depthInc, phase);
+            const float mixInc = (mMix.step(mixTarget,phase) - mix) / fn;
+            mix = resumeRamp(mix, mixInc, phase);
 
             for (unsigned long i = done; i < done + n; ++i) {
                 depth += depthInc;
@@ -791,8 +817,9 @@ struct Gate : EffectBase<8> {
                 static_cast<unsigned long>(holdMs * 0.001f * mRate);
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float openAt = dbToGain(mThresh.step(threshTarget));
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float openAt = dbToGain(mThresh.step(threshTarget,phase));
             const float closeAt = openAt * kGateHysteresis;
 
             for (unsigned long i = done; i < done + n; ++i) {
@@ -863,14 +890,15 @@ struct Limiter : EffectBase<7> {
         }
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float threshLin = dbToGain(mThresh.step(threshTarget));
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float threshLin = dbToGain(mThresh.step(threshTarget,phase));
             // Threshold maps to ceiling, so lowering the threshold makes the
             // whole signal louder rather than just squashing the top off.
-            const float ceilFrom = dbToGain(mCeiling.value());
-            const float ceilTo = dbToGain(mCeiling.step(ceilTarget));
-            const float ceilInc = (ceilTo - ceilFrom) / static_cast<float>(n);
-            float ceiling = ceilFrom;
+            const float ceilFrom = dbToGain(mCeiling.value(phase));
+            const float ceilTo = dbToGain(mCeiling.step(ceilTarget,phase));
+            const float ceilInc = (ceilTo - ceilFrom) / rampFrames(n);
+            float ceiling = resumeRamp(ceilFrom, ceilInc, phase);
 
             for (unsigned long i = done; i < done + n; ++i) {
                 const float l = io.inL[i];
@@ -947,9 +975,10 @@ struct Filter : EffectBase<7> {
         snapAll({{&mCutoff, cutoffTarget}, {&mRes, resTarget}});
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float hz = mCutoff.step(cutoffTarget);
-            const float q = mRes.step(resTarget);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float hz = mCutoff.step(cutoffTarget,phase);
+            const float q = mRes.step(resTarget,phase);
             if (hz != mSetCutoff || q != mSetRes) {
                 setCoeffs(hz, q);
                 mSetCutoff = hz;
@@ -1025,7 +1054,7 @@ struct DeEss : EffectBase<7> {
             float l=io.inL[j],r=io.inR[j];
             float x=std::max(std::abs(detector.process(0,l)),std::abs(detector.process(1,r)));
             envelope=flush(x+(x>envelope ? attack : release)*(envelope-x));
-            if (j%16==0) {
+            if ((j+static_cast<unsigned long>(std::max(mRunPhase,0)))%16==0) {
                 float reduction=clampf((20*std::log10(std::max(envelope,1e-7f))-threshold)*.75f,0,range);
                 shelf.setHighShelf(hz,-reduction,mRate);
             }
@@ -1117,10 +1146,11 @@ struct DynamicEQ : EffectBase<12> {
             mSetFreq = freq; mSetQ = q;
         }
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float gFrom = mOutGain.value();
-            const float gTo = mOutGain.step(outTarget);
-            const float gInc = (gTo - gFrom) / static_cast<float>(n);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float gFrom = mOutGain.value(phase);
+            const float gTo = mOutGain.step(outTarget,phase);
+            const float gInc = (gTo - gFrom) / rampFrames(n);
             const float envDb = 20.f * std::log10(std::max(mEnv, 1e-7f));
             const float knee = 6.f;
             const float diff = envDb - thresh;
@@ -1136,7 +1166,7 @@ struct DynamicEQ : EffectBase<12> {
             if (std::fabs(mDynDb) < 0.01f) mFilter.normalise(1, 0, 0, 1, 0, 0);
             else mFilter.setPeaking(freq, mDynDb, q, mRate);
 
-            float g = gFrom;
+            float g = resumeRamp(gFrom, gInc, phase);
             for (unsigned long i = done; i < done + n; ++i) {
                 const float l = io.inL[i], r = io.inR[i];
                 const float sc = std::fmax(std::fabs(mDetect.process(0, l)),
@@ -1211,7 +1241,8 @@ struct ResonanceSuppressor : EffectBase<12> {
         const float promThresh = 10.f - 8.f * sens; // 2..10 dB above local neighborhood
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
             float envDb[kBands];
             for (int b = 0; b < kBands; ++b) {
                 envDb[b] = 20.f * std::log10(std::max(mEnv[b], 1e-7f));
@@ -1245,7 +1276,7 @@ struct ResonanceSuppressor : EffectBase<12> {
             for (int b = 0; b < kBands; ++b) {
                 const float tgt = targetCut[b] * scale;
                 const float coeff = tgt > mCutDb[b] ? gainAtt : gainRel;
-                mCutDb[b] = flush(mCutDb[b] + coeff * (tgt - mCutDb[b]));
+                if (!phase) mCutDb[b] = flush(mCutDb[b] + coeff * (tgt - mCutDb[b]));
                 if (mCutDb[b] > 0.03f) {
                     mCut[b].setPeaking(mFreq[b], -mCutDb[b], cutQ, mRate);
                     activeBand[b] = true;
@@ -1339,16 +1370,17 @@ struct HarmonicExciter : EffectBase<9> {
         const float sibRel = ballistic(55.f);
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float gFrom = mOutGain.value();
-            const float gTo = mOutGain.step(outTarget);
-            const float gInc = (gTo - gFrom) / static_cast<float>(n);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float gFrom = mOutGain.value(phase);
+            const float gTo = mOutGain.step(outTarget,phase);
+            const float gInc = (gTo - gFrom) / rampFrames(n);
             const float sibDb = 20.f * std::log10(std::max(mSibEnv, 1e-7f));
             const float sibDuck = dbToGain(-clampf((sibDb + 22.f) * 0.65f * deHarsh, 0.f, 9.f));
             const float midGain = midAmt * 0.65f;
             const float highGain = highAmt * 0.70f * sibDuck;
 
-            float g = gFrom;
+            float g = resumeRamp(gFrom, gInc, phase);
             for (unsigned long i = done; i < done + n; ++i) {
                 const float in[2] = {io.inL[i], io.inR[i]};
                 const float sib = std::fmax(std::fabs(mSibHp.process(0, in[0])),
@@ -1430,15 +1462,16 @@ struct VocalDoubler : EffectBase<10> {
         const float excursionMs = (detuneCt / 24.f) * (1.2f + 1.8f * modPct);
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float dMs = mDelay.step(delayTarget);
-            const float lvFrom = mLevel.value();
-            const float lvTo = mLevel.step(levelTarget);
-            const float lvInc = (lvTo - lvFrom) / static_cast<float>(n);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float dMs = mDelay.step(delayTarget,phase);
+            const float lvFrom = mLevel.value(phase);
+            const float lvTo = mLevel.step(levelTarget,phase);
+            const float lvInc = (lvTo - lvFrom) / rampFrames(n);
             const float baseL = dMs * 0.82f;
             const float baseR = dMs * 1.18f;
 
-            float lv = lvFrom;
+            float lv = resumeRamp(lvFrom, lvInc, phase);
             for (unsigned long i = done; i < done + n; ++i) {
                 const float inL = io.inL[i], inR = io.inR[i];
                 const float mono = 0.5f * (inL + inR);
@@ -1504,13 +1537,14 @@ struct FormantShifter : EffectBase<8> {
                  {&mWarmDb, warmTarget}, {&mOutGain, outTarget}});
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float st = mShift.step(shiftTarget);
-            const float ch = mChar.step(charTarget);
-            const float wm = mWarmDb.step(warmTarget);
-            const float gFrom = mOutGain.value();
-            const float gTo = mOutGain.step(outTarget);
-            const float gInc = (gTo - gFrom) / static_cast<float>(n);
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float st = mShift.step(shiftTarget,phase);
+            const float ch = mChar.step(charTarget,phase);
+            const float wm = mWarmDb.step(warmTarget,phase);
+            const float gFrom = mOutGain.value(phase);
+            const float gTo = mOutGain.step(outTarget,phase);
+            const float gInc = (gTo - gFrom) / rampFrames(n);
 
             const float ratio = std::pow(2.f, st / 12.f);
             const float depth = (std::fabs(st) / 6.f) * (4.8f + 5.2f * ch);
@@ -1529,7 +1563,7 @@ struct FormantShifter : EffectBase<8> {
             const bool warmOn = std::fabs(wm) > 0.02f;
             if (warmOn) mWarm.setLowShelf(280.f, wm, mRate, 0.707f);
 
-            float g = gFrom;
+            float g = resumeRamp(gFrom, gInc, phase);
             for (unsigned long i = done; i < done + n; ++i) {
                 float l = io.inL[i], r = io.inR[i];
                 if (active) {
@@ -1622,14 +1656,15 @@ struct MultibandComp : EffectBase<16> {
         const float rel[3] = {ballistic(130.f), ballistic(85.f), ballistic(55.f)};
 
         for (unsigned long done = 0; done < count;) {
-            const unsigned long n = std::min<unsigned long>(kChunk, count - done);
-            const float bg[3] = {mBandGain[0].step(gTarget[0]),
-                                 mBandGain[1].step(gTarget[1]),
-                                 mBandGain[2].step(gTarget[2])};
-            const float outFrom = mOutGain.value();
-            const float outTo = mOutGain.step(outTarget);
-            const float outInc = (outTo - outFrom) / static_cast<float>(n);
-            float og = outFrom;
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
+            const float bg[3] = {mBandGain[0].step(gTarget[0],phase),
+                                 mBandGain[1].step(gTarget[1],phase),
+                                 mBandGain[2].step(gTarget[2],phase)};
+            const float outFrom = mOutGain.value(phase);
+            const float outTo = mOutGain.step(outTarget,phase);
+            const float outInc = (outTo - outFrom) / rampFrames(n);
+            float og = resumeRamp(outFrom, outInc, phase);
 
             for (unsigned long i = done; i < done + n; ++i) {
                 const float inL = io.inL[i], inR = io.inR[i];
@@ -1926,6 +1961,8 @@ LADSPA_Descriptor describe(unsigned long id, const char* label, const char* name
                            const char* const* portNames,
                            const LADSPA_PortRangeHint* hints) {
     LADSPA_Descriptor d = {};
+    static BuiltinClock clock{[](LADSPA_Handle handle, int phase) { static_cast<T*>(handle)->mRunPhase = phase; }};
+    d.ImplementationData = &clock;
     d.UniqueID = id;
     d.Label = label;
     d.Properties = LADSPA_PROPERTY_HARD_RT_CAPABLE;

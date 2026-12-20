@@ -23,10 +23,10 @@ val COMPACT_WIDTH = 640.dp
 /** Landscape on a phone is short, not narrow: rows collapse to one. */
 val SHORT_HEIGHT = 520.dp
 
-/** Active visual theme: Graphite Console (dark desktop workstation) by default,
+/** Active visual theme: Graphite Console (dark desktop workstation),
  *  with Ceramic Refined (light) available as an option in Settings and View menu. */
 object StudioTheme {
-    var dark by mutableStateOf(true)
+    var dark by mutableStateOf(false)
 }
 
 object Ceramic {
@@ -62,7 +62,7 @@ object Ceramic {
 }
 
 /** Semantic surface, border, text, and status tokens that dynamically switch
- *  between Modern Industrial Obsidian (dark default) and Ceramic Refined (light option). */
+ *  between Modern Industrial Obsidian and the default Ceramic Refined. */
 object Colors {
     val well: Color get() = if (StudioTheme.dark) Color(0xFF0A0C0F) else Color(0xFFD0D7DF)
     val bg: Color get() = if (StudioTheme.dark) Color(0xFF121418) else Color(0xFFDCE2E8)

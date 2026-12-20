@@ -142,6 +142,8 @@ class ControllerEditsTest {
         assertTrue(tr.automation.shiftSlotsOnRemove(0).isEmpty())
         val s = Song("Manual",tracks=listOf(tr))
         assertEquals(s,songFromJson(s.toJson()))
+        val reset = s.withTrack(tr.copy(automation=listOf(AutoLane(AUTO_PAN))))
+        assertEquals(reset,songFromJson(reset.toJson()))
         val legacy = s.toJson()
         val track = legacy.getJSONArray("tracks").getJSONObject(0)
         val old = track.getJSONArray("clips").getJSONObject(0)

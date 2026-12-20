@@ -109,7 +109,7 @@ internal fun compareMix(current: Song, version: Print, digest: String, target: C
     return if (which == CompareScope.Mix) result.copy(projectKey=old.projectKey,projectScale=old.projectScale) else result
 }
 
-internal data class ListenGains(val a: Float, val b: Float, val matched: Boolean)
+internal data class ListenGains(val a: Float, val b: Float, val matched: Boolean, val overload: Boolean = false)
 internal fun matchPrints(a: Double, b: Double, enabled: Boolean): ListenGains {
     if (!enabled || !a.isFinite() || !b.isFinite() || minOf(a,b) <= -70) return ListenGains(1f,1f,false)
     fun gain(lufs: Double) = 10.0.pow((minOf(a,b)-lufs)/20).toFloat()
@@ -139,13 +139,13 @@ internal suspend fun SongController.listen(a: Print, b: Print, target: CompareTa
                 fun temp() = File.createTempFile("comparison-", ".wav", local.cache).also { files.add(it) }
                 val x = temp()
                 val y = temp()
-                local.render(left,x,range,false)
-                local.render(right,y,range,false)
+                val statsA = local.render(left,x,range,false)
+                val statsB = local.render(right,y,range,false)
                 val gains = if (match && range.size >= RATE*4/10) matchPrints(measure(x).lufs,measure(y).lufs,true)
                     else ListenGains(1f,1f,false)
                 currentCoroutineContext().ensureActive()
                 check(openPair(x,y,gains,first,start)) { "Check the audio output and stop playback before comparing." }
-                gains
+                gains.copy(overload = statsA.overFrames>0 || statsB.overFrames>0)
             } finally {
                 // Android keeps both already-open native descriptors alive until
                 // the deferred callback retirement, even after unlinking.

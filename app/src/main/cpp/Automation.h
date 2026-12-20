@@ -97,15 +97,20 @@ inline void applyAutomationAt(const AutoSet* set, int64_t frame, float& gain, fl
 // 64-frame control periods and the same 5 ms fader ramp for both consumers.
 inline float processBus(float* input, float* out, int frames, int64_t pos,
                         float gain, float pan, bool mute, bool add, EffectChain* chain,
-                        const AutoSet* set, float& left, float& right, bool offline = false) {
+                        const AutoSet* set, float& left, float& right, bool offline = false,
+                        int64_t loopStart = -1, int64_t loopEnd = -1) {
     const bool automated = set && !set->lanes.empty();
     float peak = 0;
     for (int off = 0; off < frames;) {
-        const int n = automated ? std::min(64 - int((pos+off)&63), frames-off) : frames;
+        int64_t at = pos+off;
+        const bool wrap = automated && loopStart >= 0 && loopEnd > loopStart && pos < loopEnd;
+        if (wrap && at >= loopEnd) at = loopStart + (at-loopEnd)%(loopEnd-loopStart);
+        int n = automated ? std::min(64 - int(at&63), frames-off) : frames;
+        if (wrap) n = static_cast<int>(std::min<int64_t>(n,loopEnd-at));
         float g = gain, p = pan;
         if (chain) chain->clearOverrides();
-        if (automated) applyAutomationAt(set, pos + off, g, p, chain);
-        if (chain) chain->process(input + 2*off, n);
+        if (automated) applyAutomationAt(set, at - (at & 63), g, p, chain);
+        if (chain) chain->process(input + 2*off, n, automated ? at : -1);
         const PanGains target = panGains(mute ? 0.f : g, p);
         if (offline && !automated) { left = target.l; right = target.r; }
         for (int i = off; i < off+n; ++i) {

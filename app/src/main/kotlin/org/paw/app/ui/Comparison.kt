@@ -165,6 +165,7 @@ internal fun Comparison(c: SongController, ui: SongUi) {
             }
             KeyCap("Stop") { stop() }
         }
+        if (g.overload) Text("At least one render clipped before matching. Check master levels.",style=DimStyle.copy(color=Colors.red))
         Text(when {
             !matched -> "Original levels"
             !g.matched -> "Too short or quiet for LUFS matching. Original levels."

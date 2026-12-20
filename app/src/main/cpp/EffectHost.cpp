@@ -213,6 +213,8 @@ EffectChain* EffectHost::buildChain(const std::vector<std::string>& ids,
         auto unit = std::make_unique<EffectUnit>();
         unit->sourceIndex = i;
         unit->info = info;
+        if (info->id.compare(0,8,"builtin:")==0 && d->ImplementationData)
+            unit->setPhase = static_cast<const BuiltinClock*>(d->ImplementationData)->setPhase;
         unit->controlValues.resize(info->controls.size());
         unit->overrides.assign(info->controls.size(), NAN);
         unit->controlTargets = std::vector<std::atomic<float>>(info->controls.size());
@@ -364,7 +366,12 @@ void EffectChain::runUnit(const EffectUnit& unit, float* const src[2], float* co
     }
 }
 
-void EffectChain::process(float* stereoInterleaved, int frames) {
+void EffectChain::process(float* stereoInterleaved, int frames, int64_t timeline) {
+    // USB and phone routes can split a 64-frame period across two callbacks.
+    // Resume the old ramp and step control smoothing only once per period.
+    const int phase = timeline < 0 ? 0 : int(timeline % kCtlBlock);
+    const bool resume = phase != 0 && timeline == nextFrame;
+    nextFrame = timeline < 0 ? -1 : timeline + frames;
     if (mUnits.empty() || frames > mMaxFrames) return;
 
     float* src[2] = {mBufA[0].data(), mBufA[1].data()};
@@ -397,13 +404,19 @@ void EffectChain::process(float* stereoInterleaved, int frames) {
             float w0 = unit.wet;
             float w1 = w0;
             if (!isSettled) {
-                smoothControls(unit);
-                const float target = unit.wetGoal();
-                w1 = w0 + mCtlCoef * (target - w0);
-                if (std::fabs(w1 - target) < 1e-4f) w1 = target;
+                if (!resume) {
+                    smoothControls(unit);
+                    const float target = unit.wetGoal();
+                    unit.wetAtBoundary = w0 + mCtlCoef * (target - w0);
+                    if (std::fabs(unit.wetAtBoundary - target) < 1e-4f) unit.wetAtBoundary = target;
+                }
+                w1 = unit.wetAtBoundary;
+                if (timeline >= 0 && phase + n < kCtlBlock)
+                    w1 = w0 + (w1-w0)*float(n)/float(kCtlBlock-phase);
                 unit.wet = w1;
             }
 
+            if (unit.setPhase) unit.setPhase(unit.handleL, timeline < 0 ? -1 : (resume ? phase : 0));
             runUnit(unit, src, dst, off, n);
 
             // Fully wet must stay bit-exact. A settled blend has w0 == w1, so

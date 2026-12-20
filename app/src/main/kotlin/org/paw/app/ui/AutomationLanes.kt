@@ -148,7 +148,7 @@ internal fun Lanes(c: SongController, ui: SongUi, t: Track, tl: TimelineState, h
                     KeyCap("Reset") { c.writeLane(t.id, lane, lane.copy(points = emptyList())) }
                     KeyCap("Remove") { c.writeLane(t.id, lane, null) }
                 }
-                if (!small && target != null) Envelope(c, ui, id, tl, header, lane, target)
+                if (!small) Envelope(c, ui, id, tl, header, lane, target)
             }
         }
     }
@@ -177,7 +177,7 @@ private fun Envelope(c: SongController, ui: SongUi, id: LaneKey, tl: TimelineSta
     Row(Modifier.fillMaxWidth().height(75.dp)) {
         Column(Modifier.width(header - 2.dp).padding(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(target.display(v).fixed() + " " + target.unit, style = MonoStyle.copy(color = productionInk))
-            Text(if (isRange) (range!!.first.toDouble()/sr).fixed(3) + " – " + (range.last.toDouble()/sr).fixed(3)
+            Text(if (isRange) (range.first.toDouble()/sr).fixed(3) + " – " + (range.last.toDouble()/sr).fixed(3)
                 else ((one?.frame ?: cursor).toDouble()/sr).fixed(4) + " s", style = MonoDimStyle.copy(fontSize = 9.sp))
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 KeyCap(if (isRange) "Punch" else "Edit") { edit = true }
