@@ -105,6 +105,30 @@ internal fun PurposeBuiltPluginView(
             ReverbView(c, id, index, plugin, fx, shallow)
             return true
         }
+        "builtin:aw_drive" -> {
+            AwDriveView(c, id, index, plugin, fx, shallow)
+            return true
+        }
+        "builtin:aw_density3" -> {
+            AwDensity3View(c, id, index, plugin, fx, shallow)
+            return true
+        }
+        "builtin:aw_galactic" -> {
+            AwGalacticView(c, id, index, plugin, fx, shallow)
+            return true
+        }
+        "builtin:aw_galactic_vibe" -> {
+            AwGalacticVibeView(c, id, index, plugin, fx, shallow)
+            return true
+        }
+        "builtin:dsp_chorus" -> {
+            DspChorusView(c, id, index, plugin, fx, shallow)
+            return true
+        }
+        "builtin:dsp_decimator" -> {
+            DspDecimatorView(c, id, index, plugin, fx, shallow)
+            return true
+        }
         else -> return false
     }
 }
@@ -758,3 +782,309 @@ private fun ReverbView(c: SongController, id: Int, index: Int, plugin: PluginInf
         }
     }
 }
+
+// ------------------------------------ Airwindows Drive (Concept A Hardware) --
+
+@Composable
+private fun AwDriveView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val drivePct = fx.values.getOrElse(0) { 25f }.coerceIn(0f, 100f)
+    val hpPct = fx.values.getOrElse(1) { 25f }.coerceIn(0f, 100f)
+    val outPct = fx.values.getOrElse(2) { 75f }.coerceIn(0f, 100f)
+    val warn = Colors.warn
+    val line = Colors.line
+
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("AIRWINDOWS DRIVE · CUBIC SATURATION", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text("DRIVE %.0f%% · HP %.0f%%".format(drivePct, hpPct), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = warn))
+            }
+            Canvas(Modifier.fillMaxWidth().height(70.dp)) {
+                val w = size.width
+                val h = size.height
+                drawLine(line, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), 1f)
+                drawLine(line, Offset(w * 0.5f, 0f), Offset(w * 0.5f, h), 1f)
+                drawLine(line.copy(alpha = 0.55f), Offset(0f, h), Offset(w, 0f), 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f)))
+                val driveOne = ((drivePct / 100f) * 2f).toDouble().pow(2.0)
+                val outScale = (outPct / 100f).toDouble()
+                val path = Path().apply {
+                    for (i in 0..72) {
+                        val x = (i / 72.0) * 2.0 - 1.0
+                        var s = x
+                        var rem = driveOne
+                        val glitch = 0.60
+                        while (rem > glitch) {
+                            rem -= glitch
+                            s -= s * (abs(s) * glitch) * (abs(s) * glitch)
+                            s *= (1.0 + glitch)
+                        }
+                        s -= s * (abs(s) * rem) * (abs(s) * rem)
+                        s *= (1.0 + rem)
+                        val y = (s * outScale).coerceIn(-1.0, 1.0)
+                        val px = (i / 72f) * w
+                        val py = ((1.0 - (y + 1.0) * 0.5) * h).toFloat()
+                        if (i == 0) moveTo(px, py) else lineTo(px, py)
+                    }
+                }
+                drawPath(path, warn.copy(alpha = 0.28f), style = Stroke(4.dp.toPx()))
+                drawPath(path, warn, style = Stroke(2.dp.toPx()))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DeckSection("Drive Stage", Modifier.weight(1f), recessed = false, showFasteners = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(0), dial = if (shallow) 56.dp else 66.dp, accent = Colors.warn)
+        }
+        DeckSection("Pre-HP & Output", Modifier.weight(1.3f), recessed = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(1, 2), dial = if (shallow) 48.dp else 54.dp, accent = Colors.accent)
+        }
+    }
+}
+
+// --------------------------------- Airwindows Density3 (Concept A Hardware) --
+
+@Composable
+private fun AwDensity3View(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val densityDisp = fx.values.getOrElse(0) { 1f }.coerceIn(-1f, 4f)
+    val hpPct = fx.values.getOrElse(1) { 0f }.coerceIn(0f, 100f)
+    val outPct = fx.values.getOrElse(2) { 75f }.coerceIn(0f, 100f)
+    val accent = if (densityDisp >= 0f) Colors.warn else Colors.accent
+    val line = Colors.line
+
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("AIRWINDOWS DENSITY3 · SINUSOIDAL SHAPER", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text("%+.2f · HP %.0f%%".format(densityDisp, hpPct), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
+            }
+            Canvas(Modifier.fillMaxWidth().height(70.dp)) {
+                val w = size.width
+                val h = size.height
+                drawLine(line, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), 1f)
+                drawLine(line, Offset(w * 0.5f, 0f), Offset(w * 0.5f, h), 1f)
+                drawLine(line.copy(alpha = 0.55f), Offset(0f, h), Offset(w, 0f), 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f)))
+                val density = (densityDisp + 1.0).coerceIn(0.0, 5.0)
+                val outScale = (outPct / 100.0)
+                val pi2 = kotlin.math.PI / 2.0
+                val path = Path().apply {
+                    for (i in 0..72) {
+                        val s = (i / 72.0) * 2.0 - 1.0
+                        val altered = when {
+                            density > 1.0 -> kotlin.math.sin((s * density * pi2).coerceIn(-pi2, pi2))
+                            density < 1.0 -> (1.0 - kotlin.math.cos(s.coerceIn(-1.0, 1.0))) * (if (s < 0.0) -1.0 else 1.0)
+                            else -> s
+                        }
+                        val shaped = if (density > 2.0) altered else {
+                            val blend = abs(density - 1.0)
+                            s * (1.0 - blend) + altered * blend
+                        }
+                        val y = (shaped * outScale).coerceIn(-1.0, 1.0)
+                        val px = (i / 72f) * w
+                        val py = ((1.0 - (y + 1.0) * 0.5) * h).toFloat()
+                        if (i == 0) moveTo(px, py) else lineTo(px, py)
+                    }
+                }
+                drawPath(path, accent.copy(alpha = 0.28f), style = Stroke(4.dp.toPx()))
+                drawPath(path, accent, style = Stroke(2.dp.toPx()))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DeckSection("Density", Modifier.weight(1f), recessed = false, showFasteners = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(0), dial = if (shallow) 56.dp else 66.dp, accent = accent)
+        }
+        DeckSection("Highpass & Out", Modifier.weight(1.3f), recessed = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(1, 2), dial = if (shallow) 48.dp else 54.dp, accent = Colors.accent)
+        }
+    }
+}
+
+// ------------------------------------ Airwindows Galactic (Concept C Space) --
+
+@Composable
+private fun AwGalacticView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val replace = (fx.values.getOrElse(0) { 75f } / 100f).coerceIn(0f, 1f)
+    val bright = (fx.values.getOrElse(1) { 50f } / 100f).coerceIn(0f, 1f)
+    val detune = (fx.values.getOrElse(2) { 25f } / 100f).coerceIn(0f, 1f)
+    val bigness = (fx.values.getOrElse(3) { 50f } / 100f).coerceIn(0f, 1f)
+    val accent = Colors.accent
+
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("AIRWINDOWS GALACTIC · HOUSEHOLDER SPACE", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text("REP %.0f%% · SIZE %.0f%% · DRIFT %.0f%%".format(replace * 100f, bigness * 100f, detune * 100f),
+                    style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
+            }
+            Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+                val w = size.width
+                val h = size.height
+                val decayRate = 0.7f + replace * 3.8f + (1f - bigness) * 1.4f
+                val fill = Path().apply {
+                    moveTo(0f, h)
+                    for (i in 0..64) {
+                        val u = i / 64f
+                        val x = u * w
+                        val mod = 1f + detune * 0.08f * kotlin.math.sin(u * 18f)
+                        val y = h - (exp(-decayRate * u) * mod * (h - 8f)).coerceIn(0f, h - 4f)
+                        lineTo(x, y)
+                    }
+                    lineTo(w, h)
+                    close()
+                }
+                drawPath(fill, accent.copy(alpha = 0.14f + bright * 0.14f))
+                val stroke = Path().apply {
+                    for (i in 0..64) {
+                        val u = i / 64f
+                        val x = u * w
+                        val mod = 1f + detune * 0.08f * kotlin.math.sin(u * 18f)
+                        val y = h - (exp(-decayRate * u) * mod * (h - 8f)).coerceIn(0f, h - 4f)
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                }
+                drawPath(stroke, accent, style = Stroke(2.dp.toPx()))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DeckSection("Space & Regen", Modifier.weight(1.25f), recessed = false) {
+            KnobStrip(c, id, index, plugin, fx, listOf(0, 3), dial = if (shallow) 50.dp else 58.dp, accent = Colors.accent)
+        }
+        DeckSection("Tone, Drift & Out", Modifier.weight(1.45f), recessed = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(1, 2, 4), dial = if (shallow) 44.dp else 50.dp, accent = Colors.dim)
+        }
+    }
+}
+
+// -------------------------------- Airwindows GalacticVibe (Concept C Mod) --
+
+@Composable
+private fun AwGalacticVibeView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val driftPct = fx.values.getOrElse(0) { 25f }.coerceIn(0f, 100f)
+    val accent = Colors.accent
+    val green = Colors.green
+
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("AIRWINDOWS GALACTICVIBE · QUADRATURE STEREO", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text("DRIFT %.0f%% · 90° L/R".format(driftPct), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
+            }
+            Canvas(Modifier.fillMaxWidth().height(56.dp)) {
+                val w = size.width
+                val h = size.height
+                val cycles = 1.0f + (driftPct / 100f) * 3.5f
+                val pathL = Path()
+                val pathR = Path()
+                for (i in 0..72) {
+                    val u = i / 72f
+                    val x = u * w
+                    val ph = u * cycles * 2f * kotlin.math.PI.toFloat()
+                    val yL = h * 0.5f - kotlin.math.sin(ph) * (h * 0.36f)
+                    val yR = h * 0.5f - kotlin.math.cos(ph) * (h * 0.36f)
+                    if (i == 0) { pathL.moveTo(x, yL); pathR.moveTo(x, yR) }
+                    else { pathL.lineTo(x, yL); pathR.lineTo(x, yR) }
+                }
+                drawPath(pathL, accent, style = Stroke(2.dp.toPx()))
+                drawPath(pathR, green.copy(alpha = 0.8f), style = Stroke(1.6.dp.toPx()))
+            }
+        }
+    }
+    DeckSection("Spatial Drift & Output", Modifier.fillMaxWidth(), recessed = false) {
+        KnobStrip(c, id, index, plugin, fx, listOf(0, 1), dial = if (shallow) 52.dp else 62.dp, accent = Colors.accent)
+    }
+}
+
+// ----------------------------------------- DaisySP Chorus (Concept C Mod) --
+
+@Composable
+private fun DspChorusView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val rateHz = fx.values.getOrElse(0) { 0.7f }
+    val depth = fx.values.getOrElse(1) { 50f }
+    val delayMs = fx.values.getOrElse(2) { 10f }
+    val width = fx.values.getOrElse(4) { 75f }
+    val accent = Colors.accent
+    val meter = Colors.green
+
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("DAISYSP CHORUS · DUAL STEREO VOICE", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text("%.2f Hz · %.0f%% DEPTH · %.1f ms · %.0f%% W".format(rateHz, depth, delayMs, width),
+                    style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
+            }
+            Canvas(Modifier.fillMaxWidth().height(54.dp)) {
+                val w = size.width
+                val h = size.height
+                val amp = (depth / 100f) * (h * 0.36f)
+                val spread = (width / 100f) * 1.4f
+                val pathL = Path()
+                val pathR = Path()
+                for (i in 0..72) {
+                    val u = i / 72f
+                    val x = u * w
+                    val ph = u * (1f + rateHz * 0.35f) * 2f * kotlin.math.PI.toFloat()
+                    val yL = h * 0.5f - kotlin.math.sin(ph) * amp
+                    val yR = h * 0.5f - kotlin.math.sin(ph * 1.07f + spread) * amp
+                    if (i == 0) { pathL.moveTo(x, yL); pathR.moveTo(x, yR) }
+                    else { pathL.lineTo(x, yL); pathR.lineTo(x, yR) }
+                }
+                drawPath(pathL, accent, style = Stroke(2.dp.toPx()))
+                drawPath(pathR, meter.copy(alpha = 0.85f), style = Stroke(1.6.dp.toPx()))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DeckSection("Modulation", Modifier.weight(1.2f), recessed = false) {
+            KnobStrip(c, id, index, plugin, fx, listOf(0, 1, 2), dial = if (shallow) 46.dp else 52.dp, accent = Colors.accent)
+        }
+        DeckSection("Feedback, Width & Out", Modifier.weight(1.2f), recessed = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(3, 4, 5), dial = if (shallow) 46.dp else 52.dp, accent = Colors.green)
+        }
+    }
+}
+
+// -------------------------------------- DaisySP Decimator (Concept A Lo-Fi) --
+
+@Composable
+private fun DspDecimatorView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val ds = fx.values.getOrElse(0) { 25f }.coerceIn(0f, 100f)
+    val bc = fx.values.getOrElse(1) { 25f }.coerceIn(0f, 95f)
+    val smooth = fx.values.getOrElse(2) { 0f } >= 0.5f
+    val warn = Colors.warn
+    val line = Colors.line
+
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("DAISYSP DECIMATOR · SAMPLE & BIT REDUCTION", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text("DS %.0f%% · CRUSH %.0f%% · %s".format(ds, bc, if (smooth) "SMOOTH" else "STEPPED"),
+                    style = MonoDimStyle.copy(fontSize = 9.5.sp, color = warn))
+            }
+            Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+                val w = size.width
+                val h = size.height
+                drawLine(line, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), 1f)
+                val step = (1 + ((ds / 100f) * 10f).toInt()).coerceIn(1, 12)
+                val levels = (2f.pow((1f - bc / 100f) * 5f + 1.5f)).coerceAtLeast(2f)
+                val path = Path()
+                var held = 0f
+                for (i in 0..96) {
+                    val u = i / 96f
+                    val raw = kotlin.math.sin(u * 2f * kotlin.math.PI.toFloat())
+                    if (i % step == 0) {
+                        held = kotlin.math.round(raw * levels) / levels
+                    }
+                    val x = u * w
+                    val y = h * 0.5f - held * (h * 0.40f)
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, warn, style = Stroke(2.dp.toPx()))
+            }
+        }
+    }
+    DeckSection("Degradation Controls", Modifier.fillMaxWidth(), recessed = false, showFasteners = true) {
+        KnobStrip(c, id, index, plugin, fx, listOf(0, 1, 2, 3), dial = if (shallow) 48.dp else 56.dp, accent = Colors.warn)
+    }
+}
+

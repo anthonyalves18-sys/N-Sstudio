@@ -329,6 +329,13 @@ class ShadowEngine {
     fun setEffectUnitState(gen: Long, trackId: Int, unitIdx: Int, bypass: Boolean, mix: Float) {
     }
 
+    @Implementation
+    fun setEffectLevelMatch(gen: Long, trackId: Int, unitIdx: Int, enabled: Boolean) {
+    }
+
+    @Implementation
+    fun effectLevelMatchDb(gen: Long, trackId: Int, index: Int): Float = 0f
+
     // ---- mixdown ----
 
     @Implementation
@@ -477,6 +484,59 @@ private fun builtinCatalogJson(): String {
                     port("Mode (0=LP 1=HP)", 0f, 0f, 1f, int = true),
                     port("Cutoff (Hz)", 20000f, 20f, 20000f, log = true),
                     port("Resonance (Q)", 0.707f, 0.707f, 16f, log = true),
+                ),
+            ),
+            plugin(
+                "aw_drive", "Airwindows Drive",
+                listOf(
+                    port("Drive (%)", 25f, 0f, 100f),
+                    port("Highpass (%)", 25f, 0f, 100f),
+                    port("Output (%)", 75f, 0f, 100f),
+                ),
+            ),
+            plugin(
+                "aw_density3", "Airwindows Density3",
+                listOf(
+                    port("Density", 1f, -1f, 4f),
+                    port("Highpass (%)", 0f, 0f, 100f),
+                    port("Output (%)", 75f, 0f, 100f),
+                ),
+            ),
+            plugin(
+                "aw_galactic", "Airwindows Galactic",
+                listOf(
+                    port("Replace (%)", 75f, 0f, 100f),
+                    port("Brightness (%)", 50f, 0f, 100f),
+                    port("Detune (%)", 25f, 0f, 100f),
+                    port("Bigness (%)", 50f, 0f, 100f),
+                    port("Output (dB)", 0f, -24f, 6f),
+                ),
+            ),
+            plugin(
+                "aw_galactic_vibe", "Airwindows GalacticVibe",
+                listOf(
+                    port("Drift (%)", 25f, 0f, 100f),
+                    port("Output (dB)", 0f, -12f, 6f),
+                ),
+            ),
+            plugin(
+                "dsp_chorus", "DaisySP Chorus",
+                listOf(
+                    port("LFO Rate (Hz)", 0.7f, 0.1f, 10f, log = true),
+                    port("LFO Depth (%)", 50f, 0f, 100f),
+                    port("Delay (ms)", 10f, 0.5f, 32f),
+                    port("Feedback (%)", 21.25f, 0f, 85f),
+                    port("Stereo Width (%)", 75f, 0f, 100f),
+                    port("Output (dB)", 0f, -12f, 6f),
+                ),
+            ),
+            plugin(
+                "dsp_decimator", "DaisySP Decimator",
+                listOf(
+                    port("Downsample (%)", 25f, 0f, 100f),
+                    port("Bitcrush (%)", 23.75f, 0f, 95f),
+                    port("Smooth", 0f, 0f, 1f, int = true),
+                    port("Output (dB)", 0f, -24f, 6f),
                 ),
             ),
         ),

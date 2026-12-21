@@ -140,6 +140,11 @@ class PluginWindowManager {
             "builtin:nos_ess" -> 500f to 340f
             "builtin:paw_limiter" -> 520f to 350f
             "builtin:paw_delay", "builtin:paw_reverb" -> 510f to 350f
+            "builtin:aw_drive", "builtin:aw_density3" -> 500f to 355f
+            "builtin:aw_galactic" -> 540f to 365f
+            "builtin:aw_galactic_vibe" -> 470f to 330f
+            "builtin:dsp_chorus" -> 550f to 365f
+            "builtin:dsp_decimator" -> 510f to 345f
             TUNE -> 560f to 450f
             else -> 480f to 345f
         }

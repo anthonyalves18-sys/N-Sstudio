@@ -151,6 +151,27 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(KEY_DARK_THEME, dark).apply()
     }
 
+    var favoriteEffects: Set<String> by mutableStateOf(readStringList(KEY_FX_FAVORITES).toSet())
+        private set
+
+    fun toggleFavoriteEffect(pluginId: String) {
+        val next = if (pluginId in favoriteEffects) favoriteEffects - pluginId else favoriteEffects + pluginId
+        favoriteEffects = next
+        prefs.edit().putString(KEY_FX_FAVORITES, next.joinToString("\n")).apply()
+    }
+
+    var recentEffects: List<String> by mutableStateOf(readStringList(KEY_FX_RECENTS))
+        private set
+
+    fun recordRecentEffect(pluginId: String) {
+        val next = (listOf(pluginId) + recentEffects.filterNot { it == pluginId }).take(6)
+        recentEffects = next
+        prefs.edit().putString(KEY_FX_RECENTS, next.joinToString("\n")).apply()
+    }
+
+    private fun readStringList(key: String): List<String> =
+        prefs.getString(key, "")?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
     init {
         org.paw.app.ui.StudioTheme.dark = darkTheme
     }
@@ -170,6 +191,8 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         private const val KEY_ZOOM = "zoom"
         private const val KEY_LATENCY_FRAMES = "latencyFrames"
         private const val KEY_DARK_THEME = "darkTheme"
+        private const val KEY_FX_FAVORITES = "fxFavorites"
+        private const val KEY_FX_RECENTS = "fxRecents"
 
         /** Measured on the reference rig (Pixel 9a + M-Track Duo, ~10 ms @48k). */
         private const val DEFAULT_LATENCY_FRAMES = 480

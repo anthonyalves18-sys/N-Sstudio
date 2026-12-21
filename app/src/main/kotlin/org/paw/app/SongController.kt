@@ -83,6 +83,8 @@ private class PrefState<T>(initial: T, private val persist: (T) -> Unit) {
 
 data class PeakData(val data: ByteArray, val bucketFrames: Int, val frames: Long)
 
+enum class AutoRecordMode { Read, Touch, Write }
+
 /** One take WAV in the project's audio dir (take pool browser). */
 data class TakeEntry(
     val rel: String,      // "audio/<name>", as clips reference it
@@ -133,6 +135,36 @@ class SongController(
     // change.
     var playheadFrame: Long by mutableLongStateOf(0L)
         private set
+    /** Persistent return point within the current project session (updated only by manual seeks). */
+    var returnPointFrame: Long by mutableLongStateOf(0L)
+        private set
+    /** Timeline frame where the most recent recording take started (used by Quick Retake). */
+    var lastRecordStartFrame: Long? by mutableStateOf(null)
+        private set
+    /** Per-track live automation recording mode (defaults to Read; Write auto-drops to Read on stop). */
+    val autoModes = mutableStateMapOf<Int, AutoRecordMode>()
+    /** True while at least one live Touch or Write automation pass is actively capturing points. */
+    var autoRecordingActive: Boolean by mutableStateOf(false)
+        private set
+    private data class AutoPassKey(val trackId: Int, val kind: Int, val slot: Int, val port: Int)
+    private class ActiveAutoPass(
+        val key: AutoPassKey,
+        val mode: AutoRecordMode,
+        val beforeLane: AutoLane,
+        val baseValue: Float,
+        val tolerance: Float,
+        val points: MutableList<AutoPoint> = mutableListOf(),
+        var lastFrame: Long = -1L,
+        var lastTouchedMs: Long = 0L,
+    )
+    private val activeAutoPasses = mutableMapOf<AutoPassKey, ActiveAutoPass>()
+    private var autoPassUndoSnapshot: Song? = null
+    private var prevTransportForAuto: Int = TRANSPORT_STOPPED
+    private var pendingQuickRetake: Boolean = false
+    /** Ephemeral per-track take auditioning (trackId -> TakeLaneItem.id); never persisted or exported. */
+    val auditionTake = mutableStateMapOf<Int, Int>()
+    /** Ephemeral runtime-only level-matched audition flags ((trackId to slot) -> enabled). Never saved or exported. */
+    val levelMatchSlots = mutableStateMapOf<Pair<Int, Int>, Boolean>()
     var recFrames: Long by mutableLongStateOf(0L)
         private set
     var masterPeak: Float by mutableFloatStateOf(0f)
@@ -259,6 +291,12 @@ class SongController(
     /** 0 (off), 1 or 2 bars of click before a take from stop. */
     fun setCountIn(bars: Int) {
         saveSettings(song.copy(countInBars = bars.coerceIn(0, 2)))
+    }
+
+    /** Auto-saves project-specific lyrics and notes without disturbing audio playback or undo history. */
+    fun updateSongNotes(notes: SongNotes) {
+        if (notes == song.songNotes) return
+        saveSettings(song.copy(songNotes = notes))
     }
 
     // ---- app-wide display settings ----
@@ -528,6 +566,7 @@ class SongController(
             message = "${next.missingTakes} recording(s) missing on disk"
         }
         if (next != status) status = next
+        tickLiveAutomation(next.transport)
 
         val n = Engine.engineMeters(meterIds, meterPeaks)
         for (i in 0 until n) {
@@ -560,6 +599,7 @@ class SongController(
     }
 
     fun stop() {
+        finishAllAutoPasses(dropWriteToRead = true)
         // Kills every job this controller started (poll, saves, take sweep,
         // effects scan) so none of them can touch the engine or this instance's
         // state after the next song opens.
@@ -636,7 +676,21 @@ class SongController(
             song.track(track.id)?.let { syncClips(it) }
         }
         // Pattern clips play through the sampler, not the disk thread.
-        val clips = track.clips.filterNot { it.isPattern }
+        val auditionId = auditionTake[track.id]
+        val auditionItem = auditionId?.let { id -> track.takeLanes.find { it.id == id } }
+        val clips = if (auditionItem != null) {
+            listOf(
+                Clip(
+                    id = -auditionItem.id,
+                    take = auditionItem.take,
+                    srcStart = auditionItem.srcStart,
+                    length = auditionItem.length,
+                    start = auditionItem.start,
+                ),
+            )
+        } else {
+            track.clips.filterNot { it.isPattern }
+        }
         Engine.syncClips(
             gen,
             track.id,
@@ -757,9 +811,212 @@ class SongController(
     // the undo entry land once, on release. None of these touch song, saveFlow
     // or the undo stacks.
 
-    fun previewTrackGain(trackId: Int, gain: Float) = previewParams(trackId, gain = gain)
+    fun autoMode(trackId: Int): AutoRecordMode = autoModes[trackId] ?: AutoRecordMode.Read
 
-    fun previewTrackPan(trackId: Int, pan: Float) = previewParams(trackId, pan = pan)
+    fun setAutoMode(trackId: Int, mode: AutoRecordMode) {
+        val prev = autoMode(trackId)
+        if (prev == mode) return
+        if (prev != AutoRecordMode.Read && mode == AutoRecordMode.Read) {
+            finishAutoPassesForTrack(trackId)
+        }
+        if (mode == AutoRecordMode.Read) autoModes.remove(trackId) else autoModes[trackId] = mode
+    }
+
+    private fun isTransportRolling(): Boolean =
+        status.transport == TRANSPORT_PLAYING || status.recording
+
+    private fun baseValueFor(track: Track, kind: Int, slot: Int, port: Int): Float = when (kind) {
+        AUTO_GAIN -> track.gain
+        AUTO_PAN -> track.pan
+        AUTO_FX_WET -> track.effects.getOrNull(slot)?.mix ?: 1f
+        AUTO_FX_PARAM -> track.effects.getOrNull(slot)?.values?.getOrNull(port) ?: 0f
+        else -> 0f
+    }
+
+    private fun toleranceFor(track: Track, kind: Int, slot: Int, port: Int): Float = when (kind) {
+        AUTO_GAIN -> 0.015f
+        AUTO_PAN -> 0.015f
+        AUTO_FX_WET -> 0.01f
+        AUTO_FX_PARAM -> {
+            val fx = track.effects.getOrNull(slot)
+            val info = fx?.let { plugin(it.pluginId) }
+            val spec = info?.ports?.getOrNull(port)
+            if (spec != null && spec.max > spec.min) ((spec.max - spec.min) * 0.008f).coerceAtLeast(1e-4f) else 0.02f
+        }
+        else -> 0.01f
+    }
+
+    fun recordLiveAutomation(
+        trackId: Int,
+        kind: Int,
+        slot: Int = -1,
+        port: Int = -1,
+        value: Float,
+        frame: Long = playheadFrame,
+    ) {
+        val mode = autoMode(trackId)
+        if (mode == AutoRecordMode.Read || !isTransportRolling()) return
+        val track = song.track(trackId) ?: return
+        if (kind >= AUTO_FX_WET && track.effects.getOrNull(slot)?.pluginId == TUNE) return
+        val key = AutoPassKey(trackId, kind, slot, port)
+        val nowMs = System.currentTimeMillis()
+        val f = frame.coerceAtLeast(0L)
+        val existing = activeAutoPasses[key]
+        if (existing == null) {
+            if (autoPassUndoSnapshot == null) autoPassUndoSnapshot = song
+            val priorLane = track.automation.firstOrNull {
+                it.kind == kind && it.slot == slot && it.port == port
+            } ?: AutoLane(kind, slot, port)
+            val pass = ActiveAutoPass(
+                key = key,
+                mode = mode,
+                beforeLane = priorLane,
+                baseValue = baseValueFor(track, kind, slot, port),
+                tolerance = toleranceFor(track, kind, slot, port),
+                lastFrame = f,
+                lastTouchedMs = nowMs,
+            )
+            pass.points.add(AutoPoint(f, value, Curve.Linear))
+            activeAutoPasses[key] = pass
+            autoRecordingActive = true
+            applyLivePassToSong(pass, finalize = false)
+            return
+        }
+        // Loop wrap or backward seek: finalize the previous segment cleanly and start fresh.
+        if (f < existing.lastFrame) {
+            finalizeSinglePass(existing, smoothReturn = false)
+            activeAutoPasses.remove(key)
+            recordLiveAutomation(trackId, kind, slot, port, value, f)
+            return
+        }
+        existing.lastTouchedMs = nowMs
+        if (f == existing.lastFrame) {
+            if (existing.points.isNotEmpty()) existing.points[existing.points.lastIndex] = AutoPoint(f, value, Curve.Linear)
+        } else {
+            existing.points.add(AutoPoint(f, value, Curve.Linear))
+            existing.lastFrame = f
+        }
+        applyLivePassToSong(existing, finalize = false)
+    }
+
+    fun releaseAutoTouch(trackId: Int, kind: Int, slot: Int = -1, port: Int = -1) {
+        val key = AutoPassKey(trackId, kind, slot, port)
+        val pass = activeAutoPasses.remove(key) ?: return
+        finalizeSinglePass(pass, smoothReturn = pass.mode == AutoRecordMode.Touch)
+        commitPassUndoIfIdle()
+    }
+
+    private fun tickLiveAutomation(transport: Int) {
+        val rolling = transport == TRANSPORT_PLAYING || status.recording
+        if (!rolling) {
+            if (prevTransportForAuto == TRANSPORT_PLAYING || activeAutoPasses.isNotEmpty()) {
+                finishAllAutoPasses(dropWriteToRead = true)
+            }
+            prevTransportForAuto = transport
+            return
+        }
+        prevTransportForAuto = transport
+        // In Write mode, continuously stamp active volume/pan while rolling.
+        for ((trackId, mode) in autoModes.toMap()) {
+            if (mode == AutoRecordMode.Write) {
+                val t = song.track(trackId) ?: continue
+                recordLiveAutomation(trackId, AUTO_GAIN, value = t.gain, frame = playheadFrame)
+                recordLiveAutomation(trackId, AUTO_PAN, value = t.pan, frame = playheadFrame)
+            }
+        }
+        // In Touch mode, smoothly release after ~240 ms of no gesture movement.
+        val nowMs = System.currentTimeMillis()
+        val expired = activeAutoPasses.values.filter {
+            it.mode == AutoRecordMode.Touch && (nowMs - it.lastTouchedMs) >= 240L
+        }
+        if (expired.isNotEmpty()) {
+            for (pass in expired) {
+                activeAutoPasses.remove(pass.key)
+                finalizeSinglePass(pass, smoothReturn = true)
+            }
+            commitPassUndoIfIdle()
+        }
+    }
+
+    private fun applyLivePassToSong(pass: ActiveAutoPass, finalize: Boolean, smoothReturn: Boolean = false) {
+        val track = song.track(pass.key.trackId) ?: return
+        if (pass.points.isEmpty()) return
+        val start = pass.points.first().frame
+        val rawEnd = pass.points.last().frame
+        val pts = if (finalize) simplifyAutoPoints(pass.points, pass.tolerance) else pass.points.toList()
+        val returnFrames = if (finalize && smoothReturn) (song.sampleRate * 120L / 1000L).coerceAtLeast(1L) else 0L
+        val end = (rawEnd + returnFrames).coerceAtLeast(start + 1L)
+        val finalPoints = if (finalize && smoothReturn) {
+            val targetVal = pass.beforeLane.evaluate(end) ?: pass.baseValue
+            val tail = pts.last().copy(curve = Curve.Smooth)
+            pts.dropLast(1) + tail + AutoPoint(end, targetVal, Curve.Linear)
+        } else pts
+        val updatedLane = if (end > start) {
+            pass.beforeLane.copy(bypass = false).punch(start, end, pass.baseValue, finalPoints)
+        } else {
+            pass.beforeLane.copy(bypass = false).insert(finalPoints)
+        }
+        val lanes = if (track.automation.any { it.sameTarget(updatedLane) }) {
+            track.automation.map { if (it.sameTarget(updatedLane)) updatedLane else it }
+        } else {
+            track.automation + updatedLane
+        }
+        val updated = track.copy(automation = lanes)
+        song = song.withTrack(updated)
+        saveFlow.value = song
+        syncAutomation(updated)
+    }
+
+    private fun finalizeSinglePass(pass: ActiveAutoPass, smoothReturn: Boolean) {
+        applyLivePassToSong(pass, finalize = true, smoothReturn = smoothReturn)
+    }
+
+    private fun finishAutoPassesForTrack(trackId: Int) {
+        val matching = activeAutoPasses.values.filter { it.key.trackId == trackId }
+        if (matching.isEmpty()) return
+        for (pass in matching) {
+            activeAutoPasses.remove(pass.key)
+            finalizeSinglePass(pass, smoothReturn = pass.mode == AutoRecordMode.Touch)
+        }
+        commitPassUndoIfIdle()
+    }
+
+    fun finishAllAutoPasses(dropWriteToRead: Boolean = false) {
+        if (activeAutoPasses.isNotEmpty()) {
+            val all = activeAutoPasses.values.toList()
+            activeAutoPasses.clear()
+            for (pass in all) {
+                finalizeSinglePass(pass, smoothReturn = pass.mode == AutoRecordMode.Touch && !dropWriteToRead)
+            }
+            commitPassUndoIfIdle()
+        }
+        if (dropWriteToRead) {
+            val writeTracks = autoModes.filterValues { it == AutoRecordMode.Write }.keys.toList()
+            for (tid in writeTracks) autoModes.remove(tid)
+        }
+        autoRecordingActive = activeAutoPasses.isNotEmpty()
+    }
+
+    private fun commitPassUndoIfIdle() {
+        if (activeAutoPasses.isEmpty()) {
+            autoRecordingActive = false
+            val before = autoPassUndoSnapshot
+            autoPassUndoSnapshot = null
+            if (before != null && before != song) {
+                pushUndo(before)
+            }
+        }
+    }
+
+    fun previewTrackGain(trackId: Int, gain: Float) {
+        previewParams(trackId, gain = gain)
+        recordLiveAutomation(trackId, AUTO_GAIN, value = gain)
+    }
+
+    fun previewTrackPan(trackId: Int, pan: Float) {
+        previewParams(trackId, pan = pan)
+        recordLiveAutomation(trackId, AUTO_PAN, value = pan)
+    }
 
     private fun previewParams(trackId: Int, gain: Float? = null, pan: Float? = null) {
         val t = song.track(trackId) ?: return
@@ -771,10 +1028,12 @@ class SongController(
 
     fun previewEffectValue(trackId: Int, effectIndex: Int, portIndex: Int, value: Float) {
         Engine.setEffectParam(gen, trackId, effectIndex, portIndex, value)
+        recordLiveAutomation(trackId, AUTO_FX_PARAM, slot = effectIndex, port = portIndex, value = value)
     }
 
     fun previewEffectMix(trackId: Int, index: Int, bypass: Boolean, mix: Float) {
         Engine.setEffectUnitState(gen, trackId, index, bypass, mix)
+        recordLiveAutomation(trackId, AUTO_FX_WET, slot = index, value = mix)
     }
 
     fun previewTempo(bpm: Float) {
@@ -799,18 +1058,71 @@ class SongController(
         // The answer is the state the engine settled on; adopting it saves
         // the button a poll interval of looking wrong.
         val transport = Engine.transportPlayPause()
+        if (transport == TRANSPORT_STOPPED) finishAllAutoPasses(dropWriteToRead = true)
         if (transport != status.transport) status = status.copy(transport = transport)
     }
 
     fun stopAll() {
+        finishAllAutoPasses(dropWriteToRead = true)
         // Non-blocking: the engine punches out a live take and the poll places
         // it a few tens of ms later, once the record thread has finalized it.
         Engine.transportStopAll()
     }
 
-    fun seek(frame: Long) {
-        // The engine refuses this while a take is being captured.
-        Engine.transportSeek(frame.coerceAtLeast(0))
+    fun seek(frame: Long, updateReturnPoint: Boolean = true) {
+        // Prevent accidental seeking while a take is being captured or finalized.
+        if (status.recording || status.recPending) return
+        finishAllAutoPasses(dropWriteToRead = false)
+        val target = frame.coerceAtLeast(0L)
+        if (updateReturnPoint) returnPointFrame = target
+        Engine.transportSeek(target)
+        playheadFrame = target
+    }
+
+    /**
+     * Two-stage Smart Rewind:
+     * 1st press returns to the stored manual return point (preserving it for repeated takes).
+     * 2nd press (or pressing while already at the return point) goes directly to 00:00.
+     * Ignored during active recording so takes cannot be interrupted accidentally.
+     */
+    fun smartRewind(): Long {
+        if (status.recording || status.recPending) return playheadFrame
+        val tolerance = (song.sampleRate / 4L).coerceAtLeast(1L)
+        val target = if (returnPointFrame > 0L && kotlin.math.abs(playheadFrame - returnPointFrame) > tolerance) {
+            returnPointFrame
+        } else {
+            returnPointFrame = 0L
+            0L
+        }
+        seek(target, updateReturnPoint = false)
+        return target
+    }
+
+    /**
+     * Quick Retake: returns to the previous recording start without deleting the
+     * previous take (preserved in take lanes / undo history) and begins a fresh take.
+     */
+    fun quickRetake() {
+        val armed = song.tracks.filter { it.armed }
+        if (armed.isEmpty()) {
+            message = "Arm a track for Quick Retake"
+            return
+        }
+        if (armed.none { effectiveMode(it) != INPUT_NONE }) {
+            message = "Armed track's input device isn't connected"
+            return
+        }
+        if (status.recording || status.recPending) {
+            // Punch out cleanly; once placeRecordedTakes() preserves the take,
+            // it will automatically seek back and launch the replacement take.
+            pendingQuickRetake = true
+            Engine.transportStopAll()
+            return
+        }
+        if (status.transport != TRANSPORT_STOPPED) Engine.transportStopAll()
+        val startAt = lastRecordStartFrame ?: returnPointFrame
+        seek(startAt, updateReturnPoint = true)
+        toggleRecord()
     }
 
     /** Record button: starts capture (from stop or as punch-in), or punches
@@ -831,6 +1143,7 @@ class SongController(
                 return
             }
         }
+        val startingFrom = playheadFrame
         // Prepared speculatively: the punch-out branch opens no file, since
         // takes are created inside the locked decision that starts capture.
         val base = "take_" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -838,6 +1151,7 @@ class SongController(
         // Count-in applies only if the engine finds the transport stopped; a
         // punch-in mid-play must not freeze the transport under the musician.
         val result = Engine.toggleRecordSession(gen, audioDir.absolutePath, base, countIn)
+        if (result == REC_TOGGLE_STARTED) lastRecordStartFrame = startingFrom
         if (result == REC_TOGGLE_ERROR) message = Engine.lastRecordError()
     }
 
@@ -884,9 +1198,14 @@ class SongController(
                 length = length,
                 start = start,
             )
-            val updated = track.copy(clips = track.clips + clip)
-            s = s.withTrack(updated).copy(
+            val (updated, afterCid) = org.paw.app.model.appendRecordedTakeToLanes(
+                track = track,
+                newClip = clip,
+                sampleRate = s.sampleRate,
                 nextClipId = s.nextClipId + 1,
+            )
+            s = s.withTrack(updated).copy(
+                nextClipId = afterCid,
                 takeOrigins = s.takeOrigins + (clip.take to clip.start),
             )
             touched += updated
@@ -898,6 +1217,61 @@ class SongController(
         commit(s, *touched.toTypedArray())
         // Starting the take turned the engine loop off (capture is linear).
         syncLoop()
+        if (pendingQuickRetake) {
+            pendingQuickRetake = false
+            val restartAt = lastRecordStartFrame ?: returnPointFrame
+            seek(restartAt, updateReturnPoint = true)
+            toggleRecord()
+        }
+    }
+
+    // ---- take lanes & comping ----
+
+    fun toggleAuditionTake(trackId: Int, takeItemId: Int) {
+        val track = song.track(trackId) ?: return
+        if (auditionTake[trackId] == takeItemId) {
+            auditionTake.remove(trackId)
+        } else {
+            if (track.takeLanes.none { it.id == takeItemId }) return
+            auditionTake[trackId] = takeItemId
+        }
+        syncClips(track)
+    }
+
+    fun clearAuditionTake(trackId: Int) {
+        if (auditionTake.remove(trackId) != null) {
+            song.track(trackId)?.let { syncClips(it) }
+        }
+    }
+
+    fun selectCompRegion(trackId: Int, takeItemId: Int, selStart: Long, selEnd: Long) {
+        val track = song.track(trackId) ?: return
+        val item = track.takeLanes.find { it.id == takeItemId } ?: return
+        val nextRegions = org.paw.app.model.applyCompSelection(track.compRegions, item, selStart, selEnd)
+        if (nextRegions == track.compRegions) return
+        auditionTake.remove(trackId)
+        pushUndo()
+        val withRegions = track.copy(compRegions = nextRegions)
+        val (compiledClips, nextCid) = org.paw.app.model.compileCompClips(withRegions, song.sampleRate, song.nextClipId)
+        val updated = withRegions.copy(clips = compiledClips)
+        commit(song.withTrack(updated).copy(nextClipId = nextCid), updated)
+    }
+
+    fun useFullTake(trackId: Int, takeItemId: Int) {
+        val track = song.track(trackId) ?: return
+        val item = track.takeLanes.find { it.id == takeItemId } ?: return
+        selectCompRegion(trackId, takeItemId, item.start, item.end)
+    }
+
+    fun setCompCrossfadeMs(trackId: Int, crossfadeMs: Int) {
+        val track = song.track(trackId) ?: return
+        val clamped = crossfadeMs.coerceIn(0, 100)
+        if (clamped == track.compCrossfadeMs) return
+        pushUndo()
+        val withXfade = track.copy(compCrossfadeMs = clamped)
+        val (compiledClips, nextCid) = org.paw.app.model.compileCompClips(withXfade, song.sampleRate, song.nextClipId)
+        val updated = withXfade.copy(clips = compiledClips)
+        commit(song.withTrack(updated).copy(nextClipId = nextCid), updated)
     }
 
     // ---- track ops ----
@@ -940,6 +1314,10 @@ class SongController(
         val updated = transform(track)
         if (undoable) pushUndo()
         commit(song.withTrack(updated), updated)
+        if (autoMode(trackId) != AutoRecordMode.Read && isTransportRolling()) {
+            if (updated.gain != track.gain) recordLiveAutomation(trackId, AUTO_GAIN, value = updated.gain)
+            if (updated.pan != track.pan) recordLiveAutomation(trackId, AUTO_PAN, value = updated.pan)
+        }
     }
 
     // ---- arm and monitor ----
@@ -1026,8 +1404,23 @@ class SongController(
      *  commit re-clamps against the real length anyway. */
     fun takeFramesCached(rel: String): Long = peakCache[rel]?.frames ?: Long.MAX_VALUE
 
-    fun moveClip(trackId: Int, clipId: Int, newStart: Long) {
-        editClip(trackId, clipId) { it.movedTo(newStart) }
+    fun moveClip(trackId: Int, clipId: Int, newStart: Long, followAutomation: Boolean = false) {
+        val track = song.track(trackId) ?: return
+        val old = track.clips.find { it.id == clipId } ?: return
+        val moved = old.movedTo(newStart)
+        if (moved == old) return
+        if (!followAutomation || track.automation.isEmpty()) {
+            editClip(trackId, clipId) { it.movedTo(newStart) }
+            return
+        }
+        val delta = moved.start - old.start
+        pushUndo()
+        val updated = track.copy(
+            clips = track.clips.map { if (it.id == clipId) moved else it },
+            automation = track.automation.shiftAutomationRange(old.start, old.end, delta),
+        )
+        commit(song.withTrack(updated), updated)
+        syncAutomation(updated)
     }
 
     fun trimClipLeft(trackId: Int, clipId: Int, newStart: Long) {
@@ -1285,7 +1678,13 @@ class SongController(
 
     fun addEffect(trackId: Int, plugin: PluginInfo) {
         val track = song.track(trackId) ?: return
-        val effect = Effect(plugin.id, plugin.ports.map { it.def })
+        val initialMix = when (plugin.id) {
+            "builtin:aw_galactic" -> 0.35f
+            "builtin:aw_galactic_vibe" -> 0.50f
+            "builtin:dsp_chorus" -> 0.50f
+            else -> 1f
+        }
+        val effect = Effect(plugin.id, plugin.ports.map { it.def }, mix = initialMix)
         if (plugin.id == TUNE) {
             replaceChain(trackId, listOf(effect) + track.effects)
             return
@@ -1340,6 +1739,9 @@ class SongController(
         saveFlow.value = song
         if (track.effects[index].pluginId == TUNE) syncClips(updated)
         Engine.setEffectUnitState(gen, trackId, index, bypass, mix)
+        if (autoMode(trackId) != AutoRecordMode.Read && isTransportRolling()) {
+            recordLiveAutomation(trackId, AUTO_FX_WET, slot = index, value = mix)
+        }
     }
 
     /** Live tweak: writes the running chain's control directly, no rebuild. */
@@ -1358,7 +1760,22 @@ class SongController(
         saveFlow.value = song
         if (effect.pluginId == TUNE) syncClips(updated)
         Engine.setEffectParam(gen, trackId, effectIndex, portIndex, value)
+        if (autoMode(trackId) != AutoRecordMode.Read && isTransportRolling()) {
+            recordLiveAutomation(trackId, AUTO_FX_PARAM, slot = effectIndex, port = portIndex, value = value)
+        }
     }
+
+    fun isEffectLevelMatched(trackId: Int, index: Int): Boolean =
+        levelMatchSlots[trackId to index] == true
+
+    fun setEffectLevelMatch(trackId: Int, index: Int, enabled: Boolean) {
+        if (enabled) levelMatchSlots[trackId to index] = true
+        else levelMatchSlots.remove(trackId to index)
+        Engine.setEffectLevelMatch(gen, trackId, index, enabled)
+    }
+
+    fun effectLevelMatchDb(trackId: Int, index: Int): Float =
+        if (isEffectLevelMatched(trackId, index)) Engine.effectLevelMatchDb(gen, trackId, index) else 0f
 
     fun plugin(id: String): PluginInfo? = catalog.find { it.id == id }
 

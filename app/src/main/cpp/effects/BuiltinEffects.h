@@ -27,7 +27,7 @@
 // All of them are stereo (2 audio in, 2 audio out), in-place safe and hard
 // real-time capable. Control ports come first; see BuiltinEffects.cpp for the
 // port tables, which are the authority the UI renders from.
-constexpr unsigned long kPawBuiltinCount = 17;
+constexpr unsigned long kPawBuiltinCount = 23;
 
 // Descriptor for built-in `index`; nullptr at or past kPawBuiltinCount.
 // Mirrors the LADSPA `ladspa_descriptor` entry point so callers can walk it

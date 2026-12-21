@@ -220,6 +220,17 @@ object Engine {
         mix: Float,
     )
 
+    /** Runtime-only loudness-matched comparison toggle for one chain slot. Never alters export. */
+    external fun setEffectLevelMatch(
+        gen: Long,
+        trackId: Int,
+        unitIdx: Int,
+        enabled: Boolean,
+    )
+
+    /** Live compensation gain (dB) currently applied by level-matched audition on this slot. */
+    external fun effectLevelMatchDb(gen: Long, trackId: Int, index: Int): Float
+
     // ---- Mixdown ----
 
     external fun beginAudition(gen: Long, a: String, b: String, gainA: Float, gainB: Float,

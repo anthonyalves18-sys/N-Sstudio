@@ -1,9 +1,15 @@
-NôS Studio 0.9.3 derives from PAW, under GNU GPL version 3.
-Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/studio-0.11.0
+NôS Studio 0.12.0 derives from PAW, under GNU GPL version 3.
+Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/studio-0.12.0
 YIN detector adapted from aubio src/pitch/pitchyin.c (ad5cf975aed08cc4562dd008cf9f83b12b82ffb8)
 Copyright (C) 2003-2009 Paul Brossier <piem@aubio.org>, GPL-3.0-or-later.
 Signalsmith Stretch 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da and
 Signalsmith Linear 7bb1c8f36794d6980080ce817c91f8da8fe56a66, MIT (licenses included).
+Airwindows Drive, Density3, Galactic, and GalacticVibe DSP algorithms from
+https://github.com/airwindows/airwindows (2b01569fde968f0ff7cd6c8caa0cbb5bea7eff89),
+Copyright (c) Chris Johnson / Airwindows, MIT (see Airwindows-MIT.txt).
+DaisySP Chorus and Decimator DSP modules from
+https://github.com/daisyaudio/DaisySP (2c72eaf9eac5fc0dca1919d65d606da907832618),
+Copyright (c) Electrosmith, Corp., MIT (see DaisySP-MIT.txt).
 Relative knob gestures adapted from compose-audio-controls (MIT, see compose-audio-controls.txt).
 Manrope and IBM Plex Mono (SIL Open Font License 1.1, see Manrope-OFL.txt and Plex-OFL.txt).
 Lucide vector icons bc3f40176b3c9a1a1a926652a1c4de414d8d6356, ISC and Feather MIT. See Lucide.txt.

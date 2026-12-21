@@ -10,6 +10,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +48,24 @@ internal fun TransportBar(
             .collect { if (it) tl.follow = true }
     }
 
+    var editTimestamp by androidx.compose.runtime.remember(controller) { androidx.compose.runtime.mutableStateOf(false) }
+
+    if (editTimestamp) {
+        TimestampEntryDialog(
+            song = song,
+            currentFrame = controller.playheadFrame,
+            clockAsTime = ui.clockAsTime,
+            onToggleClockMode = { ui.clockAsTime = !ui.clockAsTime },
+            onDismiss = { editTimestamp = false },
+            onSeek = { target ->
+                tl.follow = true
+                controller.seek(target, updateReturnPoint = true)
+                if (target == 0L) tl.originFrame = 0L
+                else if (tl.isOffscreen(target)) tl.showFrame(target)
+            },
+        )
+    }
+
     Column(Modifier.fillMaxWidth().background(Colors.surface)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 680.dp
@@ -56,10 +78,17 @@ internal fun TransportBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Tool(R.drawable.lc_skip_back, "Return to start", ink = Colors.text, size = 26.dp) {
+                Tool(
+                    R.drawable.lc_skip_back,
+                    if (controller.returnPointFrame > 0L) "Smart Rewind (return point / start)" else "Return to start",
+                    ink = if (controller.returnPointFrame > 0L) Colors.accent else Colors.text,
+                    size = 26.dp,
+                    enabled = !status.recording && !status.recPending,
+                ) {
                     tl.follow = true
-                    controller.seek(0)
-                    if (!rolling) tl.originFrame = 0
+                    val target = controller.smartRewind()
+                    if (target == 0L) tl.originFrame = 0L
+                    else if (!rolling || tl.isOffscreen(target)) tl.showFrame(target)
                 }
                 Tool(
                     if (rolling) R.drawable.lc_square else R.drawable.lc_play,
@@ -75,6 +104,18 @@ internal fun TransportBar(
                     ink = Colors.red,
                     size = 26.dp,
                 ) { controller.toggleRecord() }
+                val canRetake = song.tracks.any { it.armed } && (status.recording || controller.lastRecordStartFrame != null)
+                if (canRetake) {
+                    AppButton(
+                        "Retake",
+                        onClick = { controller.quickRetake() },
+                        accent = Colors.red,
+                        filled = status.recording,
+                        height = 24.dp,
+                        fontSize = 10.sp,
+                        padding = 6.dp,
+                    )
+                }
                 Tool(R.drawable.lc_repeat, "Loop", song.loopEnabled, ink = Colors.text, size = 26.dp) {
                     toggleLoop(controller)
                 }
@@ -84,7 +125,14 @@ internal fun TransportBar(
 
                 Spacer(Modifier.width(4.dp))
                 // Recessed desktop LCD readout (position + time + BPM + meter + key)
-                TransportLcd(controller, ui, wide)
+                TransportLcd(
+                    controller = controller,
+                    ui = ui,
+                    wide = wide,
+                    onEditTimestamp = {
+                        if (!status.recording && !status.recPending) editTimestamp = true
+                    },
+                )
                 Spacer(Modifier.width(4.dp))
 
                 Tool(R.drawable.lc_undo_2, "Undo", enabled = controller.canUndo, ink = Colors.text, size = 26.dp) {
@@ -113,7 +161,12 @@ internal fun TransportBar(
 }
 
 @Composable
-private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) {
+private fun TransportLcd(
+    controller: SongController,
+    ui: SongUi,
+    wide: Boolean,
+    onEditTimestamp: () -> Unit,
+) {
     val song = controller.song
     val status = controller.status
     val shape = RoundedCornerShape(3.dp)
@@ -135,9 +188,9 @@ private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        // Primary clock (clickable to toggle mm:ss vs bars.beats)
+        // Primary clock: tap to enter an exact timestamp numerically
         Row(
-            Modifier.clickable { ui.clockAsTime = !ui.clockAsTime },
+            Modifier.clickable(onClickLabel = "Enter exact timestamp", onClick = onEditTimestamp),
             verticalAlignment = Alignment.Bottom,
         ) {
             if (status.countdown > 0 && status.transport == TRANSPORT_RECORDING) {
@@ -161,7 +214,12 @@ private fun TransportLcd(controller: SongController, ui: SongUi, wide: Boolean) 
             } else {
                 formatTime(controller.playheadFrame, song.sampleRate)
             }
-            Text(secondary, style = MonoDimStyle.copy(fontSize = 11.sp), maxLines = 1)
+            Text(
+                secondary,
+                style = MonoDimStyle.copy(fontSize = 11.sp),
+                maxLines = 1,
+                modifier = Modifier.clickable(onClickLabel = "Switch clock format") { ui.clockAsTime = !ui.clockAsTime },
+            )
         }
 
         Box(Modifier.width(1.dp).height(14.dp).background(Colors.line))

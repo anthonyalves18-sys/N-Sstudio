@@ -2,7 +2,7 @@ name: NôS Studio signed APK
 on:
   workflow_dispatch:
   push:
-    branches: [studio-0.11.0]
+    branches: [studio-0.12.0]
   workflow_call:
     secrets:
       STUDIO_KEY:
@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   apk:
-    if: github.ref == 'refs/heads/studio-0.11.0' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release NôS Studio 0.11.0'))
+    if: github.ref == 'refs/heads/studio-0.12.0' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release NôS Studio 0.12.0'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -45,7 +45,7 @@ jobs:
           "$signer" verify --verbose --print-certs Studio.apk > verification.txt
           grep -F "Signer #1 certificate SHA-256 digest: $digest" verification.txt
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging Studio.apk > manifest.txt
-          grep -F "package: name='com.anthonyalves.nosstudio' versionCode='20' versionName='0.11.0'" manifest.txt
+          grep -F "package: name='com.anthonyalves.nosstudio' versionCode='21' versionName='0.12.0'" manifest.txt
           sha256sum Studio.apk
       - uses: actions/upload-artifact@v4
         with:

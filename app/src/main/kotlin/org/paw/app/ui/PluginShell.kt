@@ -54,6 +54,12 @@ internal fun PluginWindowLayer(c: SongController, ui: SongUi) {
     val visible = allWindows.filterNot { it.minimized }.sortedBy { it.zIndex }
     val minimized = allWindows.filter { it.minimized }
     val focusedRef = visible.lastOrNull()?.ref
+    var dockExpanded by remember { mutableStateOf(false) }
+
+    // Automatically collapse the windows drawer whenever the user opens the FX browser.
+    LaunchedEffect(ui.browsingEffects) {
+        if (ui.browsingEffects) dockExpanded = false
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wsW = maxWidth.value
@@ -74,46 +80,163 @@ internal fun PluginWindowLayer(c: SongController, ui: SongUi) {
             }
         }
 
-        // Compact bottom-right minimized window dock
-        if (minimized.isNotEmpty()) {
-            Row(
+        // Compact expandable Windows counter docked bottom-left (away from right-side FX browser)
+        // and automatically hidden while browsing effects so it never obstructs plugin entries.
+        val hideDock = ui.browsingEffects
+        if (!hideDock && (minimized.isNotEmpty() || allWindows.size > 1)) {
+            Column(
                 Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                for (win in minimized) {
-                    val trackName = c.song.track(win.ref.trackId)?.name ?: "Track"
-                    val pluginName = c.plugin(win.ref.id)?.let { effectName(it.name) } ?: win.ref.id
-                    val bypassed = c.song.track(win.ref.trackId)?.effects?.getOrNull(win.ref.slot)?.bypass == true
+                if (dockExpanded) {
+                    Column(
+                        Modifier
+                            .widthIn(min = 216.dp, max = 300.dp)
+                            .heightIn(max = (wsH * 0.48f).coerceAtLeast(140f).dp)
+                            .shadow(12.dp, RoundedCornerShape(Dimens.window))
+                            .clip(RoundedCornerShape(Dimens.window))
+                            .background(Colors.panel)
+                            .border(1.dp, Colors.lineHi, RoundedCornerShape(Dimens.window))
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "PLUGIN WINDOWS (${allWindows.size})",
+                                style = LabelStyle.copy(fontSize = 9.5.sp, color = Colors.dim),
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                            )
+                            AppButton(
+                                "Close All",
+                                onClick = {
+                                    dockExpanded = false
+                                    ui.windows.closeAll()
+                                },
+                                accent = Colors.red,
+                                height = 22.dp,
+                                fontSize = 9.5.sp,
+                                padding = 6.dp,
+                            )
+                        }
+                        HorizontalDivider(color = Colors.line, thickness = 1.dp)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            for (win in allWindows) {
+                                val trackName = c.song.track(win.ref.trackId)?.name ?: "Track"
+                                val pluginName = c.plugin(win.ref.id)?.let { effectName(it.name) } ?: win.ref.id
+                                val bypassed = c.song.track(win.ref.trackId)?.effects?.getOrNull(win.ref.slot)?.bypass == true
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(if (win.minimized) Colors.surface else Colors.raised)
+                                        .border(
+                                            1.dp,
+                                            if (win.ref == focusedRef && !win.minimized) Colors.accent else Colors.line,
+                                            RoundedCornerShape(3.dp),
+                                        )
+                                        .clickable {
+                                            ui.windows.restore(win.ref)
+                                            dockExpanded = false
+                                        }
+                                        .padding(horizontal = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (!bypassed) Colors.green else Colors.muted),
+                                    )
+                                    Text(
+                                        pluginName,
+                                        style = NameStyle.copy(fontSize = 11.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        if (win.minimized) "$trackName · min" else trackName,
+                                        style = MonoDimStyle.copy(fontSize = 9.5.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "×",
+                                        style = MonoStyle.copy(fontSize = 12.sp, color = Colors.dim),
+                                        modifier = Modifier
+                                            .clickable(onClickLabel = "Close $pluginName window") {
+                                                ui.windows.close(win.ref)
+                                            }
+                                            .padding(horizontal = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compact expandable Windows counter pill + quick Close All
+                Row(
+                    Modifier
+                        .height(28.dp)
+                        .shadow(6.dp, RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Ceramic.graphite)
+                        .border(1.dp, if (dockExpanded) Ceramic.cyan else Colors.lineHi, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Row(
                         Modifier
-                            .height(26.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Colors.surface)
-                            .border(1.dp, Colors.lineHi, RoundedCornerShape(3.dp))
-                            .clickable { ui.windows.restore(win.ref) }
-                            .padding(horizontal = 8.dp),
+                            .clickable(onClickLabel = "Toggle plugin windows list") { dockExpanded = !dockExpanded }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(if (!bypassed) Colors.green else Colors.muted),
+                                .background(if (minimized.isNotEmpty()) Ceramic.cyan else Ceramic.green),
                         )
-                        Text(pluginName, style = NameStyle.copy(fontSize = 11.sp), maxLines = 1)
-                        Text(trackName, style = MonoDimStyle.copy(fontSize = 10.sp), maxLines = 1)
                         Text(
-                            "×",
-                            style = MonoDimStyle.copy(fontSize = 12.sp),
-                            modifier = Modifier
-                                .clickable { ui.windows.close(win.ref) }
-                                .padding(start = 2.dp),
+                            if (minimized.isNotEmpty()) "Windows (${minimized.size} min / ${allWindows.size})"
+                            else "Windows (${allWindows.size})",
+                            style = MonoStyle.copy(color = Ceramic.porcelain, fontSize = 10.5.sp),
+                            maxLines = 1,
+                        )
+                        Text(
+                            if (dockExpanded) "▾" else "▴",
+                            style = MonoStyle.copy(color = Ceramic.cyan, fontSize = 11.sp),
                         )
                     }
+                    Box(Modifier.width(1.dp).height(14.dp).background(Ceramic.slate.copy(alpha = 0.5f)))
+                    Text(
+                        "Close All",
+                        style = MonoStyle.copy(color = Ceramic.red, fontSize = 10.sp),
+                        modifier = Modifier
+                            .clickable(onClickLabel = "Close all plugin windows") {
+                                dockExpanded = false
+                                ui.windows.closeAll()
+                            }
+                            .padding(horizontal = 5.dp, vertical = 3.dp),
+                    )
                 }
             }
         }
@@ -346,14 +469,53 @@ private fun FloatingDesktopPluginWindow(
                     }
                 }
                 HorizontalDivider(color = Colors.line, thickness = 1.dp)
-                Box(
+                Row(
                     Modifier
                         .fillMaxWidth()
                         .background(if (dark) Color(0xFF14171D) else Colors.surface)
                         .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CompositionLocalProvider(LocalAutomationUi provides ui) {
-                        MixRow(c, id, index, fx.bypass, fx.mix)
+                    Box(Modifier.weight(1f)) {
+                        CompositionLocalProvider(LocalAutomationUi provides ui) {
+                            MixRow(c, id, index, fx.bypass, fx.mix)
+                        }
+                    }
+                    if (pid != TUNE) {
+                        val matched = c.isEffectLevelMatched(id, index)
+                        var compDb by remember(id, index, matched) { mutableFloatStateOf(0f) }
+                        LaunchedEffect(id, index, matched) {
+                            while (matched) {
+                                compDb = c.effectLevelMatchDb(id, index)
+                                kotlinx.coroutines.delay(90L)
+                            }
+                            compDb = 0f
+                        }
+                        if (matched) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(Colors.warn.copy(alpha = 0.16f))
+                                    .border(1.dp, Colors.warn.copy(alpha = 0.65f), RoundedCornerShape(3.dp))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "AUDITION %+.1f dB".format(compDb),
+                                    style = MonoStyle.copy(fontSize = 9.sp, color = Colors.warn),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        AppButton(
+                            label = if (matched) "Match On" else "Level Match",
+                            onClick = { c.setEffectLevelMatch(id, index, !matched) },
+                            filled = matched,
+                            accent = Colors.warn,
+                            height = 22.dp,
+                            fontSize = 9.5.sp,
+                            padding = 7.dp,
+                        )
                     }
                 }
             }
@@ -413,6 +575,12 @@ private fun pluginModelCode(pluginId: String): String? = when (pluginId) {
     "builtin:paw_limiter" -> "LIM-1"
     "builtin:paw_delay" -> "DLY-1"
     "builtin:paw_reverb" -> "REV-1"
+    "builtin:aw_drive" -> "AW-DRV"
+    "builtin:aw_density3" -> "AW-DN3"
+    "builtin:aw_galactic" -> "AW-GAL"
+    "builtin:aw_galactic_vibe" -> "AW-GVB"
+    "builtin:dsp_chorus" -> "DSP-CH"
+    "builtin:dsp_decimator" -> "DSP-DC"
     else -> null
 }
 

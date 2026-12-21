@@ -100,6 +100,15 @@ public:
     // Control-side memory of the two knobs behind wetTarget.
     std::atomic<bool> bypass{false};
     std::atomic<float> mix{1.0f};
+
+    // Runtime-only level-matched bypass audition (never persisted or used in offline mixdown).
+    std::atomic<bool> levelMatch{false};
+    std::atomic<float> levelMatchDb{0.0f};
+    // Callback-owned RMS energy followers and smooth compensation gain.
+    float dryMeanSq = 0.0f;
+    float wetMeanSq = 0.0f;
+    float matchTargetGain = 1.0f;
+    float matchGain = 1.0f;
 };
 
 class EffectChain {
@@ -113,6 +122,9 @@ public:
     void setControl(size_t unitIdx, size_t controlIdx, float value);
     // Live bypass / wet-dry, no rebuild. mix is clamped to [0, 1].
     void setUnitState(size_t unitIdx, bool bypass, float mix);
+    // Runtime-only loudness-matched comparison toggle (bounded ±12 dB, silence-gated).
+    void setUnitLevelMatch(size_t unitIdx, bool enabled);
+    float unitLevelMatchDb(size_t sourceIndex) const;
     void automateMix(size_t unitIdx, float mix);
     void automateControl(size_t slot, size_t port, float value);
     void clearOverrides();
@@ -145,6 +157,8 @@ private:
     std::vector<float> mBufA[2], mBufB[2];
     int mMaxFrames = 0;
     float mCtlCoef = 0.1f;  // per-kCtlBlock one-pole toward targets
+    float mRmsCoef = 0.0001f;       // ~300 ms leaky RMS power tracker
+    float mMatchGainCoef = 0.0005f; // ~50 ms per-sample compensation gain smoother
 };
 
 class EffectHost {

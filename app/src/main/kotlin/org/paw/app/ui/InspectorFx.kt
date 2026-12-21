@@ -47,25 +47,84 @@ import org.paw.app.model.PluginPort
 // card of its own controls; removing one is an undo step, so it does not ask.
 // Adding opens the catalog in place of the cards.
 
+internal enum class FxCategory(val label: String) {
+    All("All"),
+    Favorites("Favorites"),
+    Dynamics("Dynamics"),
+    Equalization("Equalization"),
+    Distortion("Distortion"),
+    Space("Space"),
+    Modulation("Modulation"),
+    Pitch("Pitch"),
+    Utility("Utility"),
+}
+
+internal data class FxMeta(
+    val category: FxCategory,
+    val vendor: String,
+    val description: String,
+)
+
+internal fun fxMetaFor(plugin: PluginInfo): FxMeta = when (plugin.id) {
+    "builtin:aw_drive" -> FxMeta(FxCategory.Distortion, "Airwindows", "Cascaded analog-style cubic saturation with pre-drive highpass.")
+    "builtin:aw_density3" -> FxMeta(FxCategory.Distortion, "Airwindows", "Warm Taylor-series sine/cosine saturation and dynamic expansion.")
+    "builtin:aw_galactic" -> FxMeta(FxCategory.Space, "Airwindows", "Lush atmospheric stereo reverb with modulated Householder FDN.")
+    "builtin:aw_galactic_vibe" -> FxMeta(FxCategory.Modulation, "Airwindows", "Organic stereo quadrature vibrato drift from Galactic's modulation core.")
+    "builtin:dsp_chorus" -> FxMeta(FxCategory.Modulation, "DaisySP", "Dual-engine stereo triangle-LFO chorus with feedback and width.")
+    "builtin:dsp_decimator" -> FxMeta(FxCategory.Distortion, "DaisySP", "Lo-fi sample-rate reduction and smooth or stepped bitcrushing.")
+    "builtin:nos_eq7" -> FxMeta(FxCategory.Equalization, "NôS", "7-band surgical parametric equalizer with bell, shelf, HP and LP.")
+    "builtin:nos_dyneq" -> FxMeta(FxCategory.Equalization, "NôS", "Frequency-selective dynamic EQ that tames harshness on peaks.")
+    "builtin:nos_soothe" -> FxMeta(FxCategory.Equalization, "NôS", "Multi-band adaptive resonance suppressor for vocal clarity.")
+    "builtin:paw_eq3" -> FxMeta(FxCategory.Equalization, "PAW", "Fast 3-band low, sweepable mid, and high tone shaping.")
+    "builtin:paw_filter" -> FxMeta(FxCategory.Equalization, "PAW", "Resonant low-pass or high-pass filter.")
+    "builtin:paw_comp" -> FxMeta(FxCategory.Dynamics, "PAW", "Stereo dynamics compressor with threshold, ratio, attack, release, makeup.")
+    "builtin:nos_mbcomp" -> FxMeta(FxCategory.Dynamics, "NôS", "3-band crossover dynamics compressor for balanced vocal control.")
+    "builtin:nos_ess" -> FxMeta(FxCategory.Dynamics, "NôS", "Split-band vocal de-esser targeting sibilant energy.")
+    "builtin:paw_limiter" -> FxMeta(FxCategory.Dynamics, "PAW", "Lookahead-style peak limiter with ceiling protection.")
+    "builtin:paw_gate" -> FxMeta(FxCategory.Dynamics, "PAW", "Noise gate with threshold, attack, hold, and smooth release.")
+    "builtin:nos_sat" -> FxMeta(FxCategory.Distortion, "NôS", "Vocal harmonic warmth with drive, tone tilt, and output trim.")
+    "builtin:nos_air" -> FxMeta(FxCategory.Distortion, "NôS", "Upper-mid and air harmonic exciter with de-harsh control.")
+    "builtin:paw_reverb" -> FxMeta(FxCategory.Space, "PAW", "Classic algorithmic stereo room and hall reverb.")
+    "builtin:paw_delay" -> FxMeta(FxCategory.Space, "PAW", "Stereo feedback echo delay up to 2000 ms.")
+    "builtin:paw_chorus" -> FxMeta(FxCategory.Modulation, "PAW", "Smooth stereo sine-LFO modulation chorus.")
+    "builtin:nos_doubler" -> FxMeta(FxCategory.Modulation, "NôS", "Stereo vocal thickening with detune, micro-delay, and width.")
+    "builtin:nos_formant" -> FxMeta(FxCategory.Pitch, "NôS", "Vocal tract formant character shift without changing pitch.")
+    else -> FxMeta(FxCategory.Utility, if (plugin.isBuiltin) "NôS" else "LADSPA", "${plugin.ports.size}-parameter audio processor.")
+}
+
 @Composable
 internal fun InspectorFxTab(controller: SongController, ui: SongUi, trackId: Int, modifier: Modifier) {
     val track = controller.song.track(trackId) ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember(context) { org.paw.app.AppPrefs.of(context) }
     var picking by remember(trackId) { mutableStateOf(false) }
+
+    androidx.compose.runtime.DisposableEffect(picking) {
+        ui.browsingEffects = picking
+        onDispose { ui.browsingEffects = false }
+    }
+
     PanelBody(modifier) {
         if (picking) {
-            EffectPicker(controller, track, onPick = { plugin ->
-                controller.addEffect(trackId, plugin)
-                picking = false
-            }, onCancel = { picking = false })
+            EffectPicker(
+                controller = controller,
+                prefs = prefs,
+                onPick = { plugin ->
+                    controller.addEffect(trackId, plugin)
+                    prefs.recordRecentEffect(plugin.id)
+                    picking = false
+                },
+                onCancel = { picking = false },
+            )
             return@PanelBody
         }
         androidx.compose.runtime.key(trackId) {
             PresetBar(controller, trackId, track.effects)
         }
         VSpace(8.dp)
-        track.effects.forEachIndexed { index,effect ->
-            if(effect.pluginId!=TUNE) androidx.compose.runtime.key(index,effect.pluginId) {
-                EffectCard(controller,ui,trackId,index)
+        track.effects.forEachIndexed { index, effect ->
+            if (effect.pluginId != TUNE) androidx.compose.runtime.key(index, effect.pluginId) {
+                EffectCard(controller, ui, trackId, index)
                 RowLine()
             }
         }
@@ -82,7 +141,17 @@ internal fun InspectorFxTab(controller: SongController, ui: SongUi, trackId: Int
 }
 
 @Composable
-private fun EffectPicker(controller: SongController, track: org.paw.app.model.Track, onPick: (PluginInfo) -> Unit, onCancel: () -> Unit) {
+private fun EffectPicker(
+    controller: SongController,
+    prefs: org.paw.app.AppPrefs,
+    onPick: (PluginInfo) -> Unit,
+    onCancel: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(FxCategory.All) }
+    val favorites = prefs.favoriteEffects
+    val recents = prefs.recentEffects
+
     Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Insert Effect", style = NameStyle, modifier = Modifier.weight(1f))
         AppButton("Cancel", accent = Colors.dim, onClick = onCancel, height = 24.dp, fontSize = 10.sp)
@@ -92,33 +161,147 @@ private fun EffectPicker(controller: SongController, track: org.paw.app.model.Tr
         Text("Scanning effects…", style = DimStyle, modifier = Modifier.padding(vertical = 12.dp))
         return
     }
-    val (builtins, external) = catalog.partition { it.isBuiltin }
-    val eqIds = setOf("builtin:nos_eq7", "builtin:nos_dyneq", "builtin:nos_soothe", "builtin:nos_formant", "builtin:paw_eq3", "builtin:paw_filter")
-    val dynIds = setOf("builtin:paw_comp", "builtin:nos_mbcomp", "builtin:nos_ess", "builtin:paw_limiter", "builtin:paw_gate")
-    val groups = listOf(
-        "EQ & Tonal" to builtins.filter { it.id in eqIds },
-        "Dynamics" to builtins.filter { it.id in dynIds },
-        "Color & Space" to builtins.filter { it.id !in eqIds && it.id !in dynIds },
-    )
-    for ((title, items) in groups) {
-        if (items.isEmpty()) continue
-        SectionLabel(title, Modifier.padding(top = 8.dp, bottom = 4.dp))
-        Column(Modifier.fillMaxWidth().panel()) {
-            items.forEachIndexed { i, it ->
-                if (i > 0) RowLine()
-                PickRow(it, onPick)
+
+    // Search bar
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 6.dp)
+            .background(Colors.well, androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+            .border(1.dp, Colors.lineHi, androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        androidx.compose.foundation.text.BasicTextField(
+            value = query,
+            onValueChange = { query = it.take(48) },
+            singleLine = true,
+            textStyle = BodyStyle.copy(color = Colors.text),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Colors.accent),
+            modifier = Modifier.weight(1f),
+            decorationBox = { inner ->
+                if (query.isEmpty()) Text("Search effects, Airwindows, DaisySP…", style = DimStyle)
+                inner()
+            },
+        )
+        if (query.isNotEmpty()) {
+            Text(
+                "×",
+                style = MonoStyle.copy(color = Colors.dim, fontSize = 13.sp),
+                modifier = Modifier.clickable(onClickLabel = "Clear search") { query = "" }.padding(horizontal = 4.dp),
+            )
+        }
+    }
+
+    // Category filter bar
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        FxCategory.entries.forEach { cat ->
+            val active = selectedCategory == cat
+            val countSuffix = if (cat == FxCategory.Favorites && favorites.isNotEmpty()) " (${favorites.size})" else ""
+            AppButton(
+                label = cat.label + countSuffix,
+                onClick = { selectedCategory = cat },
+                filled = active,
+                accent = if (active) Colors.accent else Colors.dim,
+                height = 24.dp,
+                fontSize = 10.sp,
+                padding = 8.dp,
+            )
+        }
+    }
+
+    val trimmed = query.trim()
+    fun matchesSearch(p: PluginInfo): Boolean {
+        if (trimmed.isEmpty()) return true
+        val meta = fxMetaFor(p)
+        return effectName(p.name).contains(trimmed, ignoreCase = true) ||
+            meta.vendor.contains(trimmed, ignoreCase = true) ||
+            meta.category.label.contains(trimmed, ignoreCase = true) ||
+            meta.description.contains(trimmed, ignoreCase = true)
+    }
+
+    // Recently used quick section (when browsing All with empty search)
+    if (trimmed.isEmpty() && selectedCategory == FxCategory.All && recents.isNotEmpty()) {
+        val recentPlugins = recents.mapNotNull { id -> catalog.find { it.id == id } }
+        if (recentPlugins.isNotEmpty()) {
+            SectionLabel("Recently Used", Modifier.padding(top = 2.dp, bottom = 4.dp))
+            Column(Modifier.fillMaxWidth().panel()) {
+                recentPlugins.forEachIndexed { i, p ->
+                    if (i > 0) RowLine()
+                    PickRow(
+                        plugin = p,
+                        favorite = p.id in favorites,
+                        onToggleFavorite = { prefs.toggleFavoriteEffect(p.id) },
+                        onPick = onPick,
+                    )
+                }
             }
         }
     }
-    if (external.isNotEmpty()) {
-        SectionLabel("External Effects", Modifier.padding(top = 12.dp, bottom = 4.dp))
+
+    val filtered = catalog.filter { p ->
+        matchesSearch(p) && when (selectedCategory) {
+            FxCategory.All -> true
+            FxCategory.Favorites -> p.id in favorites
+            else -> fxMetaFor(p).category == selectedCategory
+        }
+    }
+
+    if (filtered.isEmpty()) {
+        Text(
+            if (selectedCategory == FxCategory.Favorites) "No favorite effects yet. Tap ☆ on any effect to pin it here."
+            else "No effects match \"$trimmed\".",
+            style = DimStyle,
+            modifier = Modifier.padding(vertical = 14.dp),
+        )
+    } else if (selectedCategory == FxCategory.All && trimmed.isEmpty()) {
+        val order = listOf(
+            FxCategory.Distortion,
+            FxCategory.Dynamics,
+            FxCategory.Equalization,
+            FxCategory.Space,
+            FxCategory.Modulation,
+            FxCategory.Pitch,
+            FxCategory.Utility,
+        )
+        for (cat in order) {
+            val items = filtered.filter { fxMetaFor(it).category == cat }
+            if (items.isEmpty()) continue
+            SectionLabel(cat.label, Modifier.padding(top = 8.dp, bottom = 4.dp))
+            Column(Modifier.fillMaxWidth().panel()) {
+                items.forEachIndexed { i, p ->
+                    if (i > 0) RowLine()
+                    PickRow(
+                        plugin = p,
+                        favorite = p.id in favorites,
+                        onToggleFavorite = { prefs.toggleFavoriteEffect(p.id) },
+                        onPick = onPick,
+                    )
+                }
+            }
+        }
+    } else {
         Column(Modifier.fillMaxWidth().panel()) {
-            external.forEachIndexed { i, it ->
+            filtered.forEachIndexed { i, p ->
                 if (i > 0) RowLine()
-                PickRow(it, onPick)
+                PickRow(
+                    plugin = p,
+                    favorite = p.id in favorites,
+                    onToggleFavorite = { prefs.toggleFavoriteEffect(p.id) },
+                    onPick = onPick,
+                )
             }
         }
     }
+    // Bottom clearance so last entries scroll cleanly into full view.
+    VSpace(24.dp)
 }
 
 @Composable
@@ -127,28 +310,60 @@ private fun RowLine() = androidx.compose.foundation.layout.Box(
 )
 
 @Composable
-private fun PickRow(plugin: PluginInfo, onPick: (PluginInfo) -> Unit) {
+private fun PickRow(
+    plugin: PluginInfo,
+    favorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onPick: (PluginInfo) -> Unit,
+) {
+    val meta = fxMetaFor(plugin)
     Row(
         Modifier
             .fillMaxWidth()
-            .height(32.dp)
             .clickable { onPick(plugin) }
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            effectName(plugin.name),
-            style = BodyStyle,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            if (favorite) "★" else "☆",
+            style = MonoStyle.copy(
+                fontSize = 14.sp,
+                color = if (favorite) Ceramic.amber else Colors.muted,
+            ),
+            modifier = Modifier
+                .clickable(onClickLabel = if (favorite) "Unfavorite ${plugin.name}" else "Favorite ${plugin.name}", onClick = onToggleFavorite)
+                .padding(horizontal = 2.dp, vertical = 4.dp),
         )
-        Text(
-            "${plugin.ports.size}p",
-            style = MonoDimStyle,
-        )
-        HSpace(8.dp)
-        Text("+ Add", style = MonoStyle.copy(color = Colors.accent, fontSize = 10.sp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    effectName(plugin.name),
+                    style = NameStyle.copy(fontSize = 11.5.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    meta.vendor,
+                    style = MonoDimStyle.copy(
+                        fontSize = 8.5.sp,
+                        color = if (meta.vendor == "Airwindows" || meta.vendor == "DaisySP") Colors.accent else Colors.muted,
+                    ),
+                    modifier = Modifier
+                        .background(Colors.well, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                        .border(1.dp, Colors.line, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+            Text(
+                meta.description,
+                style = DimStyle.copy(fontSize = 10.sp),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("+ Add", style = MonoStyle.copy(color = Colors.accent, fontSize = 10.5.sp))
     }
 }
 
@@ -284,11 +499,23 @@ internal fun MixRow(controller: SongController, trackId: Int, index: Int, bypass
     val auto = track?.automation?.find { !it.bypass && it.sameTarget(key) }
     val shown = live ?: auto?.evaluate(controller.playheadFrame) ?: mix
     var edit by remember(trackId, index, controller.song.track(trackId)?.effects) { mutableStateOf(false) }
-    if (edit) FxDialog("Wet (%)", mix, 0f, 1f, false, true, { edit = false }, onReset = {
-        if (mix != 1f) controller.setEffectState(trackId, index, bypassed, 1f)
-    }) {
-        controller.setEffectState(trackId, index, bypassed, it)
-    }
+    if (edit) NumericParameterEditor(
+        title = "Wet / Dry Mix",
+        subtitle = track?.name,
+        initial = mix * 100f,
+        min = 0f,
+        max = 100f,
+        defaultValue = 100f,
+        unit = "%",
+        integer = false,
+        logarithmic = false,
+        onPreview = { pct -> controller.previewEffectMix(trackId, index, bypassed, (pct / 100f).coerceIn(0f, 1f)) },
+        onDismiss = { edit = false },
+        onApply = { pct ->
+            val v = (pct / 100f).coerceIn(0f, 1f)
+            if (v != mix) controller.setEffectState(trackId, index, bypassed, v)
+        },
+    )
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -343,14 +570,28 @@ internal fun PortRow(
     val key = AutoLane(AUTO_FX_PARAM, index, portIndex)
     val auto = track?.automation?.find { !it.bypass && it.sameTarget(key) }
     val reading = auto?.evaluate(controller.playheadFrame) ?: value
+    val fxId = track?.effects?.getOrNull(index)?.pluginId
+    val canLivePreview = fxId != org.paw.app.TUNE
     var edit by remember(trackId, index, portIndex, controller.song.track(trackId)?.effects) { mutableStateOf(false) }
     fun applyNumber(number: Float) {
         if (value == number) return
         controller.beginGesture()
         controller.setEffectValue(trackId, index, portIndex, number)
     }
-    if (edit) FxDialog(port.name, value, port.min, port.max, port.integer, false,
-        { edit = false }, { applyNumber(port.def) }, ::applyNumber)
+    if (edit) NumericParameterEditor(
+        title = label,
+        subtitle = fxId?.let { controller.plugin(it)?.let { p -> effectName(p.name) } },
+        initial = value,
+        min = port.min,
+        max = port.max,
+        defaultValue = port.def,
+        unit = unit,
+        integer = port.integer,
+        logarithmic = port.logarithmic,
+        onPreview = if (canLivePreview) ({ v -> controller.previewEffectValue(trackId, index, portIndex, v) }) else null,
+        onDismiss = { edit = false },
+        onApply = ::applyNumber,
+    )
     if (dial != null) {
         if (port.toggled) {
             Toggle(label, value != 0f, Colors.green, { applyNumber(if (value == 0f) 1f else 0f) })
@@ -464,47 +705,6 @@ private fun formatPortValue(port: PluginPort, value: Float, unit: String): Strin
         unit == "%" || unit.startsWith(":") -> number + unit
         else -> "$number $unit"
     }
-}
-
-@Composable
-private fun FxDialog(
-    title: String, initial: Float, min: Float, max: Float, integer: Boolean, percent: Boolean,
-    close: () -> Unit, onReset: () -> Unit, applyValue: (Float) -> Unit,
-) {
-    var input by remember { mutableStateOf(fxText(initial, percent)) }
-    val result = parseFx(input, min, max, integer, percent)
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { if (it.length <= 64) input = it },
-                    singleLine = true,
-                    isError = result == null,
-                    keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal),
-                    supportingText = {
-                        val prefix = if (integer) "Whole numbers " else ""
-                        Text(prefix + fxText(min, percent) + " to " + fxText(max, percent))
-                    },
-                )
-                Row {
-                    if (min < 0f) TextButton(onClick = {
-                        input = if (input.startsWith("-")) input.drop(1) else "-" + input.removePrefix("+")
-                    }) { Text("±") }
-                    TextButton(onClick = { close(); onReset() }) { Text("Reset") }
-                }
-            }
-        },
-        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
-        confirmButton = {
-            TextButton(enabled = result != null, onClick = {
-                close()
-                if (result != null && result != initial) applyValue(result)
-            }) { Text("Apply") }
-        },
-    )
 }
 
 @Composable

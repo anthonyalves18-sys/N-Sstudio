@@ -27,6 +27,10 @@
 #include <new>
 #include <utility>
 
+#include "../vendor/airwindows/AirwindowsDSP.h"
+#include "../vendor/daisysp/Effects/chorus.h"
+#include "../vendor/daisysp/Effects/decimator.h"
+
 namespace {
 
 constexpr float kPi = 3.14159265358979f;
@@ -1695,6 +1699,194 @@ struct MultibandComp : EffectBase<16> {
     }
 };
 
+/*** Third-party upstream DSP integrations (Airwindows MIT & DaisySP MIT) ***/
+
+// 1. Airwindows Drive (MIT, commit 2b01569)
+struct AwDrive : EffectBase<7> {
+    airwindows::DriveCore mCore;
+
+    bool init(float rate) {
+        initBase(rate);
+        mCore.setSampleRate(rate);
+        return true;
+    }
+    void activate() {
+        mSnap = true;
+        mCore.reset();
+    }
+    void run(unsigned long count) {
+        const AudioPorts io = ports();
+        if (!io.connected() || count == 0) return;
+        const double drive = clampf(ctl(0), 0.0f, 100.0f) * 0.01;
+        const double hp = clampf(ctl(1), 0.0f, 100.0f) * 0.01;
+        const double outLvl = clampf(ctl(2), 0.0f, 100.0f) * 0.01;
+        mCore.process(io.inL, io.inR, io.outL, io.outR, static_cast<int>(count), drive, hp, outLvl, 1.0);
+    }
+};
+
+// 2. Airwindows Density3 (MIT, commit 2b01569)
+struct AwDensity3 : EffectBase<7> {
+    airwindows::Density3Core mCore;
+
+    bool init(float rate) {
+        initBase(rate);
+        mCore.setSampleRate(rate);
+        return true;
+    }
+    void activate() {
+        mSnap = true;
+        mCore.reset();
+    }
+    void run(unsigned long count) {
+        const AudioPorts io = ports();
+        if (!io.connected() || count == 0) return;
+        // Upstream display range is (A * 5.0) - 1.0 in [-1.0, +4.0].
+        const double A = (clampf(ctl(0), -1.0f, 4.0f) + 1.0) * 0.2;
+        const double hp = clampf(ctl(1), 0.0f, 100.0f) * 0.01;
+        const double outLvl = clampf(ctl(2), 0.0f, 100.0f) * 0.01;
+        mCore.process(io.inL, io.inR, io.outL, io.outR, static_cast<int>(count), A, hp, outLvl, 1.0);
+    }
+};
+
+// 3. Airwindows Galactic (MIT, commit 2b01569)
+struct AwGalactic : EffectBase<9> {
+    airwindows::GalacticCore mCore;
+
+    bool init(float rate) {
+        initBase(rate);
+        mCore.setSampleRate(rate);
+        return true;
+    }
+    void activate() {
+        mSnap = true;
+        mCore.reset();
+    }
+    void run(unsigned long count) {
+        const AudioPorts io = ports();
+        if (!io.connected() || count == 0) return;
+        const double replace = clampf(ctl(0), 0.0f, 100.0f) * 0.01;
+        const double bright = clampf(ctl(1), 0.0f, 100.0f) * 0.01;
+        const double detune = clampf(ctl(2), 0.0f, 100.0f) * 0.01;
+        const double bigness = clampf(ctl(3), 0.0f, 100.0f) * 0.01;
+        const double outGain = dbToGain(clampf(ctl(4), -24.0f, 6.0f));
+        mCore.process(io.inL, io.inR, io.outL, io.outR, static_cast<int>(count),
+                      replace, bright, detune, bigness, 1.0, outGain);
+    }
+};
+
+// 4. Airwindows GalacticVibe (MIT, commit 2b01569)
+struct AwGalacticVibe : EffectBase<6> {
+    airwindows::GalacticVibeCore mCore;
+
+    bool init(float rate) {
+        initBase(rate);
+        mCore.setSampleRate(rate);
+        return true;
+    }
+    void activate() {
+        mSnap = true;
+        mCore.reset();
+    }
+    void run(unsigned long count) {
+        const AudioPorts io = ports();
+        if (!io.connected() || count == 0) return;
+        const double drift = clampf(ctl(0), 0.0f, 100.0f) * 0.01;
+        const double outGain = dbToGain(clampf(ctl(1), -12.0f, 6.0f));
+        mCore.process(io.inL, io.inR, io.outL, io.outR, static_cast<int>(count), drift, 1.0, outGain);
+    }
+};
+
+// 5. DaisySP Chorus (MIT, commit 2c72eaf) — dual ChorusEngine with stereo width
+struct DspChorus : EffectBase<10> {
+    daisysp::ChorusEngine mEngineL;
+    daisysp::ChorusEngine mEngineR;
+
+    bool init(float rate) {
+        initBase(rate);
+        activate();
+        return true;
+    }
+    void activate() {
+        mSnap = true;
+        mEngineL.Init(mRate);
+        mEngineR.Init(mRate);
+    }
+    void run(unsigned long count) {
+        const AudioPorts io = ports();
+        if (!io.connected() || count == 0) return;
+        const float lfoHz = clampf(ctl(0), 0.1f, 10.0f);
+        const float depth = clampf(ctl(1), 0.0f, 100.0f) * 0.01f;
+        // Clamp delay safely below DaisySP's 2400-sample line across 32k..96k sample rates.
+        const float maxSafeMs = std::min(32.0f, (2100.0f / std::max(mRate, 8000.0f)) * 1000.0f);
+        const float delayMs = clampf(ctl(2), 0.5f, maxSafeMs);
+        const float fb = clampf(ctl(3), 0.0f, 85.0f) * 0.01f;
+        const float width = clampf(ctl(4), 0.0f, 100.0f) * 0.01f;
+        const float outGain = dbToGain(clampf(ctl(5), -12.0f, 6.0f));
+
+        mEngineL.SetDelayMs(delayMs);
+        mEngineR.SetDelayMs(std::min(delayMs * 1.12f, maxSafeMs));
+        mEngineL.SetLfoFreq(lfoHz);
+        mEngineR.SetLfoFreq(lfoHz * 1.07f);
+        mEngineL.SetLfoDepth(depth);
+        mEngineR.SetLfoDepth(depth);
+        mEngineL.SetFeedback(fb);
+        mEngineR.SetFeedback(fb);
+
+        const float keep = 0.5f + 0.5f * width;
+        const float cross = 0.5f - 0.5f * width;
+        for (unsigned long i = 0; i < count; ++i) {
+            const float xL = std::isfinite(io.inL[i]) ? clampf(io.inL[i], -4.0f, 4.0f) : 0.0f;
+            const float xR = std::isfinite(io.inR[i]) ? clampf(io.inR[i], -4.0f, 4.0f) : 0.0f;
+            const float yL = mEngineL.Process(xL);
+            const float yR = mEngineR.Process(xR);
+            io.outL[i] = flush((yL * keep + yR * cross) * outGain);
+            io.outR[i] = flush((yR * keep + yL * cross) * outGain);
+        }
+    }
+};
+
+// 6. DaisySP Decimator (MIT, commit 2c72eaf)
+struct DspDecimator : EffectBase<8> {
+    daisysp::Decimator mDecL;
+    daisysp::Decimator mDecR;
+
+    bool init(float rate) {
+        initBase(rate);
+        activate();
+        return true;
+    }
+    void activate() {
+        mSnap = true;
+        mDecL.Init();
+        mDecR.Init();
+        // Explicitly initialize bits_to_crush_ (not zeroed in upstream Init()).
+        mDecL.SetBitcrushFactor(0.0f);
+        mDecR.SetBitcrushFactor(0.0f);
+    }
+    void run(unsigned long count) {
+        const AudioPorts io = ports();
+        if (!io.connected() || count == 0) return;
+        const float ds = clampf(ctl(0), 0.0f, 100.0f) * 0.01f;
+        const float bc = clampf(ctl(1), 0.0f, 95.0f) * 0.01f;
+        const bool smooth = ctl(2) >= 0.5f;
+        const float outGain = dbToGain(clampf(ctl(3), -24.0f, 6.0f));
+
+        mDecL.SetDownsampleFactor(ds);
+        mDecR.SetDownsampleFactor(ds);
+        mDecL.SetBitcrushFactor(bc);
+        mDecR.SetBitcrushFactor(bc);
+        mDecL.SetSmoothCrushing(smooth);
+        mDecR.SetSmoothCrushing(smooth);
+
+        for (unsigned long i = 0; i < count; ++i) {
+            const float xL = std::isfinite(io.inL[i]) ? clampf(io.inL[i], -4.0f, 4.0f) : 0.0f;
+            const float xR = std::isfinite(io.inR[i]) ? clampf(io.inR[i], -4.0f, 4.0f) : 0.0f;
+            io.outL[i] = flush(mDecL.Process(xL) * outGain);
+            io.outR[i] = flush(mDecR.Process(xR) * outGain);
+        }
+    }
+};
+
 /*** Descriptors ***********************************************************/
 
 constexpr LADSPA_PortDescriptor kCtlIn = LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL;
@@ -2020,6 +2212,83 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
     static const auto doubler=describe<VocalDoubler>(0xD0B0F,"nos_doubler","Vocal Doubler",kDoublerPorts,kDoublerNames,kDoublerHints);
     static const auto formant=describe<FormantShifter>(0xD0B10,"nos_formant","Formant Shifter",kFormantPorts,kFormantNames,kFormantHints);
     static const auto mbcomp=describe<MultibandComp>(0xD0B11,"nos_mbcomp","Multiband Dynamics",kMbCompPorts,kMbCompNames,kMbCompHints);
+
+    static const LADSPA_PortDescriptor kAwDrivePorts[AwDrive::kPortCount] = {
+            kCtlIn, kCtlIn, kCtlIn, kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+    static const char* const kAwDriveNames[AwDrive::kPortCount] = {
+            "Drive (%)", "Highpass (%)", "Output (%)", "Input L", "Input R", "Output L", "Output R"};
+    static const LADSPA_PortRangeHint kAwDriveHints[AwDrive::kPortCount] = {
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_HIGH, 0.0f, 100.0f},
+            {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+    static const LADSPA_PortDescriptor kAwDensity3Ports[AwDensity3::kPortCount] = {
+            kCtlIn, kCtlIn, kCtlIn, kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+    static const char* const kAwDensity3Names[AwDensity3::kPortCount] = {
+            "Density", "Highpass (%)", "Output (%)", "Input L", "Input R", "Output L", "Output R"};
+    static const LADSPA_PortRangeHint kAwDensity3Hints[AwDensity3::kPortCount] = {
+            {kBounded | LADSPA_HINT_DEFAULT_1, -1.0f, 4.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_0, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_HIGH, 0.0f, 100.0f},
+            {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+    static const LADSPA_PortDescriptor kAwGalacticPorts[AwGalactic::kPortCount] = {
+            kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+    static const char* const kAwGalacticNames[AwGalactic::kPortCount] = {
+            "Replace (%)", "Brightness (%)", "Detune (%)", "Bigness (%)", "Output (dB)",
+            "Input L", "Input R", "Output L", "Output R"};
+    static const LADSPA_PortRangeHint kAwGalacticHints[AwGalactic::kPortCount] = {
+            {kBounded | LADSPA_HINT_DEFAULT_HIGH, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_0, -24.0f, 6.0f},
+            {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+    static const LADSPA_PortDescriptor kAwGalVibePorts[AwGalacticVibe::kPortCount] = {
+            kCtlIn, kCtlIn, kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+    static const char* const kAwGalVibeNames[AwGalacticVibe::kPortCount] = {
+            "Drift (%)", "Output (dB)", "Input L", "Input R", "Output L", "Output R"};
+    static const LADSPA_PortRangeHint kAwGalVibeHints[AwGalacticVibe::kPortCount] = {
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 6.0f},
+            {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+    static const LADSPA_PortDescriptor kDspChorusPorts[DspChorus::kPortCount] = {
+            kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+            kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+    static const char* const kDspChorusNames[DspChorus::kPortCount] = {
+            "LFO Rate (Hz)", "LFO Depth (%)", "Delay (ms)", "Feedback (%)",
+            "Stereo Width (%)", "Output (dB)", "Input L", "Input R", "Output L", "Output R"};
+    static const LADSPA_PortRangeHint kDspChorusHints[DspChorus::kPortCount] = {
+            {kBoundedLog | LADSPA_HINT_DEFAULT_LOW, 0.1f, 10.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+            {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 0.5f, 32.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 85.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_HIGH, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_0, -12.0f, 6.0f},
+            {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+    static const LADSPA_PortDescriptor kDspDecPorts[DspDecimator::kPortCount] = {
+            kCtlIn, kCtlIn, kCtlIn, kCtlIn, kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+    static const char* const kDspDecNames[DspDecimator::kPortCount] = {
+            "Downsample (%)", "Bitcrush (%)", "Smooth Crush", "Output (dB)",
+            "Input L", "Input R", "Output L", "Output R"};
+    static const LADSPA_PortRangeHint kDspDecHints[DspDecimator::kPortCount] = {
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 95.0f},
+            {kBounded | LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_1, 0.0f, 1.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_0, -24.0f, 6.0f},
+            {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
+    static const auto awDrive = describe<AwDrive>(0xD0B12, "aw_drive", "Airwindows Drive", kAwDrivePorts, kAwDriveNames, kAwDriveHints);
+    static const auto awDensity3 = describe<AwDensity3>(0xD0B13, "aw_density3", "Airwindows Density3", kAwDensity3Ports, kAwDensity3Names, kAwDensity3Hints);
+    static const auto awGalactic = describe<AwGalactic>(0xD0B14, "aw_galactic", "Airwindows Galactic", kAwGalacticPorts, kAwGalacticNames, kAwGalacticHints);
+    static const auto awGalVibe = describe<AwGalacticVibe>(0xD0B15, "aw_galactic_vibe", "Airwindows GalacticVibe", kAwGalVibePorts, kAwGalVibeNames, kAwGalVibeHints);
+    static const auto dspChorus = describe<DspChorus>(0xD0B16, "dsp_chorus", "DaisySP Chorus", kDspChorusPorts, kDspChorusNames, kDspChorusHints);
+    static const auto dspDecimator = describe<DspDecimator>(0xD0B17, "dsp_decimator", "DaisySP Decimator", kDspDecPorts, kDspDecNames, kDspDecHints);
+
     switch (index) {
         case 0: return &kEq3;
         case 1: return &kComp;
@@ -2038,6 +2307,12 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
         case 14: return &doubler;
         case 15: return &formant;
         case 16: return &mbcomp;
+        case 17: return &awDrive;
+        case 18: return &awDensity3;
+        case 19: return &awGalactic;
+        case 20: return &awGalVibe;
+        case 21: return &dspChorus;
+        case 22: return &dspDecimator;
         default: return nullptr;
     }
 }

@@ -176,6 +176,38 @@ fun groupingsFor(beats: Int): List<List<Int>> {
     return listOf(d) + out.filter { it != d }.take(5)
 }
 
+data class LyricLine(
+    val id: Int,
+    val text: String,
+    val timestampMs: Long? = null,
+    val isSection: Boolean = false,
+)
+
+data class SongNotes(
+    val lyrics: List<LyricLine> = emptyList(),
+    val notes: String = "",
+    val fontSizeSp: Int = 15,
+)
+
+/** One non-destructive take stored on a track's take lane. */
+data class TakeLaneItem(
+    val id: Int,
+    val take: String,
+    val srcStart: Long,
+    val length: Long,
+    val start: Long,
+    val label: String = "",
+) {
+    val end: Long get() = start + length
+}
+
+/** One selected time range in a track's composite performance. */
+data class CompRegion(
+    val start: Long,
+    val end: Long,
+    val takeItemId: Int,
+)
+
 data class Track(
     val id: Int,
     val name: String,
@@ -194,6 +226,9 @@ data class Track(
     val pitchRegions: List<PitchRegion> = emptyList(),
     val followKey: Boolean = false,
     val automation: List<AutoLane> = emptyList(),
+    val takeLanes: List<TakeLaneItem> = emptyList(),
+    val compRegions: List<CompRegion> = emptyList(),
+    val compCrossfadeMs: Int = 8,
 )
 
 data class Song(
@@ -220,6 +255,7 @@ data class Song(
     val takeOrigins: Map<String, Long> = emptyMap(),
     val projectKey: Int = 0,
     val projectScale: Int = 0,
+    val songNotes: SongNotes = SongNotes(),
 ) {
     val endFrame: Long
         get() = tracks.maxOfOrNull { t -> t.clips.maxOfOrNull { it.end } ?: 0L } ?: 0L
@@ -273,6 +309,7 @@ data class Song(
             master = master.keep(),
             loopEnabled = current.loopEnabled && loopEnd - loopStart >= sampleRate,
             takeOrigins = current.takeOrigins,
+            songNotes = current.songNotes,
         )
     }
 }
@@ -376,6 +413,34 @@ private fun Pattern.toJson() = JSONObject().apply {
     }))
 }
 
+private fun TakeLaneItem.toJson() = JSONObject().apply {
+    put("id", id)
+    put("take", take)
+    put("srcStart", srcStart)
+    put("length", length)
+    put("start", start)
+    if (label.isNotEmpty()) put("label", label)
+}
+
+private fun CompRegion.toJson() = JSONObject().apply {
+    put("start", start)
+    put("end", end)
+    put("takeItemId", takeItemId)
+}
+
+private fun LyricLine.toJson() = JSONObject().apply {
+    put("id", id)
+    put("text", text)
+    timestampMs?.let { put("timestampMs", it) }
+    if (isSection) put("isSection", true)
+}
+
+private fun SongNotes.toJson() = JSONObject().apply {
+    if (lyrics.isNotEmpty()) put("lyrics", JSONArray(lyrics.map { it.toJson() }))
+    if (notes.isNotEmpty()) put("notes", notes)
+    if (fontSizeSp != 15) put("fontSizeSp", fontSizeSp)
+}
+
 private fun Track.toJson() = JSONObject().apply {
     put("id", id)
     put("name", name)
@@ -393,6 +458,9 @@ private fun Track.toJson() = JSONObject().apply {
     if(pitchRegions.isNotEmpty()) put("pitchRegions",JSONArray(pitchRegions.map { it.json() }))
     if(followKey) put("followKey",true)
     if(automation.isNotEmpty()) put("automation",JSONArray(automation.map { it.toJson() }))
+    if(takeLanes.isNotEmpty()) put("takeLanes", JSONArray(takeLanes.map { it.toJson() }))
+    if(compRegions.isNotEmpty()) put("compRegions", JSONArray(compRegions.map { it.toJson() }))
+    if(compCrossfadeMs != 8) put("compCrossfadeMs", compCrossfadeMs)
     put("effects", JSONArray(effects.map { it.toJson() }))
 }
 
@@ -419,6 +487,9 @@ fun Song.toJson(): JSONObject = JSONObject().apply {
     put("countInBars", countInBars)
     put("micBoostDb", micBoostDb.toDouble())
     put("takeOrigins", JSONObject().apply { for ((take, frame) in takeOrigins) put(take, frame) })
+    if (songNotes.lyrics.isNotEmpty() || songNotes.notes.isNotEmpty() || songNotes.fontSizeSp != 15) {
+        put("songNotes", songNotes.toJson())
+    }
     // Older manifests may carry a "trash" array. It is ignored on load, which
     // orphans those clip references but no audio.
 }
@@ -491,6 +562,44 @@ private fun patternFromJson(o: JSONObject): Pattern {
     )
 }
 
+private fun takeLaneItemFromJson(o: JSONObject) = TakeLaneItem(
+    id = o.getInt("id"),
+    take = o.getString("take"),
+    srcStart = o.optLong("srcStart", 0L).coerceAtLeast(0L),
+    length = o.optLong("length", 0L).coerceAtLeast(0L),
+    start = o.optLong("start", 0L).coerceAtLeast(0L),
+    label = o.optString("label", ""),
+)
+
+private fun compRegionFromJson(o: JSONObject): CompRegion? {
+    val start = o.optLong("start", -1L)
+    val end = o.optLong("end", -1L)
+    val takeItemId = o.optInt("takeItemId", -1)
+    if (start < 0L || end <= start || takeItemId < 0) return null
+    return CompRegion(start, end, takeItemId)
+}
+
+private fun songNotesFromJson(o: JSONObject?): SongNotes {
+    if (o == null) return SongNotes()
+    val lyricsArr = o.optJSONArray("lyrics")
+    val lyrics = lyricsArr?.let { a ->
+        List(a.length()) { i ->
+            val l = a.getJSONObject(i)
+            LyricLine(
+                id = l.optInt("id", i + 1),
+                text = l.optString("text", ""),
+                timestampMs = if (l.has("timestampMs") && !l.isNull("timestampMs")) l.getLong("timestampMs").coerceAtLeast(0L) else null,
+                isSection = l.optBoolean("isSection", false),
+            )
+        }
+    }.orEmpty()
+    return SongNotes(
+        lyrics = lyrics,
+        notes = o.optString("notes", ""),
+        fontSizeSp = o.optInt("fontSizeSp", 15).coerceIn(11, 30),
+    )
+}
+
 private fun trackFromJson(o: JSONObject): Track {
     val clips = o.getJSONArray("clips")
     val effects = o.getJSONArray("effects")
@@ -528,6 +637,13 @@ private fun trackFromJson(o: JSONObject): Track {
         automation = o.optJSONArray("automation")?.let { a ->
             List(a.length()) { i -> autoLaneFromJson(a.getJSONObject(i)) }
         }.orEmpty(),
+        takeLanes = o.optJSONArray("takeLanes")?.let { a ->
+            List(a.length()) { i -> takeLaneItemFromJson(a.getJSONObject(i)) }
+        }.orEmpty(),
+        compRegions = o.optJSONArray("compRegions")?.let { a ->
+            (0 until a.length()).mapNotNull { i -> compRegionFromJson(a.getJSONObject(i)) }
+        }.orEmpty(),
+        compCrossfadeMs = o.optInt("compCrossfadeMs", 8).coerceIn(2, 40),
         effects = (0 until effects.length()).map { effectFromJson(effects.getJSONObject(it)) },
     )
 }
@@ -579,5 +695,6 @@ fun songFromJson(o: JSONObject, legacy: Song = Song(name = "")): Song {
         countInBars = o.optInt("countInBars", legacy.countInBars),
         micBoostDb = o.optDouble("micBoostDb", legacy.micBoostDb.toDouble()).toFloat(),
         takeOrigins = origins?.keys()?.asSequence()?.associateWith { origins.getLong(it) } ?: emptyMap(),
+        songNotes = songNotesFromJson(o.optJSONObject("songNotes")),
     )
 }

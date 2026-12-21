@@ -73,6 +73,22 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     /** Collapsible bottom Console Mixer dock on wide / DeX / Fold unfolded screens. */
     var showBottomMixer: Boolean by mutableStateOf(false)
 
+    /** Collapsible bottom Lyrics & Notes dock (resizes arrangement viewport). */
+    var showLyricsDock: Boolean by mutableStateOf(false)
+    var lyricsDockHeightDp: Float by mutableStateOf(210f)
+
+    /** True while the FX browser is open so minimized window docks auto-hide cleanly. */
+    var browsingEffects: Boolean by mutableStateOf(false)
+
+    /** Optional volume automation curve overlay on arrangement clip waveforms. */
+    var showAutoOverlay: Boolean by mutableStateOf(true)
+
+    /** When true, moving a clip also moves track automation points inside that clip span. */
+    var autoFollowsClips: Boolean by mutableStateOf(false)
+
+    /** Track IDs whose non-destructive Take Lanes & Comping drawer is expanded. */
+    var openTakeLanes: Set<Int> by mutableStateOf(emptySet())
+
     /** Resizable DeX / Fold workspace dimensions (in dp). */
     var panelWidthDp: Float by mutableStateOf(286f)
     var bottomMixerHeightDp: Float by mutableStateOf(308f)

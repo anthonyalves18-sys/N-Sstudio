@@ -122,7 +122,7 @@ internal fun desktopKeys(
                 }
             }
             !it.isCtrlPressed && !it.isAltPressed -> when (it.key) {
-                Key.R -> c.toggleRecord()
+                Key.R -> if (it.isShiftPressed) c.quickRetake() else c.toggleRecord()
                 Key.C -> c.setClick(!c.clickEnabled)
                 Key.L -> {
                     val s = c.song
@@ -130,8 +130,9 @@ internal fun desktopKeys(
                 }
                 Key.MoveHome -> {
                     tl?.follow = true
-                    c.seek(0)
-                    tl?.originFrame = 0
+                    val target = c.smartRewind()
+                    if (target == 0L) tl?.originFrame = 0L
+                    else if (tl?.isOffscreen(target) == true) tl.showFrame(target)
                 }
                 Key.One -> ui?.let { u -> u.mode = SongMode.Tracks }
                 Key.Two -> ui?.let { u -> u.mode = SongMode.Mix }
@@ -252,8 +253,17 @@ internal fun DesktopMenu(
                             }
                             else -> {
                                 SongMode.entries.forEach { m -> item(m.name) { ui.mode = m } }
+                                item(if (ui.showLyricsDock) "Hide Lyrics & Notes" else "Show Lyrics & Notes") {
+                                    ui.showLyricsDock = !ui.showLyricsDock
+                                }
                                 item(if (ui.showBottomMixer) "Hide Docked Mixer" else "Show Docked Mixer") {
                                     ui.showBottomMixer = !ui.showBottomMixer
+                                }
+                                item(if (ui.showAutoOverlay) "Automation overlay: ON" else "Automation overlay: OFF") {
+                                    ui.showAutoOverlay = !ui.showAutoOverlay
+                                }
+                                item(if (ui.autoFollowsClips) "Automation follows clips: ON" else "Automation follows clips: OFF") {
+                                    ui.autoFollowsClips = !ui.autoFollowsClips
                                 }
                                 item("Track height   " + listOf("S", "M", "L")[ui.laneSize]) {
                                     ui.laneSize = (ui.laneSize + 1) % 3
@@ -308,6 +318,15 @@ internal fun DesktopMenu(
                         maxLines = 1,
                     )
                 }
+                AppButton(
+                    "Lyrics",
+                    onClick = { ui.showLyricsDock = !ui.showLyricsDock },
+                    filled = ui.showLyricsDock,
+                    accent = if (ui.showLyricsDock) Ceramic.cyan else Ceramic.porcelain,
+                    height = 20.dp,
+                    fontSize = 10.sp,
+                    padding = 6.dp,
+                )
                 if (wide) {
                     AppButton(
                         "Dock",

@@ -857,6 +857,83 @@ static void testAudition() {
     std::remove(b);
 }
 
+static void testLevelMatchedAudition() {
+    auto& host = EffectHost::instance();
+    const int sr = 48000;
+    const int frames = sr * 2;
+    // Build a hot +9 dB low-shelf EQ on 100 Hz tone -> output is ~+8.5 dB louder than dry.
+    std::unique_ptr<EffectChain> chain(
+        host.buildChain({"builtin:paw_eq3"}, {{9.0f, 0.0f, 1000.0f, 0.0f}}, {}, {}, sr, 256));
+    check(chain != nullptr, "level-match: built EQ chain");
+    if (!chain) return;
+
+    std::vector<float> dry(frames * 2);
+    for (int i = 0; i < frames; ++i) {
+        const float s = 0.20f * std::sin(2.0f * 3.14159265f * 100.0f * i / sr);
+        dry[2 * i] = s;
+        dry[2 * i + 1] = s;
+    }
+    auto measureRms = [](const std::vector<float>& buf, int from, int to) {
+        double acc = 0.0;
+        for (int i = from; i < to; ++i) acc += double(buf[2 * i]) * buf[2 * i];
+        return std::sqrt(acc / std::max(1, to - from));
+    };
+
+    // Unmatched processed RMS should be clearly louder (> +6 dB) than dry.
+    std::vector<float> rawOut = dry;
+    for (int off = 0; off < frames; off += 256)
+        chain->process(rawOut.data() + off * 2, std::min(256, frames - off));
+    const double dryRms = measureRms(dry, sr, frames);
+    const double rawRms = measureRms(rawOut, sr, frames);
+    const double rawDiffDb = 20.0 * std::log10(rawRms / dryRms);
+    check(rawDiffDb > 6.0, "level-match: unmatched +9 dB EQ boosts tone (+" + std::to_string(rawDiffDb) + " dB)");
+
+    // Enable Level Match: processed RMS settles to match dry RMS within 0.8 dB.
+    chain->setUnitLevelMatch(0, true);
+    std::vector<float> matchedOut = dry;
+    for (int off = 0; off < frames; off += 256)
+        chain->process(matchedOut.data() + off * 2, std::min(256, frames - off));
+    const double matchedRms = measureRms(matchedOut, sr, frames);
+    const double matchedErrDb = std::fabs(20.0 * std::log10(matchedRms / dryRms));
+    const float reportedDb = chain->unitLevelMatchDb(0);
+    check(matchedErrDb < 0.8, "level-match: compensated output matches dry RMS (err " + std::to_string(matchedErrDb) + " dB)");
+    check(reportedDb < -5.0f && reportedDb >= -12.1f, "level-match: reports bounded negative dB compensation (" + std::to_string(reportedDb) + " dB)");
+
+    // Silence safety: feeding silence never produces NaN/Inf or runaway boost (check after 50 ms EQ tail).
+    std::vector<float> silence(sr * 2, 0.0f);
+    for (int off = 0; off < sr; off += 256)
+        chain->process(silence.data() + off * 2, std::min(256, sr - off));
+    bool allFiniteZero = true;
+    for (size_t i = 0; i < silence.size(); ++i) {
+        if (!std::isfinite(silence[i])) { allFiniteZero = false; break; }
+        if (i >= static_cast<size_t>(sr / 10) * 2 && std::fabs(silence[i]) > 1e-5f) {
+            allFiniteZero = false;
+            break;
+        }
+    }
+    check(allFiniteZero, "level-match: silence stays finite and quiet with no runaway gain");
+
+    // Hard ±12 dB clamp: +24 dB boost never exceeds -12.0 dB compensation.
+    std::unique_ptr<EffectChain> extreme(
+        host.buildChain({"builtin:paw_eq3"}, {{24.0f, 0.0f, 1000.0f, 0.0f}}, {}, {}, sr, 256));
+    extreme->setUnitLevelMatch(0, true);
+    std::vector<float> extBuf = dry;
+    for (int off = 0; off < frames; off += 256)
+        extreme->process(extBuf.data() + off * 2, std::min(256, frames - off));
+    const float clampedDb = extreme->unitLevelMatchDb(0);
+    check(clampedDb >= -12.1f && clampedDb <= -11.5f,
+          "level-match: hard -12 dB bound enforced on +24 dB boost (" + std::to_string(clampedDb) + " dB)");
+
+    // Disabling level match cleanly restores full uncompensated output and resets readout to 0 dB.
+    chain->setUnitLevelMatch(0, false);
+    std::vector<float> restoredOut = dry;
+    for (int off = 0; off < frames; off += 256)
+        chain->process(restoredOut.data() + off * 2, std::min(256, frames - off));
+    const double restoredRms = measureRms(restoredOut, sr, frames);
+    check(std::fabs(restoredRms - rawRms) < 1e-3 && chain->unitLevelMatchDb(0) == 0.0f,
+          "level-match: disabling restores exact uncompensated level and 0 dB telemetry");
+}
+
 int main() {
     testAudition();
     EffectHost::instance().scan("");
@@ -869,6 +946,7 @@ int main() {
     testRendererLifecycle();
     testPeaks();
     testEffectHost();
+    testLevelMatchedAudition();
     testChainBlockInvariance();
     testPanLaw();
     testMixdown();

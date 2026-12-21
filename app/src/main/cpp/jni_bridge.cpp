@@ -565,6 +565,16 @@ extern "C" JNIEXPORT jfloat JNICALL Java_org_paw_app_Engine_compression(
     return AudioEngine::instance().compression(gen,trackId,index);
 }
 
+extern "C" JNIEXPORT void JNICALL Java_org_paw_app_Engine_setEffectLevelMatch(
+        JNIEnv*, jobject, jlong gen, jint trackId, jint unitIdx, jboolean enabled) {
+    AudioEngine::instance().setChainUnitLevelMatch(gen, trackId, unitIdx, enabled != JNI_FALSE);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL Java_org_paw_app_Engine_effectLevelMatchDb(
+        JNIEnv*, jobject, jlong gen, jint trackId, jint index) {
+    return AudioEngine::instance().unitLevelMatchDb(gen, trackId, index);
+}
+
 extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_eqResponse(
         JNIEnv* env, jobject, jfloatArray settings, jint rate) {
     float curve[181]={};

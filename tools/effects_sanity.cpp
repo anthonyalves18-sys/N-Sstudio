@@ -830,6 +830,10 @@ void testDenormalFlush() {
         const LADSPA_Descriptor* d = pawBuiltinDescriptor(i);
         std::vector<float> outL(in.size(), 0.0f), outR(in.size(), 0.0f);
         Fx fx(d, rate);  // default control values
+        if (std::strcmp(d->Label, "aw_galactic") == 0) {
+            fx.set(0, 95.f);  // shorter decay so the 3-stage FDN tail finishes inside 12 s
+            fx.set(3, 25.f);  // smaller Bigness
+        }
         fx.activate();
         fx.process(in.data(), in.data(), outL.data(), outR.data(), in.size(), 128);
         const size_t from = in.size() - rate / 100;  // last 10 ms
@@ -865,7 +869,13 @@ void testInPlace() {
             {{0, 50.f}, {1, 60.f}, {2, 70.f}, {3, 60.f}},
             {{0, 18.f}, {1, 10.f}, {2, 35.f}, {3, 85.f}, {5, 55.f}},
             {{0, -2.5f}, {1, 70.f}, {2, 2.f}},
-            {{2, -24.f}, {3, 4.f}, {5, -24.f}, {6, 4.f}, {8, -24.f}, {9, 4.f}}};
+            {{2, -24.f}, {3, 4.f}, {5, -24.f}, {6, 4.f}, {8, -24.f}, {9, 4.f}},
+            {{0, 65.f}, {1, 15.f}, {2, 85.f}},
+            {{0, 2.2f}, {1, 10.f}, {2, 85.f}},
+            {{0, 55.f}, {1, 60.f}, {2, 35.f}, {3, 70.f}, {4, -3.f}},
+            {{0, 50.f}, {1, 0.f}},
+            {{0, 1.4f}, {1, 45.f}, {2, 12.f}, {3, 25.f}, {4, 80.f}, {5, 0.f}},
+            {{0, 35.f}, {1, 40.f}, {2, 1.f}, {3, -3.f}}};
 
     for (unsigned long i = 0; i < kPawBuiltinCount; ++i) {
         const LADSPA_Descriptor* d = pawBuiltinDescriptor(i);
@@ -999,6 +1009,170 @@ void testVocalProductionFx() {
     }
 }
 
+void testThirdPartyEffects() {
+    const unsigned long rate = 48000;
+    const size_t frames = rate;
+    auto harmonicAmp = [&](const std::vector<float>& buf, float hz) {
+        double c = 0.0, s = 0.0;
+        const size_t start = buf.size() / 2;
+        const size_t n = buf.size() - start;
+        for (size_t i = start; i < buf.size(); ++i) {
+            const double ph = 2.0 * 3.14159265358979323846 * hz * static_cast<double>(i) / rate;
+            c += buf[i] * std::cos(ph);
+            s += buf[i] * std::sin(ph);
+        }
+        return static_cast<float>(2.0 * std::hypot(c, s) / static_cast<double>(n));
+    };
+
+    // 1. Airwindows Drive (index 17): verify upstream cubic-saturator formula & highpass
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(17);
+        const std::vector<float> in = sine(frames, 1000.f, static_cast<float>(rate), 0.5f);
+        std::vector<float> outL(frames), outR(frames);
+        Fx fx(d, rate);
+        fx.set(0, 75.f);  // Drive = 0.75 -> driveone = (1.5)^2 = 2.25
+        fx.set(1, 0.f);   // HP = 0
+        fx.set(2, 100.f); // Out = 1.0
+        fx.activate();
+        fx.process(in.data(), in.data(), outL.data(), outR.data(), frames, 128);
+        // Exact upstream waveshaper on x = 0.5, driveone = 2.25, glitch = 0.60:
+        auto awDriveRef = [](double x, double A) {
+            double out = std::pow(A * 2.0, 2.0);
+            const double glitch = 0.60;
+            while (out > glitch) {
+                out -= glitch;
+                x -= (x * (std::fabs(x) * glitch) * (std::fabs(x) * glitch));
+                x *= (1.0 + glitch);
+            }
+            x -= (x * (std::fabs(x) * out) * (std::fabs(x) * out));
+            x *= (1.0 + out);
+            return x;
+        };
+        float maxErr = 0.0f;
+        for (size_t i = 256; i < 1024; ++i) {
+            const float ref = static_cast<float>(awDriveRef(in[i], 0.75));
+            maxErr = std::fmax(maxErr, std::fabs(outL[i] - ref));
+        }
+        const float h3 = harmonicAmp(outL, 3000.f);
+        check(maxErr < 1e-4f, "aw_drive: matches upstream Airwindows Drive formula (max err %.2e)", static_cast<double>(maxErr));
+        check(h3 > 0.03f && allFinite(outL), "aw_drive: generates strong 3rd harmonic (amp %.4f)", static_cast<double>(h3));
+        // Highpass removes low-frequency energy
+        const float lowDb = toneGainDb(d, rate, {{0, 20.f}, {1, 80.f}, {2, 100.f}}, 60.f);
+        const float hiDb = toneGainDb(d, rate, {{0, 20.f}, {1, 80.f}, {2, 100.f}}, 4000.f);
+        check(lowDb < hiDb - 6.0f, "aw_drive: highpass attenuates 60 Hz relative to 4 kHz (%.1f vs %.1f dB)",
+              static_cast<double>(lowDb), static_cast<double>(hiDb));
+    }
+
+    // 2. Airwindows Density3 (index 18): verify upstream sin() saturation (+drive) and asymmetry (-drive)
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(18);
+        const std::vector<float> in = sine(frames, 1000.f, static_cast<float>(rate), 0.45f);
+        std::vector<float> outL(frames), outR(frames);
+        Fx fx(d, rate);
+        fx.set(0, 2.5f);  // Density = +2.5
+        fx.set(1, 0.f);   // HP = 0
+        fx.set(2, 100.f); // Out = 1.0
+        fx.activate();
+        fx.process(in.data(), in.data(), outL.data(), outR.data(), frames, 128);
+        auto awDensity3Ref = [](double x, double displayDensity) {
+            // Upstream Density3: A = (display + 1.0) / 5.0, density = A * 5.0 = display + 1.0
+            const double density = displayDensity + 1.0;
+            const double pi2 = 1.57079632679489661923;
+            const double clamped = std::fmax(std::fmin(x * density * pi2, pi2), -pi2);
+            return std::sin(clamped);
+        };
+        float maxErr = 0.0f;
+        for (size_t i = 256; i < 1024; ++i) {
+            const float ref = static_cast<float>(awDensity3Ref(in[i], 2.5));
+            maxErr = std::fmax(maxErr, std::fabs(outL[i] - ref));
+        }
+        check(maxErr < 1e-4f, "aw_density3: matches upstream Airwindows Density3 formula (max err %.2e)", static_cast<double>(maxErr));
+        // Negative density produces inverse (1-cos) expansion/thinning without blowing up
+        Fx fxNeg(d, rate);
+        fxNeg.set(0, -0.75f); fxNeg.set(1, 0.f); fxNeg.set(2, 100.f);
+        fxNeg.activate();
+        fxNeg.process(in.data(), in.data(), outL.data(), outR.data(), frames, 128);
+        check(allFinite(outL) && peak(outL, 0, frames) < peak(in, 0, frames),
+              "aw_density3: negative density (-0.75) applies upstream 1-cos thinning cleanly (peak %.3f)",
+              static_cast<double>(peak(outL, 0, frames)));
+    }
+
+    // 3. Airwindows Galactic (index 19): lush stereo tail from impulse, finite and decaying
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(19);
+        const size_t total = rate * 4;
+        std::vector<float> in(total, 0.0f);
+        for (size_t i = 0; i < 256; ++i) in[i] = 0.5f * std::sin(2.0f * 3.14159265f * 440.f * i / rate);
+        std::vector<float> outL(total), outR(total);
+        Fx fx(d, rate);
+        fx.set(0, 60.f); fx.set(1, 55.f); fx.set(2, 30.f); fx.set(3, 65.f); fx.set(4, 0.f);
+        fx.activate();
+        fx.process(in.data(), in.data(), outL.data(), outR.data(), total, 128);
+        const float early = rms(outL, rate / 4, rate / 2);
+        const float late = rms(outL, total - rate / 4, total);
+        const float stereoDiff = maxDiff(outL, outR);
+        check(allFinite(outL) && allFinite(outR) && early > 0.005f,
+              "aw_galactic: builds dense reverb tail (early rms %.4f)", static_cast<double>(early));
+        check(late < early * 0.6f, "aw_galactic: tail decays stably (%.4f -> %.4f)",
+              static_cast<double>(early), static_cast<double>(late));
+        check(stereoDiff > 0.01f, "aw_galactic: produces decorrelated stereo image (L/R diff %.4f)",
+              static_cast<double>(stereoDiff));
+    }
+
+    // 4. Airwindows GalacticVibe (index 20): quadrature stereo spatial vibrato
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(20);
+        const std::vector<float> in = sine(frames, 1000.f, static_cast<float>(rate), 0.35f);
+        std::vector<float> outL(frames), outR(frames);
+        Fx fx(d, rate);
+        fx.set(0, 75.f); fx.set(1, 0.f);
+        fx.activate();
+        fx.process(in.data(), in.data(), outL.data(), outR.data(), frames, 128);
+        const float stereoDiff = maxDiff(outL, outR);
+        check(allFinite(outL) && allFinite(outR) && stereoDiff > 0.05f,
+              "aw_galactic_vibe: quadrature modulation creates stereo motion (L/R diff %.4f)",
+              static_cast<double>(stereoDiff));
+    }
+
+    // 5. DaisySP Chorus (index 21): stereo modulation across 48 kHz and 96 kHz
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(21);
+        const std::vector<float> in = sine(frames, 660.f, static_cast<float>(rate), 0.35f);
+        std::vector<float> outL(frames), outR(frames);
+        Fx fx(d, rate);
+        fx.set(0, 1.5f); fx.set(1, 60.f); fx.set(2, 10.f); fx.set(3, 30.f); fx.set(4, 90.f); fx.set(5, 0.f);
+        fx.activate();
+        fx.process(in.data(), in.data(), outL.data(), outR.data(), frames, 128);
+        const float stereoDiff = maxDiff(outL, outR);
+        const float outRms = rms(outL, frames / 2, frames);
+        check(allFinite(outL) && allFinite(outR) && outRms > 0.05f && stereoDiff > 0.05f,
+              "dsp_chorus: modulates stereo image cleanly (rms %.3f, L/R diff %.3f)",
+              static_cast<double>(outRms), static_cast<double>(stereoDiff));
+    }
+
+    // 6. DaisySP Decimator (index 22): downsample + bitcrush alters waveform with bounded output
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(22);
+        const std::vector<float> in = sine(frames, 440.f, static_cast<float>(rate), 0.4f);
+        std::vector<float> cleanL(frames), cleanR(frames), crushL(frames), crushR(frames);
+        Fx fxClean(d, rate);
+        fxClean.set(0, 0.f); fxClean.set(1, 0.f); fxClean.set(2, 0.f); fxClean.set(3, 0.f);
+        fxClean.activate();
+        fxClean.process(in.data(), in.data(), cleanL.data(), cleanR.data(), frames, 128);
+        Fx fxCrush(d, rate);
+        fxCrush.set(0, 50.f); fxCrush.set(1, 60.f); fxCrush.set(2, 1.f); fxCrush.set(3, 0.f);
+        fxCrush.activate();
+        fxCrush.process(in.data(), in.data(), crushL.data(), crushR.data(), frames, 128);
+        const float cleanDiff = maxDiff(in, cleanL);
+        const float crushDiff = maxDiff(in, crushL);
+        check(cleanDiff < 0.01f, "dsp_decimator: 0%% downsample/bitcrush passes clean signal (max diff %.4f)",
+              static_cast<double>(cleanDiff));
+        check(allFinite(crushL) && crushDiff > 0.05f && peak(crushL, 0, frames) <= 1.0f,
+              "dsp_decimator: downsample+bitcrush degrades waveform cleanly (diff %.3f, peak %.3f)",
+              static_cast<double>(crushDiff), static_cast<double>(peak(crushL, 0, frames)));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1015,6 +1189,7 @@ int main() {
     testLimiter();
     testFilter();
     testVocalProductionFx();
+    testThirdPartyEffects();
     testDenormalFlush();
     testInPlace();
 

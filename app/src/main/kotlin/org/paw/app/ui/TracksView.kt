@@ -131,8 +131,10 @@ internal fun TracksView(
     }
     // Prefix offsets keep viewport culling correct during the animation.
     val density=LocalDensity.current
-    val offsets = heights.mapIndexed { i,h -> h + ui.autoHeight(song.tracks[i]) }
-        .runningFold(with(density) { ui.autoHeight(song.master).toPx() }) { y,h -> y+with(density){h.roundToPx()} }
+    val offsets = heights.mapIndexed { i,h ->
+        val t = song.tracks[i]
+        h + ui.takeLanesHeight(t) + ui.autoHeight(t)
+    }.runningFold(with(density) { ui.autoHeight(song.master).toPx() }) { y,h -> y+with(density){h.roundToPx()} }
 
     Column(Modifier.fillMaxSize()) {
 
@@ -234,6 +236,7 @@ internal fun TracksView(
                                 }
                             }
                         }
+                        TakeLanes(controller, ui, track, tl, peaks, headerW)
                         Lanes(controller, ui, track, tl, headerW)
                     }
                 }
@@ -407,6 +410,19 @@ private fun TrackHeader(
                                 selectTrack(controller, ui, track.id)
                                 ui.open(SongPanel.Inspector(track.id, InspectorTab.Fx))
                                 ui.plugin = OpenFx(track.id, 0, TUNE)
+                            },
+                        )
+                    }
+                    if (!beat && track.takeLanes.isNotEmpty()) {
+                        val openTakes = track.id in ui.openTakeLanes
+                        Text(
+                            "Takes ${track.takeLanes.size}",
+                            style = MonoStyle.copy(
+                                fontSize = 9.sp,
+                                color = if (openTakes || controller.auditionTake[track.id] != null) Colors.green else Colors.accent,
+                            ),
+                            modifier = Modifier.clickable {
+                                if (openTakes) ui.openTakeLanes -= track.id else ui.openTakeLanes += track.id
                             },
                         )
                     }

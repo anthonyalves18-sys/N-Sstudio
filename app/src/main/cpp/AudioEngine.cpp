@@ -1622,3 +1622,20 @@ float AudioEngine::compression(int64_t gen, int trackId, int index) {
     auto chain = trackForParamsLocked(trackId)->chain.load(std::memory_order_acquire);
     return chain ? chain->compressorLevel(index) : 1;
 }
+
+void AudioEngine::setChainUnitLevelMatch(int64_t gen, int trackId, int unitIdx, bool enabled) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "setEffectLevelMatch")) return;
+    TrackRT* tr = trackForParamsLocked(trackId);
+    EffectChain* chain = tr->chain.load(std::memory_order_acquire);
+    if (chain) chain->setUnitLevelMatch(static_cast<size_t>(unitIdx), enabled);
+}
+
+float AudioEngine::unitLevelMatchDb(int64_t gen, int trackId, int index) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "effectLevelMatchDb")) return 0.0f;
+    EffectChain* chain = trackForParamsLocked(trackId)->chain.load(std::memory_order_acquire);
+    return chain ? chain->unitLevelMatchDb(static_cast<size_t>(index)) : 0.0f;
+}

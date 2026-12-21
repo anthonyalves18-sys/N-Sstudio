@@ -158,7 +158,56 @@ fun OptionsScreen(
             Section("Effects folder") {
                 Text(effectsPath, style = MonoDimStyle, modifier = Modifier.padding(vertical = 8.dp))
             }
+
+            ThirdPartyLicensesSection()
             Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun ThirdPartyLicensesSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val expandedState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val docIndexState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val expanded = expandedState.value
+    val docIndex = docIndexState.intValue
+    val docs = listOf(
+        "Notice" to "licenses/NOTICE.txt",
+        "Airwindows MIT" to "licenses/Airwindows-MIT.txt",
+        "DaisySP MIT" to "licenses/DaisySP-MIT.txt",
+    )
+    val content = androidx.compose.runtime.remember(expanded, docIndex) {
+        if (!expanded) ""
+        else runCatching {
+            context.assets.open(docs[docIndex].second).bufferedReader().use { it.readText().trim() }
+        }.getOrElse { "See bundled assets/${docs[docIndex].second}." }
+    }
+    Section("Third-Party Acknowledgments") {
+        SettingRow("Open-source DSP & libraries") {
+            AppButton(
+                label = if (expanded) "Hide Licenses" else "View Licenses",
+                onClick = { expandedState.value = !expanded },
+                filled = expanded,
+            )
+        }
+        Text(
+            "Includes upstream MIT DSP from Airwindows (Drive, Density3, Galactic, GalacticVibe) and DaisySP (Chorus, Decimator), plus Signalsmith, SwiftF0, and aubio.",
+            style = DimStyle,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        if (expanded) {
+            Segmented(
+                options = docs.map { it.first },
+                selected = docIndex,
+                onSelect = { docIndexState.intValue = it },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            )
+            Text(
+                content,
+                style = MonoDimStyle,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            )
         }
     }
 }

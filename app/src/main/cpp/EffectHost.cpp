@@ -197,9 +197,10 @@ EffectChain* EffectHost::buildChain(const std::vector<std::string>& ids,
     auto chain = std::make_unique<EffectChain>();
     chain->mMaxFrames = maxFrames;
     // ~15 ms control smoothing regardless of sample rate.
-    chain->mCtlCoef =
-            1.0f - std::exp(-static_cast<float>(EffectChain::kCtlBlock) /
-                            (0.015f * static_cast<float>(sampleRate > 0 ? sampleRate : 48000)));
+    const float sr = static_cast<float>(sampleRate > 0 ? sampleRate : 48000);
+    chain->mCtlCoef = 1.0f - std::exp(-static_cast<float>(EffectChain::kCtlBlock) / (0.015f * sr));
+    chain->mRmsCoef = 1.0f - std::exp(-1.0f / (0.300f * sr));
+    chain->mMatchGainCoef = 1.0f - std::exp(-1.0f / (0.050f * sr));
     for (int c = 0; c < 2; ++c) {
         chain->mBufA[c].assign(static_cast<size_t>(maxFrames), 0.0f);
         chain->mBufB[c].assign(static_cast<size_t>(maxFrames), 0.0f);
@@ -304,6 +305,24 @@ void EffectChain::setUnitState(size_t unitIdx, bool bypass, float mix) {
     unit.wetTarget.store(bypass ? 0.0f : clamped, std::memory_order_relaxed);
 }
 
+void EffectChain::setUnitLevelMatch(size_t unitIdx, bool enabled) {
+    auto slot = std::find_if(mUnits.begin(), mUnits.end(),
+                             [unitIdx](const auto& u) { return u->sourceIndex == unitIdx; });
+    if (slot == mUnits.end()) return;
+    EffectUnit& unit = **slot;
+    unit.levelMatch.store(enabled, std::memory_order_relaxed);
+    if (!enabled) unit.levelMatchDb.store(0.0f, std::memory_order_relaxed);
+}
+
+float EffectChain::unitLevelMatchDb(size_t sourceIndex) const {
+    for (const auto& u : mUnits) {
+        if (u->sourceIndex == sourceIndex) {
+            return u->levelMatchDb.load(std::memory_order_relaxed);
+        }
+    }
+    return 0.0f;
+}
+
 void EffectChain::clearOverrides() {
     for (auto& u : mUnits) {
         u->mixOverride = -1;
@@ -384,11 +403,23 @@ void EffectChain::process(float* stereoInterleaved, int frames, int64_t timeline
     for (auto& unitPtr : mUnits) {
         EffectUnit& unit = *unitPtr;
 
+        const bool matchOn = unit.levelMatch.load(std::memory_order_relaxed);
+        const bool matchActive = matchOn || std::fabs(unit.matchGain - 1.0f) > 1e-4f;
+
         // Keep delay and reverb state moving through automated dry sections.
         // Explicit bypass and static dry inserts retain the legacy fast path.
         if ((unit.mixOverride < 0 || unit.bypass.load(std::memory_order_relaxed)) &&
             unit.wetGoal() <= 0.0f && unit.wet < 1e-3f) {
             unit.wet = 0.0f;
+            if (matchActive) {
+                // Smoothly relax compensation back to unity when bypassed so dry passes untouched.
+                unit.matchTargetGain = 1.0f;
+                for (int i = 0; i < frames; ++i) {
+                    unit.matchGain += mMatchGainCoef * (1.0f - unit.matchGain);
+                }
+                if (std::fabs(unit.matchGain - 1.0f) < 1e-4f) unit.matchGain = 1.0f;
+                unit.levelMatchDb.store(0.0f, std::memory_order_relaxed);
+            }
             continue;
         }
 
@@ -433,6 +464,43 @@ void EffectChain::process(float* stereoInterleaved, int frames, int64_t timeline
                     }
                 }
             }
+        }
+        // Optional runtime-only level-matched audition: matches processed output RMS to
+        // dry input RMS (silence-gated at -60 dBFS, bounded ±12 dB, ~50 ms smoothed).
+        if (matchActive) {
+            constexpr float kSilenceMeanSq = 1e-6f;     // -60 dBFS RMS gate
+            constexpr float kDeepSilenceSq = 1e-7f;     // -70 dBFS decay back to unity
+            constexpr float kMinGain = 0.25118864f;     // -12 dB
+            constexpr float kMaxGain = 3.9810717f;      // +12 dB
+            const bool activeNow = matchOn && unit.wet > 1e-3f;
+            for (int i = 0; i < frames; ++i) {
+                const float dL = src[0][i], dR = src[1][i];
+                const float wL = dst[0][i], wR = dst[1][i];
+                const float dryP = 0.5f * (dL * dL + dR * dR);
+                const float wetP = 0.5f * (wL * wL + wR * wR);
+                if (std::isfinite(dryP)) unit.dryMeanSq += mRmsCoef * (dryP - unit.dryMeanSq);
+                if (std::isfinite(wetP)) unit.wetMeanSq += mRmsCoef * (wetP - unit.wetMeanSq);
+                if (unit.dryMeanSq < 1e-20f) unit.dryMeanSq = 0.0f;
+                if (unit.wetMeanSq < 1e-20f) unit.wetMeanSq = 0.0f;
+                if (activeNow) {
+                    if (unit.dryMeanSq > kSilenceMeanSq && unit.wetMeanSq > kSilenceMeanSq) {
+                        const float ratio = std::sqrt(unit.dryMeanSq / unit.wetMeanSq);
+                        unit.matchTargetGain = std::clamp(ratio, kMinGain, kMaxGain);
+                    } else if (unit.dryMeanSq < kDeepSilenceSq && unit.wetMeanSq < kDeepSilenceSq) {
+                        unit.matchTargetGain += mRmsCoef * (1.0f - unit.matchTargetGain);
+                    }
+                } else {
+                    unit.matchTargetGain = 1.0f;
+                }
+                unit.matchGain += mMatchGainCoef * (unit.matchTargetGain - unit.matchGain);
+                dst[0][i] = wL * unit.matchGain;
+                dst[1][i] = wR * unit.matchGain;
+            }
+            if (!matchOn && std::fabs(unit.matchGain - 1.0f) < 1e-4f) unit.matchGain = 1.0f;
+            const float db = activeNow
+                    ? 20.0f * std::log10(std::max(unit.matchGain, 1e-6f))
+                    : 0.0f;
+            unit.levelMatchDb.store(std::isfinite(db) ? db : 0.0f, std::memory_order_relaxed);
         }
         std::swap(src[0], dst[0]);
         std::swap(src[1], dst[1]);

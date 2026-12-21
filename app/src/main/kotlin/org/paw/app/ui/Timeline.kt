@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -189,6 +190,8 @@ private sealed interface RulerMode {
     object Undecided : RulerMode
     object Pan : RulerMode
     object Pinch : RulerMode
+    /** Directly grabbing and dragging the playhead handle on the ruler. */
+    data class ScrubPlayhead(val startFrame: Long) : RulerMode
     /** Long-press-and-drag paints a fresh loop region. */
     data class Mark(val anchor: Long) : RulerMode
     /** Dragging one edge of the existing region. */
@@ -197,9 +200,10 @@ private sealed interface RulerMode {
 
 /**
  * The ruler over the lanes, in bars (or seconds when the clock reads time).
- * Tap seeks and brings follow back, drag pans, pinch zooms. Drag a loop tab
- * to move that edge, or hold anywhere and drag to paint a new region; both
- * land on the snap grid. The ✕ beside the right tab clears the region.
+ * Tap seeks and brings follow back, grab the playhead handle to scrub with
+ * edge scrolling and live timestamp display, drag pans, pinch zooms. Drag a
+ * loop tab to move that edge, or hold anywhere and drag to paint a new region;
+ * both land on the snap grid. The ✕ beside the right tab clears the region.
  */
 @Composable
 fun Ruler(
@@ -213,10 +217,46 @@ fun Ruler(
     val labels = remember { HashMap<String, TextLayoutResult>() }
     val density = LocalDensity.current
     val edgeGrabPx = with(density) { 22.dp.toPx() }
+    val playheadGrabPx = with(density) { 26.dp.toPx() }
+    val edgeScrollZonePx = with(density) { 36.dp.toPx() }
     // Loop-drag preview; committed on release.
     var loopDrag by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    // Live playhead scrub state (frame + pointer X for edge scrolling & readout).
+    var playheadScrub by remember { mutableStateOf<Long?>(null) }
+    var scrubPointerX by remember { mutableStateOf<Float?>(null) }
+    var rulerWidthPx by remember { mutableFloatStateOf(0f) }
+
+    // Continuous edge scrolling while dragging the playhead near either edge.
+    androidx.compose.runtime.LaunchedEffect(playheadScrub != null) {
+        if (playheadScrub == null) return@LaunchedEffect
+        while (playheadScrub != null) {
+            val px = scrubPointerX
+            val w = rulerWidthPx
+            if (px != null && w > 0f && !controller.status.recording && !controller.status.recPending) {
+                val scrollDx = when {
+                    px < edgeScrollZonePx -> {
+                        val t = ((edgeScrollZonePx - px) / edgeScrollZonePx).coerceIn(0f, 1f)
+                        (6f + 22f * t * t)
+                    }
+                    px > w - edgeScrollZonePx -> {
+                        val t = ((px - (w - edgeScrollZonePx)) / edgeScrollZonePx).coerceIn(0f, 1f)
+                        -(6f + 22f * t * t)
+                    }
+                    else -> 0f
+                }
+                if (scrollDx != 0f) {
+                    tl.pan(scrollDx)
+                    val nextFrame = tl.frameAt(px.coerceIn(0f, w)).coerceAtLeast(0L)
+                    playheadScrub = nextFrame
+                    controller.seek(nextFrame, updateReturnPoint = false)
+                }
+            }
+            kotlinx.coroutines.delay(16L)
+        }
+    }
 
     BoxWithConstraints(modifier.clipToBounds()) {
+        rulerWidthPx = constraints.maxWidth.toFloat()
         Canvas(
             Modifier
                 .fillMaxSize()
@@ -230,11 +270,15 @@ fun Ruler(
                         var mode: RulerMode = RulerMode.Undecided
                         val s = controller.song
                         fun snapped(x: Float) = s.snapFrame(tl.frameAt(x).coerceAtLeast(0), ui.snap)
+                        val recordingLocked = controller.status.recording || controller.status.recPending
+                        val playheadPx = tl.pxOf(controller.playheadFrame)
+                        val nearPlayhead = !recordingLocked && kotlin.math.abs(down.position.x - playheadPx) <= playheadGrabPx
+
                         // A finger near a loop edge grabs it once it moves or
                         // holds; a plain tap there still seeks, since the
                         // loop start is just where a musician seeks to.
                         var edge: RulerMode.Edge? = null
-                        if (s.loopEnd > s.loopStart) {
+                        if (!nearPlayhead && s.loopEnd > s.loopStart) {
                             val dl = kotlin.math.abs(down.position.x - tl.pxOf(s.loopStart))
                             val dr = kotlin.math.abs(down.position.x - tl.pxOf(s.loopEnd))
                             if (dl < edgeGrabPx && dl <= dr) {
@@ -249,11 +293,12 @@ fun Ruler(
                             loopDrag = if (e.left) f to e.otherEdge else e.otherEdge to f
                         }
                         val pressStart = down.uptimeMillis
+                        var scrubAccumFrames = controller.playheadFrame.toDouble()
 
                         while (true) {
                             // Undecided fingers race the long-press clock: the
                             // timeout firing with no movement paints a loop.
-                            val event = if (mode is RulerMode.Undecided) {
+                            val event = if (mode is RulerMode.Undecided && !nearPlayhead) {
                                 val left = pressStart + longPressMs - android.os.SystemClock.uptimeMillis()
                                 withTimeoutOrNull(left.coerceAtLeast(1L)) { awaitPointerEvent() }
                             } else {
@@ -275,8 +320,17 @@ fun Ruler(
                                 val region = loopDrag?.let { (a, b) -> minOf(a, b) to maxOf(a, b) }
                                 when (mode) {
                                     is RulerMode.Undecided -> {
-                                        controller.seek(tl.frameAt(down.position.x))
-                                        tl.follow = true
+                                        if (!controller.status.recording && !controller.status.recPending) {
+                                            controller.seek(tl.frameAt(down.position.x), updateReturnPoint = true)
+                                            tl.follow = true
+                                        }
+                                    }
+                                    is RulerMode.ScrubPlayhead -> {
+                                        val finalFrame = playheadScrub ?: controller.playheadFrame
+                                        if (!controller.status.recording && !controller.status.recPending) {
+                                            controller.seek(finalFrame, updateReturnPoint = true)
+                                            tl.follow = true
+                                        }
                                     }
                                     is RulerMode.Mark -> region?.let { (lo, hi) ->
                                         // A hold without a drag marks nothing.
@@ -293,6 +347,8 @@ fun Ruler(
                                     else -> {}
                                 }
                                 loopDrag = null
+                                playheadScrub = null
+                                scrubPointerX = null
                                 break
                             }
 
@@ -315,13 +371,41 @@ fun Ruler(
                                 is RulerMode.Undecided -> {
                                     acc += delta
                                     if (acc.getDistance() > slop) {
-                                        val e = edge
-                                        if (e != null) {
+                                        if (nearPlayhead && !controller.status.recording && !controller.status.recPending) {
                                             change.consume()
-                                            grab(e, x)
+                                            mode = RulerMode.ScrubPlayhead(controller.playheadFrame)
+                                            releaseFollow(tl, controller)
+                                            val f = tl.frameAt(x).coerceAtLeast(0L)
+                                            scrubAccumFrames = f.toDouble()
+                                            playheadScrub = f
+                                            scrubPointerX = x
+                                            controller.seek(f, updateReturnPoint = false)
                                         } else {
-                                            mode = RulerMode.Pan
+                                            val e = edge
+                                            if (e != null) {
+                                                change.consume()
+                                                grab(e, x)
+                                            } else {
+                                                mode = RulerMode.Pan
+                                            }
                                         }
+                                    }
+                                }
+                                is RulerMode.ScrubPlayhead -> {
+                                    change.consume()
+                                    if (!controller.status.recording && !controller.status.recPending) {
+                                        val fine = event.keyboardModifiers.isShiftPressed
+                                        val f = if (fine) {
+                                            scrubAccumFrames = (scrubAccumFrames + delta.x * tl.framesPerPx * 0.2).coerceAtLeast(0.0)
+                                            scrubAccumFrames.toLong()
+                                        } else {
+                                            val direct = tl.frameAt(x).coerceAtLeast(0L)
+                                            scrubAccumFrames = direct.toDouble()
+                                            direct
+                                        }
+                                        playheadScrub = f
+                                        scrubPointerX = x
+                                        controller.seek(f, updateReturnPoint = false)
                                     }
                                 }
                                 is RulerMode.Pan -> {
@@ -412,11 +496,81 @@ fun Ruler(
                 }
             }
             drawLine(Colors.line, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f))
-            val px = tl.pxOf(controller.playheadFrame)
-            if (px in 0f..size.width) {
-                drawLine(Colors.accent, Offset(px, 0f), Offset(px, size.height), strokeWidth = 3f)
-                val w = 5.dp.toPx()
-                drawRect(Colors.accent, Offset(px - w, 0f), Size(2 * w, 4.dp.toPx()))
+
+            // Subtle Smart Rewind return-point marker on ruler when > 0
+            val retFrame = controller.returnPointFrame
+            if (retFrame > 0L) {
+                val rx = tl.pxOf(retFrame)
+                if (rx in 0f..size.width) {
+                    val d = 4.dp.toPx()
+                    val cy = size.height - d - 1f
+                    val diamond = Path().apply {
+                        moveTo(rx, cy - d)
+                        lineTo(rx + d, cy)
+                        lineTo(rx, cy + d)
+                        lineTo(rx - d, cy)
+                        close()
+                    }
+                    drawPath(diamond, Colors.warn.copy(alpha = 0.85f), style = Stroke(1.3.dp.toPx()))
+                }
+            }
+
+            // Draggable playhead with sculpted desktop touch handle
+            val activeFrame = playheadScrub ?: controller.playheadFrame
+            val px = tl.pxOf(activeFrame)
+            if (px in -10f..(size.width + 10f)) {
+                val handleColor = when {
+                    controller.status.recording -> Colors.red
+                    playheadScrub != null -> Ceramic.amber
+                    else -> Colors.accent
+                }
+                drawLine(handleColor, Offset(px, 0f), Offset(px, size.height), strokeWidth = 2.5f)
+                val hw = 7.dp.toPx()
+                val hh = 11.dp.toPx()
+                val tipY = 16.dp.toPx().coerceAtMost(size.height - 1f)
+                val shield = Path().apply {
+                    moveTo(px - hw, 0f)
+                    lineTo(px + hw, 0f)
+                    lineTo(px + hw, hh)
+                    lineTo(px, tipY)
+                    lineTo(px - hw, hh)
+                    close()
+                }
+                drawPath(shield, handleColor)
+                // Tactile grip notch inside the handle
+                drawLine(
+                    Colors.well.copy(alpha = 0.7f),
+                    Offset(px, 3.dp.toPx()),
+                    Offset(px, 9.dp.toPx()),
+                    strokeWidth = 1.4.dp.toPx(),
+                )
+            }
+        }
+
+        // Live timestamp pill while dragging the playhead
+        playheadScrub?.let { frame ->
+            val scrubPx = tl.pxOf(frame)
+            val stamp = formatTime(frame, song.sampleRate)
+            val pillW = 92.dp
+            val pillPx = with(density) { pillW.toPx() }
+            val xPos = (scrubPx + 12f).let { right ->
+                if (right + pillPx > constraints.maxWidth) (scrubPx - pillPx - 12f).coerceAtLeast(2f)
+                else right.coerceAtLeast(2f)
+            }
+            Box(
+                Modifier
+                    .offset { IntOffset(xPos.toInt(), 2) }
+                    .width(pillW)
+                    .background(Ceramic.graphite, androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
+                    .border(1.dp, Ceramic.amber, androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.material3.Text(
+                    stamp,
+                    style = MonoStyle.copy(color = Ceramic.porcelain, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                )
             }
         }
 
@@ -859,7 +1013,7 @@ fun ClipLane(
                         val m = dragMode ?: return
                         val to = snappedTarget(m, dragDeltaFrames, controller.song, ui.snap)
                         when (m) {
-                            is DragMode.Move -> controller.moveClip(track.id, m.clip.id, to)
+                            is DragMode.Move -> controller.moveClip(track.id, m.clip.id, to, followAutomation = ui.autoFollowsClips)
                             is DragMode.TrimL -> controller.trimClipLeft(track.id, m.clip.id, to)
                             is DragMode.TrimR -> controller.trimClipRight(track.id, m.clip.id, to)
                             is DragMode.FadeL -> controller.setClipFades(track.id, m.clip.id, to, m.clip.fadeOut)
@@ -1085,6 +1239,42 @@ fun ClipLane(
                     size = Size(x1 - x0, size.height - 6f),
                     style = Stroke(1.5f),
                 )
+            }
+        }
+
+        // Optional non-intrusive volume automation curve overlay on track waveforms.
+        if (ui.showAutoOverlay) {
+            val volLane = track.automation.firstOrNull {
+                it.kind == org.paw.app.model.AUTO_GAIN && !it.bypass && it.points.isNotEmpty()
+            }
+            if (volLane != null && size.width > 4f && size.height > 8f) {
+                val pad = 5.dp.toPx()
+                val usableH = (size.height - 2f * pad).coerceAtLeast(1f)
+                fun volY(g: Float): Float {
+                    val db = if (g <= 1e-5f) -60f else (20f * kotlin.math.log10(g)).coerceIn(-60f, 12.0412f)
+                    val norm = ((db + 60f) / 72.0412f).coerceIn(0f, 1f)
+                    return pad + (1f - norm) * usableH
+                }
+                val autoPath = Path()
+                var started = false
+                val step = 4
+                for (x in 0..size.width.toInt() step step) {
+                    val g = volLane.evaluate(tl.frameAt(x.toFloat())) ?: track.gain
+                    val y = volY(g)
+                    if (!started) {
+                        autoPath.moveTo(x.toFloat(), y)
+                        started = true
+                    } else {
+                        autoPath.lineTo(x.toFloat(), y)
+                    }
+                }
+                drawPath(autoPath, Colors.warn.copy(alpha = 0.78f), style = Stroke(1.6.dp.toPx()))
+                for (pt in volLane.points) {
+                    val pxPt = tl.pxOf(pt.frame)
+                    if (pxPt in 0f..size.width) {
+                        drawCircle(Colors.warn, 2.8.dp.toPx(), Offset(pxPt, volY(pt.value)))
+                    }
+                }
             }
         }
 

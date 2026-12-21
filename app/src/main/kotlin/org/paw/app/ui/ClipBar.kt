@@ -355,7 +355,28 @@ private fun ClipGainEditor(c: SongController, ui: SongUi, trackId: Int, clip: Cl
             StudioInput("End (s)", until) { until = it }
             Text("Range offsets add to clip gain. Edges ramp over up to 5 ms.", style = DimStyle)
         }
-        StudioInput(if (region) "Offset (dB)" else "Gain (dB)", level) { level = it }
+        var keypadOpen by remember { mutableStateOf(false) }
+        if (keypadOpen) {
+            val initVal = parseFx(level, -36f, 18f, false) ?: if (region) 0f else clip.gainDb
+            NumericParameterEditor(
+                title = if (region) "Range Offset" else "Clip Gain",
+                subtitle = "Pre-FX",
+                initial = initVal,
+                min = -36f,
+                max = 18f,
+                defaultValue = 0f,
+                unit = "dB",
+                integer = false,
+                onDismiss = { keypadOpen = false },
+                onApply = { db -> level = formatNumericDisplay(db, false, "dB") },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
+                StudioInput(if (region) "Offset (dB)" else "Gain (dB)", level) { level = it }
+            }
+            KeyCap("Keypad") { keypadOpen = true }
+        }
         val a = from.secondsFrame(rate)
         val b = until.secondsFrame(rate)
         val db = parseFx(level,-36f,18f,false)

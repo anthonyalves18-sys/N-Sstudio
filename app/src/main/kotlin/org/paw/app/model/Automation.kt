@@ -204,3 +204,106 @@ internal fun Track.renderLanes() = automation.filter {
         effects.getOrNull(it.slot)?.let { fx -> fx.pluginId != "builtin:nos_tune" &&
             (it.kind == AUTO_FX_WET || it.port in fx.values.indices) } == true)
 }
+
+/**
+ * Ramer-Douglas-Peucker simplification for freehand-drawn or live-recorded automation passes.
+ * Preserves endpoints, Curve.Hold transitions, and curve geometry within [valueTolerance].
+ */
+fun simplifyAutoPoints(
+    points: List<AutoPoint>,
+    valueTolerance: Float,
+    minFrameGap: Long = 240L,
+): List<AutoPoint> {
+    if (points.size <= 2) return points.sortedBy { it.frame }
+    val sorted = points.sortedBy { it.frame }
+    // First coalesce points closer than minFrameGap (keeping the latest value).
+    val coalesced = ArrayList<AutoPoint>(sorted.size)
+    for (pt in sorted) {
+        if (coalesced.isNotEmpty() && pt.frame - coalesced.last().frame < minFrameGap && coalesced.last().curve != Curve.Hold) {
+            coalesced[coalesced.lastIndex] = pt
+        } else {
+            coalesced.add(pt)
+        }
+    }
+    if (coalesced.size <= 2) return coalesced
+    val tol = valueTolerance.coerceAtLeast(1e-5f)
+
+    fun rdp(startIdx: Int, endIdx: Int, out: MutableList<AutoPoint>) {
+        if (endIdx <= startIdx + 1) return
+        val a = coalesced[startIdx]
+        val b = coalesced[endIdx]
+        val span = (b.frame - a.frame).coerceAtLeast(1L).toDouble()
+        var maxErr = -1.0
+        var split = -1
+        for (i in (startIdx + 1) until endIdx) {
+            val p = coalesced[i]
+            if (p.curve == Curve.Hold) {
+                split = i
+                maxErr = Double.POSITIVE_INFINITY
+                break
+            }
+            val t = (p.frame - a.frame).toDouble() / span
+            val interp = a.value + (b.value - a.value) * t
+            val err = abs(p.value - interp)
+            if (err > maxErr) {
+                maxErr = err
+                split = i
+            }
+        }
+        if (split >= 0 && maxErr > tol) {
+            rdp(startIdx, split, out)
+            out.add(coalesced[split])
+            rdp(split, endIdx, out)
+        }
+    }
+
+    val kept = ArrayList<AutoPoint>(coalesced.size)
+    kept.add(coalesced.first())
+    rdp(0, coalesced.lastIndex, kept)
+    kept.add(coalesced.last())
+    return kept
+}
+
+/**
+ * Punches a clean fade from [fromValue] to [toValue] across [start]..[end] without
+ * disturbing automation outside the range.
+ */
+internal fun AutoLane.applyFade(
+    start: Long,
+    end: Long,
+    fromValue: Float,
+    toValue: Float,
+    base: Float,
+    curve: Curve = Curve.Smooth,
+): AutoLane {
+    val s = start.coerceAtLeast(0L)
+    val e = end.coerceAtLeast(s + 1L)
+    val replacement = listOf(
+        AutoPoint(s, fromValue, curve),
+        AutoPoint(e, toValue, Curve.Linear),
+    )
+    val left = if (s > 0L) cut(s - 1L, base) else this
+    val bounded = left.cut(e + 1L, base)
+    val guards = if (s == 0L) emptyList() else listOf(AutoPoint(s - 1L, evaluate(s - 1L) ?: base, Curve.Hold))
+    return bounded.clearRange(s, e).insert(guards + replacement)
+}
+
+/**
+ * Shifts every automation point inside [oldStart, oldEnd] by [deltaFrames] when a clip moves
+ * with "automation follows clips" enabled.
+ */
+fun List<AutoLane>.shiftAutomationRange(oldStart: Long, oldEnd: Long, deltaFrames: Long): List<AutoLane> {
+    if (deltaFrames == 0L || oldEnd <= oldStart) return this
+    return map { lane ->
+        val (inside, outside) = lane.points.partition { it.frame in oldStart..oldEnd }
+        if (inside.isEmpty()) lane
+        else {
+            val shifted = inside.map { it.copy(frame = (it.frame + deltaFrames).coerceAtLeast(0L)) }
+            val destStart = (oldStart + deltaFrames).coerceAtLeast(0L)
+            val destEnd = (oldEnd + deltaFrames).coerceAtLeast(destStart)
+            val cleanedOutside = outside.filterNot { it.frame in destStart..destEnd }
+            lane.copy(points = (cleanedOutside + shifted).associateBy { it.frame }.values.sortedBy { it.frame })
+        }
+    }
+}
+

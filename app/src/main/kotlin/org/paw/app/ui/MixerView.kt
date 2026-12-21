@@ -316,41 +316,42 @@ private fun ConsoleStrip(
     )
 
     if (editGain) {
-        NumericEntryDialog(
-            title = "${track.name} · Gain (dB)",
-            initial = if (track.gain <= 0f) "-60.0" else "%.1f".format(20f * log10(track.gain)),
-            hint = "-60.0 to +12.0 dB",
+        val initialDb = if (track.gain <= 0f) -60f else (20f * log10(track.gain)).coerceIn(-60f, 12f)
+        fun dbToLinear(db: Float): Float = if (db <= -59.9f) 0f else 10f.pow(db.coerceIn(-60f, 12f) / 20f)
+        NumericParameterEditor(
+            title = "Channel Gain",
+            subtitle = track.name,
+            initial = initialDb,
+            min = -60f,
+            max = 12f,
+            defaultValue = 0f,
+            unit = "dB",
+            integer = false,
+            logarithmic = false,
+            onPreview = { db -> controller.previewTrackGain(track.id, dbToLinear(db)) },
             onDismiss = { editGain = false },
-            onReset = {
-                controller.updateTrack(track.id) { it.copy(gain = 1f) }
-                editGain = false
-            },
-            onApply = { raw ->
-                raw.toFloatOrNull()?.let { db ->
-                    val clamped = db.coerceIn(-60f, 12f)
-                    val g = if (clamped <= -59.9f) 0f else 10f.pow(clamped / 20f)
-                    controller.updateTrack(track.id) { it.copy(gain = g) }
-                }
-                editGain = false
+            onApply = { db ->
+                val g = dbToLinear(db)
+                controller.updateTrack(track.id) { it.copy(gain = g) }
             },
         )
     }
 
     if (editPan && !master) {
-        NumericEntryDialog(
-            title = "${track.name} · Pan (-100..+100)",
-            initial = "${(track.pan * 100f).roundToInt()}",
-            hint = "-100 (L) to +100 (R), 0 = Center",
+        NumericParameterEditor(
+            title = "Channel Pan",
+            subtitle = "${track.name}  (−100 L · 0 C · +100 R)",
+            initial = (track.pan * 100f).roundToInt().toFloat(),
+            min = -100f,
+            max = 100f,
+            defaultValue = 0f,
+            unit = "%",
+            integer = true,
+            logarithmic = false,
+            onPreview = { pct -> controller.previewTrackPan(track.id, (pct / 100f).coerceIn(-1f, 1f)) },
             onDismiss = { editPan = false },
-            onReset = {
-                controller.updateTrack(track.id) { it.copy(pan = 0f) }
-                editPan = false
-            },
-            onApply = { raw ->
-                raw.toFloatOrNull()?.let { p ->
-                    controller.updateTrack(track.id) { it.copy(pan = (p / 100f).coerceIn(-1f, 1f)) }
-                }
-                editPan = false
+            onApply = { pct ->
+                controller.updateTrack(track.id) { it.copy(pan = (pct / 100f).coerceIn(-1f, 1f)) }
             },
         )
     }
@@ -792,37 +793,11 @@ private fun shortFxLabel(rawName: String): String = when (val n = effectName(raw
     "Compressor" -> "Compressor"
     "Saturation" -> "Saturation"
     "Noise Gate" -> "Noise Gate"
+    "Airwindows Drive" -> "AW Drive"
+    "Airwindows Density3" -> "AW Density3"
+    "Airwindows Galactic" -> "AW Galactic"
+    "Airwindows GalacticVibe" -> "AW GalVibe"
+    "DaisySP Chorus" -> "DSP Chorus"
+    "DaisySP Decimator" -> "Decimator"
     else -> n.take(13)
-}
-
-@Composable
-private fun NumericEntryDialog(
-    title: String,
-    initial: String,
-    hint: String,
-    onDismiss: () -> Unit,
-    onReset: () -> Unit,
-    onApply: (String) -> Unit,
-) {
-    var text by remember(title, initial) { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, style = NameStyle) },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                label = { Text(hint, style = DimStyle) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            )
-        },
-        confirmButton = { TextButton(onClick = { onApply(text.trim()) }) { Text("Apply") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = onReset) { Text("Reset") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-            }
-        },
-    )
 }

@@ -183,6 +183,8 @@ public:
     float compression(int64_t gen, int trackId, int index);
     void setChainControl(int64_t gen, int trackId, int unitIdx, int controlIdx, float value);
     void setChainUnitState(int64_t gen, int trackId, int unitIdx, bool bypass, float mix);
+    void setChainUnitLevelMatch(int64_t gen, int trackId, int unitIdx, bool enabled);
+    float unitLevelMatchDb(int64_t gen, int trackId, int index);
 
     // Sampler. setSamples installs the song's samples, already read into
     // memory by the caller (which keeps that file I/O off the control lock);
