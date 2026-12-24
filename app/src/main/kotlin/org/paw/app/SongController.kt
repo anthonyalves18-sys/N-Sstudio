@@ -138,9 +138,7 @@ class SongController(
     /** Persistent return point within the current project session (updated only by manual seeks). */
     var returnPointFrame: Long by mutableLongStateOf(0L)
         private set
-    /** Timeline frame where the most recent recording take started (used by Quick Retake). */
-    var lastRecordStartFrame: Long? by mutableStateOf(null)
-        private set
+    private val recordSeq = AtomicLong(0L)
     /** Per-track live automation recording mode (defaults to Read; Write auto-drops to Read on stop). */
     val autoModes = mutableStateMapOf<Int, AutoRecordMode>()
     /** True while at least one live Touch or Write automation pass is actively capturing points. */
@@ -160,7 +158,6 @@ class SongController(
     private val activeAutoPasses = mutableMapOf<AutoPassKey, ActiveAutoPass>()
     private var autoPassUndoSnapshot: Song? = null
     private var prevTransportForAuto: Int = TRANSPORT_STOPPED
-    private var pendingQuickRetake: Boolean = false
     /** Ephemeral per-track take auditioning (trackId -> TakeLaneItem.id); never persisted or exported. */
     val auditionTake = mutableStateMapOf<Int, Int>()
     /** Ephemeral runtime-only level-matched audition flags ((trackId to slot) -> enabled). Never saved or exported. */
@@ -488,11 +485,18 @@ class SongController(
             }
         }
         scope.launch(Dispatchers.IO) {
-            saveFlow.filterNotNull().collectLatest {
+            saveFlow.filterNotNull().collectLatest { saved ->
                 try {
                     saveStatus = "Saving…"
-                    synchronized(store) { if(song==it) store.save(projectDir, it) }
+                    var durablySaved = false
+                    synchronized(store) {
+                        if (song == saved) {
+                            store.save(projectDir, saved)
+                            durablySaved = true
+                        }
+                    }
                     saveStatus = "Saved"
+                    if (durablySaved) reclaimUnreferencedRecordings(saved, keepUndoHistory = true)
                 } catch (e: Exception) {
                     saveStatus = "Save failed"
                     message = "Save failed: ${e.message ?: "I/O error"}"
@@ -504,12 +508,7 @@ class SongController(
             // engine deletes those at finalize, this sweeps survivors. Guarded
             // three ways (unreferenced, zero frames, header-sized) so a corrupt
             // take that merely fails to parse is never touched.
-            val used = buildSet {
-                for (t in song.tracks) {
-                    for (c in t.clips) add(c.take)
-                    for (s in t.samples) add(s.take)
-                }
-            }
+            val used = activeReferencedTakes(song)
             audioDir.listFiles { f -> f.isFile && f.name.endsWith(".wav") }?.forEach { f ->
                 if ("audio/" + f.name !in used && f.length() <= 128 &&
                     Engine.wavInfo(f.absolutePath)[0] == 0L
@@ -581,8 +580,10 @@ class SongController(
     }
 
     internal fun flushProject():Boolean = try {
-        store.save(projectDir,song)
+        val snap = song
+        synchronized(store) { store.save(projectDir, snap) }
         saveStatus="Saved"
+        reclaimUnreferencedRecordings(snap, keepUndoHistory = true)
         true
     } catch(e:Exception) {
         saveStatus="Save failed"
@@ -612,7 +613,11 @@ class SongController(
         if (Engine.finishRecordSync(false)) placeRecordedTakes()
         Engine.transportStopAll()
         try {
-            store.save(projectDir, song)  // flush any pending edit synchronously
+            val snap = song
+            synchronized(store) { store.save(projectDir, snap) }  // flush any pending edit synchronously
+            // Session is closing and in-memory undo/redo stacks are discarded;
+            // safely reclaim project-owned replaced take_*.wav files after durable save.
+            reclaimUnreferencedRecordings(snap, keepUndoHistory = false)
         } catch (e: Exception) {
             // Last-chance flush; the conflated saves already ran, and
             // throwing here would take the activity down with it.
@@ -1098,33 +1103,6 @@ class SongController(
         return target
     }
 
-    /**
-     * Quick Retake: returns to the previous recording start without deleting the
-     * previous take (preserved in take lanes / undo history) and begins a fresh take.
-     */
-    fun quickRetake() {
-        val armed = song.tracks.filter { it.armed }
-        if (armed.isEmpty()) {
-            message = "Arm a track for Quick Retake"
-            return
-        }
-        if (armed.none { effectiveMode(it) != INPUT_NONE }) {
-            message = "Armed track's input device isn't connected"
-            return
-        }
-        if (status.recording || status.recPending) {
-            // Punch out cleanly; once placeRecordedTakes() preserves the take,
-            // it will automatically seek back and launch the replacement take.
-            pendingQuickRetake = true
-            Engine.transportStopAll()
-            return
-        }
-        if (status.transport != TRANSPORT_STOPPED) Engine.transportStopAll()
-        val startAt = lastRecordStartFrame ?: returnPointFrame
-        seek(startAt, updateReturnPoint = true)
-        toggleRecord()
-    }
-
     /** Record button: starts capture (from stop or as punch-in), or punches
      *  out. Which one it is, is the engine's call. */
     fun toggleRecord() {
@@ -1142,30 +1120,38 @@ class SongController(
                 message = "Armed track's input device isn't connected"
                 return
             }
+            // Clear any active take audition on armed tracks before capture begins.
+            for (t in armed) {
+                if (auditionTake.remove(t.id) != null) syncClips(t)
+            }
         }
-        val startingFrom = playheadFrame
         // Prepared speculatively: the punch-out branch opens no file, since
         // takes are created inside the locked decision that starts capture.
-        val base = "take_" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())
+        val base = "take_${stamp}_${recordSeq.incrementAndGet()}"
         val countIn = if (countInBars > 0) countInBars * song.beatsPerBar * framesPerBeat else 0L
         // Count-in applies only if the engine finds the transport stopped; a
         // punch-in mid-play must not freeze the transport under the musician.
         val result = Engine.toggleRecordSession(gen, audioDir.absolutePath, base, countIn)
-        if (result == REC_TOGGLE_STARTED) lastRecordStartFrame = startingFrom
         if (result == REC_TOGGLE_ERROR) message = Engine.lastRecordError()
     }
 
-    /** Places a finished recording's takes on the timeline. The engine hands
-     *  each result out once (the fetch consumes its ready flag), so a call
-     *  with nothing fresh parked is a no-op and takes can't double up. */
-    private fun placeRecordedTakes() {
+    /** Places a finished recording's takes on the timeline by replacing the
+     *  recorded interval on each recording track. The engine hands each result
+     *  out once (the fetch consumes its ready flag), so takes can't double up. */
+    internal fun placeRecordedTakes() {
         val result = Engine.recordResultLongs()
         if (result.size < RR_TAKES) return
         val paths = Engine.recordResultPaths()
         val startFrame = result[RR_START_FRAME]
         val dropped = result[RR_DROPPED]
         val count = result[RR_COUNT].toInt()
-        if (result[RR_IO_OK] == 0L) message = "Recording I/O error, check the recordings"
+        val ioOk = result[RR_IO_OK] != 0L
+        if (!ioOk) {
+            message = "Recording I/O error; previous audio kept"
+            syncLoop()
+            return
+        }
         if (dropped > 0) message = "Recording dropped $dropped frames"
 
         // The route's own report, not one global constant: a take monitored
@@ -1180,6 +1166,8 @@ class SongController(
             val trackId = result[RR_TAKES + 2 * i].toInt()
             val frames = result[RR_TAKES + 2 * i + 1]
             if (frames <= 0 || startFrame < 0) continue
+            val wavFile = File(paths[i])
+            if (wavFile.exists() && wavFile.length() <= 44L) continue
             val track = s.track(trackId) ?: continue
             // Latency compensation: audio heard at playhead P arrives in the
             // recording ~latency frames late; shift the clip left to match.
@@ -1193,12 +1181,13 @@ class SongController(
             if (length < MIN_CLIP_FRAMES) continue
             val clip = Clip(
                 id = s.nextClipId,
-                take = "audio/" + File(paths[i]).name,
+                take = "audio/" + wavFile.name,
                 srcStart = srcStart,
                 length = length,
                 start = start,
             )
-            val (updated, afterCid) = org.paw.app.model.appendRecordedTakeToLanes(
+            auditionTake.remove(trackId)
+            val (updated, afterCid) = org.paw.app.model.overwriteTrackWithRecordedClip(
                 track = track,
                 newClip = clip,
                 sampleRate = s.sampleRate,
@@ -1210,19 +1199,15 @@ class SongController(
             )
             touched += updated
         }
-        // A take is an undo step of its own, so the next undo takes its clips
-        // off the timeline (the files stay on the recordings screen) instead
-        // of reverting an earlier edit and dropping the take with it.
-        if (touched.isNotEmpty()) pushUndo(before)
-        commit(s, *touched.toTypedArray())
+        // One recording pass across all armed tracks is one undoable edit.
+        // A cancelled count-in or failed capture leaves prior material intact.
+        if (touched.isNotEmpty()) {
+            markRemovedTakesReclaimable(before, s)
+            pushUndo(before)
+            commit(s, *touched.toTypedArray())
+        }
         // Starting the take turned the engine loop off (capture is linear).
         syncLoop()
-        if (pendingQuickRetake) {
-            pendingQuickRetake = false
-            val restartAt = lastRecordStartFrame ?: returnPointFrame
-            seek(restartAt, updateReturnPoint = true)
-            toggleRecord()
-        }
     }
 
     // ---- take lanes & comping ----
@@ -1415,9 +1400,12 @@ class SongController(
         }
         val delta = moved.start - old.start
         pushUndo()
-        val updated = track.copy(
-            clips = track.clips.map { if (it.id == clipId) moved else it },
-            automation = track.automation.shiftAutomationRange(old.start, old.end, delta),
+        auditionTake.remove(trackId)
+        val updated = org.paw.app.model.reconcileTrackAfterClipEdit(
+            track.copy(
+                clips = track.clips.map { if (it.id == clipId) moved else it },
+                automation = track.automation.shiftAutomationRange(old.start, old.end, delta),
+            ),
         )
         commit(song.withTrack(updated), updated)
         syncAutomation(updated)
@@ -1479,7 +1467,10 @@ class SongController(
             return
         }
         pushUndo()
-        val newSrc = src.copy(clips = src.clips.filterNot { it.id == clipId })
+        auditionTake.remove(src.id)
+        val newSrc = org.paw.app.model.reconcileTrackAfterClipEdit(
+            src.copy(clips = src.clips.filterNot { it.id == clipId }),
+        )
         val newDest = dest.copy(clips = dest.clips + clip)
         commit(song.withTrack(newSrc).withTrack(newDest), newSrc, newDest)
         selectClip(dest.id, clip.id)
@@ -1487,32 +1478,102 @@ class SongController(
 
     fun deleteClip(trackId: Int, clipId: Int) {
         val track = song.track(trackId) ?: return
+        val before = song
         pushUndo()
-        // Only the clip reference goes (undo brings it back); the recording
-        // on disk is untouched and stays on the recordings screen.
-        val updated = track.copy(clips = track.clips.filterNot { it.id == clipId })
-        commit(song.withTrack(updated), updated)
+        auditionTake.remove(trackId)
+        val updated = org.paw.app.model.reconcileTrackAfterClipEdit(
+            track.copy(clips = track.clips.filterNot { it.id == clipId }),
+        )
+        val next = song.withTrack(updated)
+        markRemovedTakesReclaimable(before, next)
+        commit(next, updated)
         if (selectedClip == trackId to clipId) selectedClip = null
     }
 
     // ---- recordings ----
 
-    /** Every recording WAV in the project's audio dir, with usage counts. */
-    fun allTakes(): List<TakeEntry> {
+    private val reclaimCandidates = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun isProjectOwnedRecording(rel: String): Boolean =
+        rel.startsWith("audio/take_") && rel.endsWith(".wav")
+
+    private fun activeReferencedTakes(s: Song): Set<String> = buildSet {
+        for (t in s.tracks) {
+            for (c in t.clips) if (!c.isPattern) add(c.take)
+            for (sm in t.samples) add(sm.take)
+            for (lane in t.takeLanes) add(lane.take)
+        }
+    }
+
+    private fun markRemovedTakesReclaimable(before: Song, after: Song) {
+        val prevTakes = activeReferencedTakes(before)
+        val nextTakes = activeReferencedTakes(after)
+        for (rel in prevTakes) {
+            if (rel !in nextTakes && isProjectOwnedRecording(rel)) {
+                reclaimCandidates.add(rel)
+            }
+        }
+    }
+
+    /**
+     * Reclaims project-owned replaced/deleted take_*.wav files ONLY after a durable project
+     * save and once zero live or recoverable references remain (active tracks, samples,
+     * retained take lanes, Undo/Redo history, active tuning renders, or in-flight ops).
+     * Restricting to explicitly retired [reclaimCandidates] guarantees newly opened recording
+     * files, imports (import_*), and unrelated files on disk are never touched.
+     */
+    internal fun reclaimUnreferencedRecordings(savedSong: Song, keepUndoHistory: Boolean): Int {
+        if (status.recording || status.recPending || exporting || engineering || importing) return 0
+        if (File(projectDir, "project.json.tmp").exists()) return 0
+        val candidates = synchronized(reclaimCandidates) { reclaimCandidates.toList() }
+        if (candidates.isEmpty()) return 0
+        val protected = HashSet<String>()
+        protected.addAll(activeReferencedTakes(savedSong))
+        protected.addAll(activeReferencedTakes(song))
+        if (keepUndoHistory) {
+            for (snap in undoStack) protected.addAll(activeReferencedTakes(snap))
+            for (snap in redoStack) protected.addAll(activeReferencedTakes(snap))
+        }
+        var deleted = 0
+        for (rel in candidates) {
+            if (!isProjectOwnedRecording(rel)) {
+                reclaimCandidates.remove(rel)
+                continue
+            }
+            if (rel in protected || tuning.isReferenced(rel)) continue
+            val f = File(projectDir, rel)
+            if (!f.exists() || f.delete()) {
+                reclaimCandidates.remove(rel)
+                if (f.parentFile == audioDir) deleted++
+            }
+        }
+        return deleted
+    }
+
+    /** Active recordings and intentional imports in the project's audio dir.
+     *  Project-owned recorded takes (take_*.wav) whose final instance was replaced
+     *  or deleted disappear immediately from the default browser while remaining
+     *  recoverable via Undo until reclaimed after durable save. */
+    fun allTakes(includeUnplacedRecordings: Boolean = false): List<TakeEntry> {
         val used = HashMap<String, Int>()
         for (t in song.tracks) {
             for (c in t.clips) if (!c.isPattern) used.merge(c.take, 1, Int::plus)
             for (s in t.samples) used.merge(s.take, 1, Int::plus)
+            for (lane in t.takeLanes) used.merge(lane.take, 1, Int::plus)
         }
         return (audioDir.listFiles { f -> f.isFile && f.name.endsWith(".wav") } ?: emptyArray())
             .sortedByDescending { it.lastModified() }
-            .map { f ->
+            .mapNotNull { f ->
                 val rel = "audio/" + f.name
+                val count = used[rel] ?: 0
+                if (!includeUnplacedRecordings && count == 0 && isProjectOwnedRecording(rel)) {
+                    return@mapNotNull null
+                }
                 TakeEntry(
                     rel = rel,
                     name = f.name,
                     frames = Engine.wavInfo(f.absolutePath)[0],
-                    usedBy = used[rel] ?: 0,
+                    usedBy = count,
                     file = f,
                 )
             }
@@ -1603,8 +1664,11 @@ class SongController(
         val transformed = transform(clip)
         if (transformed == clip) return
         pushUndo()  // clip gestures commit once, on release
-        val updated = track.copy(
-            clips = track.clips.map { if (it.id == clipId) transformed else it },
+        auditionTake.remove(trackId)
+        val updated = org.paw.app.model.reconcileTrackAfterClipEdit(
+            track.copy(
+                clips = track.clips.map { if (it.id == clipId) transformed else it },
+            ),
         )
         commit(song.withTrack(updated), updated)
     }
@@ -2245,16 +2309,22 @@ class SongController(
         scope.launch {
             try {
                 var done = 0
+                var lastImported: File? = null
                 var lastError: String? = null
                 withContext(Dispatchers.IO) {
                     for (uri in uris) {
                         try {
-                            importTake(context, uri, audioDir)
+                            lastImported = importTake(context, uri, audioDir)
                             done++
                         } catch (e: Exception) {
                             lastError = e.message ?: "Import failed"
                         }
                     }
+                }
+                lastImported?.let { f ->
+                    val rel = "audio/" + f.name
+                    val display = f.name.removePrefix("import_").removeSuffix(".wav")
+                    beatAnalysisOffer = rel to display
                 }
                 message = when {
                     lastError == null -> if (done == 1) "Imported 1 recording" else "Imported $done recordings"
@@ -2265,6 +2335,147 @@ class SongController(
                 importing = false
             }
         }
+    }
+
+    // ---- Offline Beat Analysis (Key & BPM, local only) ----
+
+    private val beatCache = mutableMapOf<BeatAnalysisKey, BeatAnalysisResult>()
+    private var beatAnalysisJob: kotlinx.coroutines.Job? = null
+    internal var beatAnalysisRunning by mutableStateOf(false)
+        private set
+    internal var beatAnalysisTargetLabel by mutableStateOf<String?>(null)
+        private set
+    internal var beatAnalysisResult by mutableStateOf<BeatAnalysisResult?>(null)
+        private set
+    /** Non-blocking post-import offer (takeRel to displayLabel). */
+    internal var beatAnalysisOffer by mutableStateOf<Pair<String, String>?>(null)
+        private set
+
+    internal fun dismissBeatAnalysisOffer() {
+        beatAnalysisOffer = null
+    }
+
+    internal fun dismissBeatAnalysisResult() {
+        beatAnalysisResult = null
+    }
+
+    internal fun cancelBeatAnalysis() {
+        beatAnalysisJob?.cancel()
+        beatAnalysisJob = null
+        beatAnalysisRunning = false
+        beatAnalysisTargetLabel = null
+    }
+
+    internal fun hasBeatPatterns(): Boolean =
+        song.tracks.any { t -> t.clips.any { it.isPattern } }
+
+    /**
+     * Analyzes [takeRel] locally off UI/audio threads, caching by audio identity + scope
+     * (file size, mtime, startFrame, frameCount) so unchanged audio returns instantly and
+     * edited/replaced files invalidate automatically.
+     */
+    internal fun analyzeAudioTake(
+        takeRel: String,
+        label: String = takeRel.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav"),
+        startFrame: Long = 0L,
+        frameCount: Long = 0L,
+    ) {
+        val file = File(projectDir, takeRel)
+        if (!file.isFile) {
+            message = "Audio file not found"
+            return
+        }
+        val key = BeatAnalysisKey(
+            takeRel = takeRel,
+            fileSize = file.length(),
+            lastModifiedMs = file.lastModified(),
+            startFrame = startFrame.coerceAtLeast(0L),
+            frameCount = frameCount.coerceAtLeast(0L),
+        )
+        beatCache[key]?.let { cached ->
+            beatAnalysisRunning = false
+            beatAnalysisTargetLabel = label
+            beatAnalysisResult = cached
+            return
+        }
+        val s = scope ?: return
+        beatAnalysisJob?.cancel()
+        beatAnalysisRunning = true
+        beatAnalysisTargetLabel = label
+        beatAnalysisResult = null
+        beatAnalysisJob = s.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    Engine.analyzeBeat(file.absolutePath, key.startFrame, key.frameCount) { !isActive }
+                }
+                ensureActive()
+                val parsed = raw?.let { parseBeatAnalysis(takeRel, label, it) }
+                if (parsed != null) {
+                    beatCache[key] = parsed
+                    beatAnalysisResult = parsed
+                } else {
+                    message = "Could not analyze audio"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Beat analysis failed"
+            } finally {
+                beatAnalysisRunning = false
+            }
+        }
+    }
+
+    /** Analyzes the currently selected audio clip (exact clip bounds), or falls back to
+     *  the first imported/longest instrumental audio clip in the project. */
+    internal fun analyzeSelectedOrInstrumental(): Boolean {
+        selectedClip?.let { (tid, cid) ->
+            val clip = song.track(tid)?.clips?.find { it.id == cid && !it.isPattern }
+            if (clip != null) {
+                val label = clip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
+                analyzeAudioTake(clip.take, label, clip.srcStart, clip.length)
+                return true
+            }
+        }
+        val importedClip = song.tracks
+            .flatMap { it.clips }
+            .firstOrNull { !it.isPattern && it.take.startsWith("audio/import_") }
+        if (importedClip != null) {
+            val label = importedClip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
+            analyzeAudioTake(importedClip.take, label, importedClip.srcStart, importedClip.length)
+            return true
+        }
+        val longestClip = song.tracks
+            .flatMap { it.clips }
+            .filterNot { it.isPattern }
+            .maxByOrNull { it.length }
+        if (longestClip != null) {
+            val label = longestClip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
+            analyzeAudioTake(longestClip.take, label, longestClip.srcStart, longestClip.length)
+            return true
+        }
+        val importedFile = audioDir.listFiles { f -> f.isFile && f.name.startsWith("import_") && f.name.endsWith(".wav") }
+            ?.maxByOrNull { it.lastModified() }
+        if (importedFile != null) {
+            analyzeAudioTake("audio/" + importedFile.name, importedFile.name.removePrefix("import_").removeSuffix(".wav"))
+            return true
+        }
+        message = "Import or select an audio clip to analyze"
+        return false
+    }
+
+    /** Applies analyzed Key to the project and only tracks set to follow the project key. */
+    internal fun applyAnalyzedKey(tonic: Int, scale: Int) {
+        if (tonic !in 0..11 || scale !in 1..2) return
+        setHarmony(MASTER_TRACK_ID, follow = false, key = tonic, scale = scale)
+        message = "Project key set to ${formatKeyLabel(tonic, scale)}"
+    }
+
+    /** Applies analyzed BPM without stretching or re-pitching audio clips (undoable). */
+    internal fun applyAnalyzedBpm(bpm: Float) {
+        val clamped = bpm.coerceIn(30f, 300f)
+        setTempo(clamped)
+        message = "Project tempo set to ${formatBpmValue(clamped)} BPM"
     }
 
     internal var engineering by mutableStateOf(false)

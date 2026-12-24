@@ -163,6 +163,12 @@ internal fun TakesPanel(controller: SongController, ui: SongUi, modifier: Modifi
             )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+        if (controller.beatAnalysisOffer != null) {
+            BeatImportOfferBanner(
+                controller = controller,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
 
         val list = takes
         val groups = remember(list, song.tracks) { list?.let { grouped(controller, it) } }
@@ -344,6 +350,15 @@ private fun TakeRow(
                         onClick = { target?.let { controller.addTakeToTrack(it.id, entry.rel, original) } },
                     )
                 }
+                AppButton(
+                    "Analyze",
+                    accent = Colors.accent,
+                    padding = 8.dp,
+                    onClick = {
+                        val label = entry.name.removePrefix(IMPORT_PREFIX).removeSuffix(".wav")
+                        controller.analyzeAudioTake(entry.rel, label)
+                    },
+                )
             }
         }
     }

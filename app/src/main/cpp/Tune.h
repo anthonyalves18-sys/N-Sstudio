@@ -173,13 +173,14 @@ inline bool renderLegacy(const std::string& input, const std::string& output, co
         }
     }
     // Pass 3: Bidirectional pitch-center decomposition (separates note center & slow drift
-    // from ~4.5-7 Hz natural vibrato without smearing across note transitions).
-    // A +/-100 ms cosine-tapered Tukey window spans one full vibrato cycle (~180-210 ms)
-    // and suppresses 5.5 Hz oscillation by ~99%, preventing target flipping on flat notes.
+    // from ~4.5-7 Hz natural vibrato without hard-cutoff cliffs across short transitions).
     std::vector<float> centerMidi(N, 0.f);
+    constexpr float kLegacySigmaSt = 0.45f;
+    constexpr float kLegacyInvTwoSigmaSq = 0.5f / (kLegacySigmaSt * kLegacySigmaSt);
     for (size_t i=0; i<N; ++i) {
         if (cleanMidi[i] <= 0.f) continue;
-        float wsum = 1.f, vsum = cleanMidi[i];
+        const float centerConf = std::clamp(curve[i].conf, 0.15f, 1.f);
+        float wsum = centerConf, vsum = centerConf * cleanMidi[i];
         const int half = 10; // +/- 100 ms (~210 ms total)
         auto tukey = [](int ad) -> float {
             if (ad <= 7) return 1.f;
@@ -188,13 +189,13 @@ inline bool renderLegacy(const std::string& input, const std::string& output, co
             return 0.25f;
         };
         for (int dir : {-1, 1}) {
-            float prev = cleanMidi[i];
             for (int step = 1; step <= half; ++step) {
                 int j = int(i) + dir * step;
                 if (j < 0 || j >= int(N) || cleanMidi[j] <= 0.f) break;
-                if (std::abs(cleanMidi[j] - prev) > 0.85f || std::abs(cleanMidi[j] - cleanMidi[i]) > 1.25f) break;
-                prev = cleanMidi[j];
-                float w = tukey(step);
+                const float diff = cleanMidi[j] - cleanMidi[i];
+                const float rangeW = std::exp(-diff * diff * kLegacyInvTwoSigmaSq);
+                const float confW = std::clamp(curve[j].conf, 0.15f, 1.f);
+                const float w = tukey(step) * rangeW * confW;
                 wsum += w;
                 vsum += w * cleanMidi[j];
             }

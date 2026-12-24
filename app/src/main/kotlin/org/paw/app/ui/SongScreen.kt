@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -185,85 +187,113 @@ fun SongScreen(
         val compact = screenW < COMPACT_WIDTH
         val short = screenH < SHORT_HEIGHT && screenW >= 640.dp
         val panel = ui.panel
+        val imeBottomDp = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
+        val imeVisible = imeBottomDp > 0.dp
 
+        // Single IME inset application at root via safeDrawingPadding() so top bar and
+        // TransportBar stay anchored while the workspace beneath resizes cleanly.
         Column(Modifier.fillMaxSize().then(desktopKeys(controller, onBack, ui, tl)).background(Colors.well).safeDrawingPadding()) {
             SongTopBar(controller, ui, onBack, onOpenSettings, onRename, files, tl)
             TransportBar(controller, ui, tl)
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val workspaceH = maxHeight.value
+                val lyricsLayout = if (ui.showLyricsDock) {
+                    computeLyricsDockLayout(
+                        workspaceHeightDp = workspaceH,
+                        savedDockHeightDp = ui.lyricsDockHeightDp,
+                        short = short,
+                        imeVisible = imeVisible,
+                    )
+                } else null
+                val hideSecondary = lyricsLayout?.hideSecondaryChrome == true
+
                 Column(Modifier.fillMaxSize().background(Colors.bg)) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        Row(Modifier.fillMaxSize()) {
-                            Box(Modifier.weight(1f).fillMaxHeight()) {
-                                when (ui.mode) {
-                                    SongMode.Tracks -> {
-                                        TracksView(controller, ui, tl, peaks, compact, short)
-                                        PlayheadChip(controller, tl, compact)
+                    if (lyricsLayout == null || lyricsLayout.showArrangement) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            Row(Modifier.fillMaxSize()) {
+                                Box(Modifier.weight(1f).fillMaxHeight()) {
+                                    when (ui.mode) {
+                                        SongMode.Tracks -> {
+                                            TracksView(controller, ui, tl, peaks, compact, short)
+                                            PlayheadChip(controller, tl, compact)
+                                        }
+                                        SongMode.Mix -> MixerView(controller, ui, short)
+                                        SongMode.Beats -> BeatsMode(controller, ui, compact, short)
                                     }
-                                    SongMode.Mix -> MixerView(controller, ui, short)
-                                    SongMode.Beats -> BeatsMode(controller, ui, compact, short)
+                                    if (panel != null && compact) {
+                                        PanelHost(controller, ui, tl, compact, Modifier.fillMaxSize().blockTouches())
+                                    }
+                                    MessageBanner(
+                                        controller,
+                                        Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                    )
                                 }
-                                if (panel != null && compact) {
-                                    PanelHost(controller, ui, tl, compact, Modifier.fillMaxSize().blockTouches())
+                                if (panel != null && !compact) {
+                                    val dens = LocalDensity.current.density
+                                    val clampedPanelW = ui.panelWidthDp.coerceIn(220f, (screenW.value * 0.45f).coerceAtLeast(240f))
+                                    // Draggable vertical workspace splitter
+                                    Box(
+                                        Modifier
+                                            .width(5.dp)
+                                            .fillMaxHeight()
+                                            .background(Colors.well)
+                                            .pointerInput(dens) {
+                                                detectHorizontalDragGestures { change, dx ->
+                                                    change.consume()
+                                                    ui.panelWidthDp = (ui.panelWidthDp - dx / dens).coerceIn(220f, 440f)
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.lineHi))
+                                    }
+                                    PanelHost(controller, ui, tl, compact, Modifier.width(clampedPanelW.dp).fillMaxHeight())
                                 }
-                                MessageBanner(
-                                    controller,
-                                    Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                                )
-                            }
-                            if (panel != null && !compact) {
-                                val dens = LocalDensity.current.density
-                                val clampedPanelW = ui.panelWidthDp.coerceIn(220f, (screenW.value * 0.45f).coerceAtLeast(240f))
-                                // Draggable vertical workspace splitter
-                                Box(
-                                    Modifier
-                                        .width(5.dp)
-                                        .fillMaxHeight()
-                                        .background(Colors.well)
-                                        .pointerInput(dens) {
-                                            detectHorizontalDragGestures { change, dx ->
-                                                change.consume()
-                                                ui.panelWidthDp = (ui.panelWidthDp - dx / dens).coerceIn(220f, 440f)
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.lineHi))
-                                }
-                                PanelHost(controller, ui, tl, compact, Modifier.width(clampedPanelW.dp).fillMaxHeight())
                             }
                         }
                     }
 
                     // Collapsible bottom Lyrics & Notes dock (resizes arrangement viewport cleanly on Folded, Unfolded, and DeX)
-                    if (ui.showLyricsDock) {
+                    if (lyricsLayout != null) {
                         val dens = LocalDensity.current.density
-                        val minLyricsH = if (short) 110f else 140f
-                        val maxLyricsH = (screenH.value * 0.52f).coerceAtLeast(minLyricsH)
-                        val clampedLyricsH = ui.lyricsDockHeightDp.coerceIn(minLyricsH, maxLyricsH)
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .background(Colors.well)
-                                .pointerInput(dens, minLyricsH, maxLyricsH) {
-                                    detectVerticalDragGestures { change, dy ->
-                                        change.consume()
-                                        ui.lyricsDockHeightDp = (ui.lyricsDockHeightDp - dy / dens).coerceIn(minLyricsH, maxLyricsH)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(Modifier.width(34.dp).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Colors.lineHi))
+                        if (lyricsLayout.showArrangement && !imeVisible) {
+                            val minLyricsH = if (short) 110f else 140f
+                            val maxLyricsH = (workspaceH * 0.56f).coerceAtLeast(minLyricsH)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .background(Colors.well)
+                                    .pointerInput(dens, minLyricsH, maxLyricsH) {
+                                        detectVerticalDragGestures { change, dy ->
+                                            change.consume()
+                                            ui.lyricsDockHeightDp = (ui.lyricsDockHeightDp - dy / dens).coerceIn(minLyricsH, maxLyricsH)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(Modifier.width(34.dp).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Colors.lineHi))
+                            }
                         }
-                        Box(Modifier.fillMaxWidth().height(clampedLyricsH.dp)) {
-                            LyricsNotesDock(controller = controller, ui = ui, tl = tl, modifier = Modifier.fillMaxSize())
+                        Box(
+                            if (lyricsLayout.showArrangement) Modifier.fillMaxWidth().height(lyricsLayout.dockHeightDp.dp)
+                            else Modifier.weight(1f).fillMaxWidth(),
+                        ) {
+                            LyricsNotesDock(
+                                controller = controller,
+                                ui = ui,
+                                tl = tl,
+                                imeVisible = imeVisible,
+                                compactEditor = lyricsLayout.compactEditor,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
 
                     // Optional collapsible bottom Console Mixer dock with draggable horizontal splitter
-                    if (ui.showBottomMixer && ui.mode == SongMode.Tracks && !compact && !short) {
+                    if (!hideSecondary && ui.showBottomMixer && ui.mode == SongMode.Tracks && !compact && !short) {
                         val dens = LocalDensity.current.density
-                        val maxDockH = (screenH.value * 0.56f).coerceAtLeast(240f)
+                        val maxDockH = (workspaceH * 0.56f).coerceAtLeast(240f)
                         val clampedDockH = ui.bottomMixerHeightDp.coerceIn(240f, maxDockH)
                         Box(
                             Modifier
@@ -289,11 +319,12 @@ fun SongScreen(
                 // Minimized dock is anchored bottom-left and auto-hides while browsing effects.
                 PluginWindowLayer(controller, ui)
             }
-            // Clip actions belong to the timeline; a panel over it hides them.
-            if (clipSelected && (panel == null || !compact)) {
+            // Clip actions belong to the timeline; a panel over it or active lyrics keyboard hides them temporarily.
+            if (clipSelected && (panel == null || !compact) && !(ui.showLyricsDock && imeVisible)) {
                 ClipBar(controller, ui, tl, compact, Modifier.fillMaxWidth())
             }
         }
+        BeatAnalysisSheet(controller)
     }
 }
 

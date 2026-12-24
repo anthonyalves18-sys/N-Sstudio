@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "Automation.h"
+#include "CaptureGate.h"
 #include "EffectHost.h"
 #include "Mix.h"
 #include "OboeWav.h"
@@ -256,6 +257,7 @@ void AudioEngine::closeStreamsLocked() {
         mOutStream.reset();
     }
     mBuiltinMic = false;
+    clearCapturingLocked();
     mInputOpen.store(false, std::memory_order_release);
     mStreamsOpen.store(false, std::memory_order_release);
     PAW_RT_FORGET_THREAD();  // that callback thread is gone
@@ -445,7 +447,7 @@ uint64_t AudioEngine::adoptSeek() {
 
 // Runs even when stopped, because armed tracks meter their input and (with
 // monitor on) pass it through to the output.
-void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
+void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recActive) {
     std::memset(mMixBuf.data(), 0, sizeof(float) * 2 * frames);
     TrackArray* arr = mTracksRT.load(std::memory_order_acquire);
     const bool anySolo = mSoloCount.load(std::memory_order_relaxed) > 0;
@@ -453,17 +455,18 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
     // Two passes: every track's dry input first (ring and monitored input),
     // then the sampler's voices on top, then each chain and fader. Voices
     // land ahead of the chain so a sample plays through its track's effects.
+    // Actively capturing tracks drain their playback ring to stay time-aligned
+    // across punch-out, zero out existing dry material, and silence their bus
+    // unless software monitoring is explicitly enabled by the user.
     float inPeaks[kMaxMeters] = {};
+    bool captureSilent[kMaxMeters] = {};
     int trackIdx = 0;
     for (TrackRT* tr : arr->tracks) {
-        auto* dst = reinterpret_cast<uint8_t*>(tr->scratch.data());
-        const size_t wantBytes = static_cast<size_t>(frames) * 8;
-        if (rolling) {
-            const size_t got = tr->ring->read(dst, wantBytes);
-            if (got < wantBytes) std::memset(dst + got, 0, wantBytes - got);
-        } else {
-            std::memset(dst, 0, wantBytes);  // rings stay primed for play
-        }
+        const bool suppress = recActive && tr->capturing.load(std::memory_order_acquire);
+        const bool monitorOn = tr->monitor.load(std::memory_order_relaxed);
+        const bool busSilentForCapture =
+                prepareTrackPlayback(tr->ring.get(), tr->scratch.data(), frames, rolling, suppress,
+                                     monitorOn);
 
         const bool armed = tr->armed.load(std::memory_order_relaxed);
         const int mode = tr->inputMode.load(std::memory_order_relaxed);
@@ -473,7 +476,7 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
                      : mode == kInputCh1 ? mInPeak[0].load(std::memory_order_relaxed)
                                          : std::max(mInPeak[0].load(std::memory_order_relaxed),
                                                     mInPeak[1].load(std::memory_order_relaxed));
-            if (tr->monitor.load(std::memory_order_relaxed)) {
+            if (monitorOn) {
                 const int n = std::min(frames, static_cast<int>(mInFramesThisBurst));
                 for (int i = 0; i < n; ++i) {
                     // Ch1 and stereo both take the left sample; ch2 takes the
@@ -486,7 +489,10 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
             }
         }
 
-        if (trackIdx < kMaxMeters) inPeaks[trackIdx] = inPeak;
+        if (trackIdx < kMaxMeters) {
+            inPeaks[trackIdx] = inPeak;
+            captureSilent[trackIdx] = busSilentForCapture;
+        }
         ++trackIdx;
     }
 
@@ -506,7 +512,12 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive) {
     for (TrackRT* tr : arr->tracks) {
         EffectChain* chain = tr->chain.load(std::memory_order_acquire);
         auto* lanes = rolling ? tr->automation.load(std::memory_order_acquire) : nullptr;
-        const bool silent = tr->mute.load(std::memory_order_relaxed) ||
+        const bool suppressSilent =
+                meterCount < kMaxMeters
+                        ? captureSilent[meterCount]
+                        : (rolling && recActive && tr->capturing.load(std::memory_order_acquire) &&
+                           !tr->monitor.load(std::memory_order_relaxed));
+        const bool silent = suppressSilent || tr->mute.load(std::memory_order_relaxed) ||
                             (anySolo && !tr->solo.load(std::memory_order_relaxed));
         const float peak = processBus(tr->scratch.data(), mMixBuf.data(), frames, ph,
                 tr->gain.load(std::memory_order_relaxed), tr->pan.load(std::memory_order_relaxed),
@@ -621,7 +632,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* aud
         auto* pair = mAuditionRT.load(std::memory_order_acquire);
         if (pair && pair->mix(out,frames)) return oboe::DataCallbackResult::Continue;
     }
-    mixTracks(frames, rolling, in != nullptr);
+    const bool recActive = mRecCapture.load(std::memory_order_acquire) && countdown == 0;
+    mixTracks(frames, rolling, in != nullptr, recActive);
 
     // Master bus: its own chain, automation, and control surface.
     EffectChain* masterChain = mMaster.chain.load(std::memory_order_acquire);
@@ -1223,6 +1235,12 @@ std::string AudioEngine::lastRecordError() {
     return mRecError;
 }
 
+void AudioEngine::clearCapturingLocked() {
+    for (auto& [id, tr] : mRegistry) {
+        tr->capturing.store(false, std::memory_order_release);
+    }
+}
+
 // Opens one take per armed track and starts capture. Take files are created
 // here, under the same lock that decided to start, so the punch-out branch
 // cannot leave an unopened file behind.
@@ -1241,7 +1259,12 @@ std::string AudioEngine::startRecordLocked(const std::string& dir, const std::st
         auto target = std::make_unique<RecordTarget>();
         target->trackId = id;
         target->mode = mode;
-        target->path = dir + "/" + baseName + "_t" + std::to_string(id) + ".wav";
+        std::string candidate = dir + "/" + baseName + "_t" + std::to_string(id) + ".wav";
+        for (int suffix = 2; ::access(candidate.c_str(), F_OK) == 0; ++suffix) {
+            candidate = dir + "/" + baseName + "_" + std::to_string(suffix) +
+                        "_t" + std::to_string(id) + ".wav";
+        }
+        target->path = std::move(candidate);
         // A stereo take needs a stereo source; the phone mic gives one channel.
         const int channels = (mode == kInputStereo && inCh >= 2) ? 2 : 1;
         // Software input boost on an integer-PCM mic stream (e.g. phone mic +16 dB) would
@@ -1256,11 +1279,25 @@ std::string AudioEngine::startRecordLocked(const std::string& dir, const std::st
         const WavWriter::Format recFmt = needFloatHeadroom ? WavWriter::Format::Float32
                                                            : wavFormatFor(mInFormat);
         if (!target->wav.open(target->path, rate, recFmt, channels)) {
+            for (auto& opened : session->targets) {
+                opened->wav.finalize();
+                std::remove(opened->path.c_str());
+            }
             return "cannot create " + target->path;
         }
         session->targets.push_back(std::move(target));
     }
     if (session->targets.empty()) return "no armed track";
+
+    // Mark only tracks with open recording targets as actively capturing so the
+    // RT callback suppresses existing timeline audio exclusively on those tracks.
+    clearCapturingLocked();
+    for (const auto& target : session->targets) {
+        auto it = mRegistry.find(target->trackId);
+        if (it != mRegistry.end()) {
+            it->second->capturing.store(true, std::memory_order_release);
+        }
+    }
 
     // The record thread is idle (no session), so the ring is safely ours.
     mRecRing->discardAll();
@@ -1294,6 +1331,7 @@ bool AudioEngine::finishRecordAsyncLocked(bool keepRolling) {
     // a fast double tap would place on the timeline twice.
     if (!mRecSessionOwned) return false;
 
+    clearCapturingLocked();
     if (mRecCapture.load(std::memory_order_relaxed)) {
         mRecCapture.store(false, std::memory_order_release);
         mRecStopTick.store(mTicks.load(std::memory_order_relaxed), std::memory_order_relaxed);

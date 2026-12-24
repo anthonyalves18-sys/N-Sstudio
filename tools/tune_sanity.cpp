@@ -341,4 +341,157 @@ int main() {
                    ename, medCents, vibSpan);
         }
     }
+
+    // ---- v0.13.0 Section 5: Short Sung Transition & Note Selection Consistency ----
+    {
+        auto synthContourWav = [&](const std::string& path, const std::vector<float>& hzPerMs) {
+            const int sr = 48000;
+            const int spm = sr / 1000;
+            const int total = int(hzPerMs.size()) * spm;
+            std::vector<float> buf(total, 0.f);
+            double ph = 0.0;
+            for (int ms = 0; ms < int(hzPerMs.size()); ++ms) {
+                const float f = hzPerMs[ms];
+                for (int k = 0; k < spm; ++k) {
+                    const int idx = ms * spm + k;
+                    if (f > 20.f) {
+                        ph += 2.0 * 3.141592653589793 * f / sr;
+                        // Rich vocal-like harmonic stack (fundamental + 2nd + 3rd harmonics)
+                        buf[idx] = float(0.45 * std::sin(ph) + 0.25 * std::sin(2.0 * ph) + 0.12 * std::sin(3.0 * ph));
+                    } else {
+                        buf[idx] = 0.f;
+                    }
+                }
+            }
+            WavWriter w;
+            assert(w.open(path, sr, WavWriter::Format::Float32, 1));
+            w.writeSamples(reinterpret_cast<const uint8_t*>(buf.data()), buf.size() * 4);
+            assert(w.finalize());
+        };
+
+        // Helper: measure median target note inside [msStart, msEnd) from tune::render indicators.
+        auto runContour = [&](const std::string& tag, const std::vector<float>& hzPerMs,
+                              int key, int scale, float strength, float retuneMs, float humanize,
+                              int eng, int msA, int msB, const std::vector<float>& edits = {}) -> int {
+            const std::string inPath = "/tmp/nos-v13-in-" + tag + ".wav";
+            const std::string outPath = "/tmp/nos-v13-out-" + tag + ".wav";
+            synthContourWav(inPath, hzPerMs);
+            std::vector<float> params = {
+                float(key), float(scale), strength, retuneMs, humanize, 8.f, 1.f, 0.f, float(eng)
+            };
+            params.insert(params.end(), edits.begin(), edits.end());
+            std::vector<float> ind;
+            assert(tune::render(inPath, outPath, params.data(), 1.f, ind, {}, edits.size() / 5, true, 0.f, 9, eng));
+            const int hop = int(ind[0]);
+            const int nHops = int((ind.size() - 1) / 3);
+            std::vector<int> notesInSpan;
+            for (int i = 0; i < nHops; ++i) {
+                const float ms = float(i * hop) * 1000.f / 48000.f;
+                if (ms >= msA && ms < msB) {
+                    const float inHz = ind[1 + 2 * i];
+                    const int tgt = int(std::lround(ind[1 + 2 * i + 1]));
+                    if (inHz > 0.f && tgt > 0) notesInSpan.push_back(tgt);
+                }
+            }
+            assert(!notesInSpan.empty());
+            std::sort(notesInSpan.begin(), notesInSpan.end());
+            return notesInSpan[notesInSpan.size() / 2];
+        };
+
+        auto makePlateau = [](float baseHz, float platHz, int platMs, int rampMs = 20) {
+            std::vector<float> c;
+            for (int i = 0; i < 400; ++i) c.push_back(baseHz);
+            for (int i = 0; i < rampMs; ++i) {
+                float u = float(i + 1) / float(rampMs);
+                c.push_back(baseHz + u * (platHz - baseHz));
+            }
+            for (int i = 0; i < platMs; ++i) c.push_back(platHz);
+            for (int i = 0; i < rampMs; ++i) {
+                float u = float(i + 1) / float(rampMs);
+                c.push_back(platHz + u * (baseHz - platHz));
+            }
+            for (int i = 0; i < 400; ++i) c.push_back(baseHz);
+            return c;
+        };
+
+        // 1) Reference case across ALL 3 engines (Studio PSOLA, Studio Stretch, Legacy):
+        //    C natural minor (key=0, scale=2): Bb3=233.08 Hz (MIDI 58), C4=261.63 Hz (MIDI 60), mid=246.94 Hz
+        for (int eng : {tune::kEngineStudioPsola, tune::kEngineStudioStretch, tune::kEngineLegacy}) {
+            const int n250 = runContour("p250-" + std::to_string(eng), makePlateau(233.08f, 250.0f, 150),
+                                        0, 2, 100.f, 45.f, 40.f, eng, 450, 540);
+            const int n252 = runContour("p252-" + std::to_string(eng), makePlateau(233.08f, 252.0f, 150),
+                                        0, 2, 100.f, 45.f, 40.f, eng, 450, 540);
+            const int n243 = runContour("p243-" + std::to_string(eng), makePlateau(233.08f, 243.0f, 150),
+                                        0, 2, 100.f, 45.f, 40.f, eng, 450, 540);
+            printf("V13 ref(eng=%d): 250Hz->%d 252Hz->%d 243Hz->%d (expect 60, 60, 58)\n", eng, n250, n252, n243);
+            assert(n250 == 60);
+            assert(n252 == 60);
+            assert(n243 == 58);
+        }
+
+        // 2) Short crests (20..100 ms) vs fleeting 10 ms excursion
+        {
+            // 10 ms excursion MUST stay on Bb3 (58)
+            const int exc10 = runContour("exc10", makePlateau(233.08f, 252.0f, 10, 5),
+                                         0, 2, 100.f, 45.f, 40.f, tune::kEngineStudioPsola, 405, 420);
+            assert(exc10 == 58);
+            // 30 ms crest with fast retune (0 ms) captures C4 (60)
+            const int crest30Fast = runContour("crest30-fast", makePlateau(233.08f, 254.0f, 35, 10),
+                                               0, 2, 100.f, 0.f, 0.f, tune::kEngineStudioPsola, 415, 440);
+            assert(crest30Fast == 60);
+            // 90 ms crest with normal retune (45 ms) captures C4 (60)
+            const int crest90 = runContour("crest90", makePlateau(233.08f, 251.0f, 90, 15),
+                                           0, 2, 100.f, 45.f, 40.f, tune::kEngineStudioPsola, 435, 495);
+            assert(crest90 == 60);
+            printf("V13 crests: 10ms->%d 35ms(fast)->%d 90ms(norm)->%d PASS\n", exc10, crest30Fast, crest90);
+        }
+
+        // 3) Boundary vibrato centered below midpoint (58.80 +/- 0.40 st @ 5.5 Hz -> peaks above 59.0)
+        //    MUST stay steadily on Bb3 (58) with zero chatter!
+        {
+            std::vector<float> vib(1000);
+            for (int ms = 0; ms < 1000; ++ms) {
+                const float m = 58.80f + 0.40f * std::sin(2.0f * 3.14159265f * 5.5f * ms / 1000.f);
+                vib[ms] = 440.f * std::pow(2.f, (m - 69.f) / 12.f);
+            }
+            const int vibNote = runContour("bnd-vib", vib, 0, 2, 90.f, 45.f, 40.f, tune::kEngineStudioPsola, 200, 800);
+            assert(vibNote == 58);
+            printf("V13 boundary vibrato -> %d (expect 58) PASS\n", vibNote);
+        }
+
+        // 4) Glide, breath gap reset, intentional 2-semitone move, scales (Chromatic, Major, Minor)
+        {
+            // Breath gap: Bb3 (300ms) -> silence (120ms) -> 250 Hz (250ms)
+            std::vector<float> breath;
+            for (int i = 0; i < 300; ++i) breath.push_back(233.08f);
+            for (int i = 0; i < 120; ++i) breath.push_back(0.f);
+            for (int i = 0; i < 250; ++i) breath.push_back(250.0f);
+            const int afterBreath = runContour("breath", breath, 0, 2, 100.f, 45.f, 40.f, tune::kEngineStudioPsola, 460, 630);
+            assert(afterBreath == 60);
+
+            // Intentional 2-st move (Bb3 -> C4)
+            const int move2st = runContour("move2st", makePlateau(233.08f, 261.63f, 200),
+                                           0, 2, 100.f, 45.f, 40.f, tune::kEngineStudioPsola, 450, 580);
+            assert(move2st == 60);
+
+            // Chromatic (scale=0): 250 Hz (MIDI 59.214) -> B3 (59)
+            const int chrom = runContour("chrom", makePlateau(233.08f, 250.0f, 150),
+                                         0, 0, 100.f, 45.f, 40.f, tune::kEngineStudioPsola, 450, 540);
+            assert(chrom == 59);
+
+            // C Major (scale=1): 250 Hz (MIDI 59.214) -> B3 (59, in C Major!)
+            const int cmaj = runContour("cmaj", makePlateau(220.0f, 250.0f, 150),
+                                        0, 1, 100.f, 45.f, 40.f, tune::kEngineStudioPsola, 450, 540);
+            assert(cmaj == 59);
+
+            // Manual Vocal Editor PitchRegion lock overrides 250 Hz to Eb4 (63)
+            const std::vector<float> lockEdit = {400.f * 48.f, 600.f * 48.f, 63.f, 100.f, 20.f};
+            const int locked = runContour("manual-lock", makePlateau(233.08f, 250.0f, 150),
+                                          0, 2, 100.f, 45.f, 40.f, tune::kEngineStudioPsola, 450, 540, lockEdit);
+            assert(locked == 63);
+
+            printf("V13 breath=%d move2st=%d chrom=%d cmaj=%d manualLock=%d PASS\n",
+                   afterBreath, move2st, chrom, cmaj, locked);
+        }
+    }
 }

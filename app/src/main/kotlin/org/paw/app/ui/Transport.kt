@@ -104,18 +104,6 @@ internal fun TransportBar(
                     ink = Colors.red,
                     size = 26.dp,
                 ) { controller.toggleRecord() }
-                val canRetake = song.tracks.any { it.armed } && (status.recording || controller.lastRecordStartFrame != null)
-                if (canRetake) {
-                    AppButton(
-                        "Retake",
-                        onClick = { controller.quickRetake() },
-                        accent = Colors.red,
-                        filled = status.recording,
-                        height = 24.dp,
-                        fontSize = 10.sp,
-                        padding = 6.dp,
-                    )
-                }
                 Tool(R.drawable.lc_repeat, "Loop", song.loopEnabled, ink = Colors.text, size = 26.dp) {
                     toggleLoop(controller)
                 }

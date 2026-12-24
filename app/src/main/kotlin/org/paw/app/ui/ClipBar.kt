@@ -90,14 +90,27 @@ internal fun ClipBar(
                 }
                 val second: @Composable RowScope.() -> Unit = {
                     if (clip.isPattern) EditActions(controller, ui, track, clip)
-                    else AppButton(
-                        "Sample to kit",
-                        accent = Colors.accent,
-                        height = 24.dp,
-                        fontSize = 10.sp,
-                        padding = 8.dp,
-                        onClick = { ui.open(SongPanel.SampleToKit(track.id, clip.id)) },
-                    )
+                    else {
+                        AppButton(
+                            "Analyze",
+                            accent = Colors.accent,
+                            height = 24.dp,
+                            fontSize = 10.sp,
+                            padding = 8.dp,
+                            onClick = {
+                                val label = clip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
+                                controller.analyzeAudioTake(clip.take, label, clip.srcStart, clip.length)
+                            },
+                        )
+                        AppButton(
+                            "Sample to kit",
+                            accent = Colors.accent,
+                            height = 24.dp,
+                            fontSize = 10.sp,
+                            padding = 8.dp,
+                            onClick = { ui.open(SongPanel.SampleToKit(track.id, clip.id)) },
+                        )
+                    }
                     PlaceActions(controller, track, clip) { page = it }
                 }
                 if (oneRow) {

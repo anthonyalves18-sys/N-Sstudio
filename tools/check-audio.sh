@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 cpp=app/src/main/cpp
 out=$(mktemp -d)
-trap 'rm -f "$out"/{effects,engine,sampler,tune,profile}; rmdir "$out"' EXIT
+trap 'rm -f "$out"/{effects,engine,sampler,tune,profile,beat}; rmdir "$out"' EXIT
 build() {
     name=$1
     shift
@@ -17,3 +17,4 @@ build engine "$cpp"/{WavFile,Timeline,Peaks,EffectHost,Mixdown,Sampler}.cpp "$cp
 build sampler "$cpp"/{WavFile,Sampler}.cpp
 build tune "$cpp"/WavFile.cpp
 build profile "$cpp"/WavFile.cpp
+build beat "$cpp"/WavFile.cpp

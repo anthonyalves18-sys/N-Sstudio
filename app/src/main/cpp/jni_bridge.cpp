@@ -598,3 +598,25 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_offlineProfile(
         return out;
     } catch(...) {return nullptr;}
 }
+
+#include "BeatAnalyzer.h"
+extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_analyzeBeat(
+        JNIEnv* env, jobject, jstring path, jlong startFrame, jlong frameCount, jobject stop) {
+    auto method = env->GetMethodID(env->GetObjectClass(stop), "getAsBoolean", "()Z");
+    if (!method) return nullptr;
+    try {
+        std::array<float, beat::kResultFloats> res{};
+        const bool ok = beat::analyze(
+                toStdString(env, path),
+                static_cast<int64_t>(startFrame),
+                static_cast<int64_t>(frameCount),
+                res,
+                [=] { return env->CallBooleanMethod(stop, method) != JNI_FALSE; });
+        if (!ok) return nullptr;
+        auto out = env->NewFloatArray(beat::kResultFloats);
+        if (out) env->SetFloatArrayRegion(out, 0, beat::kResultFloats, res.data());
+        return out;
+    } catch (...) {
+        return nullptr;
+    }
+}

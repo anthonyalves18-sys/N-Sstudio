@@ -122,7 +122,7 @@ internal fun desktopKeys(
                 }
             }
             !it.isCtrlPressed && !it.isAltPressed -> when (it.key) {
-                Key.R -> if (it.isShiftPressed) c.quickRetake() else c.toggleRecord()
+                Key.R -> c.toggleRecord()
                 Key.C -> c.setClick(!c.clickEnabled)
                 Key.L -> {
                     val s = c.song

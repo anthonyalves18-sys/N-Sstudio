@@ -41,6 +41,8 @@ sealed interface SongPanel {
 class SongUi(initialMode: SongMode = SongMode.Tracks) {
     val windows = PluginWindowManager()
     internal var openLanes by mutableStateOf(emptySet<Int>())
+    internal var activeAutoTarget by mutableStateOf<Map<Int, LaneKey>>(emptyMap())
+    internal var expandedExtraLanes by mutableStateOf(emptySet<Int>())
     internal var collapsed by mutableStateOf(emptySet<LaneKey>())
     internal var hidden by mutableStateOf(emptySet<LaneKey>())
     internal var pickLane by mutableStateOf<Int?>(null)

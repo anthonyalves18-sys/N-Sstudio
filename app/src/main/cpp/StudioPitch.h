@@ -683,21 +683,33 @@ inline std::vector<ContourFrame> computeStudioContour(
         if (out[i].voiced) rawMidi[i] = hzToMidi(out[i].inHz);
     }
 
-    // Helper: zero-phase Tukey smoother over [lo, hi) clamped strictly inside bounds
-    // (+/-105 ms spans ~1 full 4.8-5.5 Hz vibrato cycle, attenuating vibrato by >98%)
+    // Helper: zero-phase Tukey smoother over [lo, hi) clamped strictly inside bounds.
+    // (+/-105 ms spans ~1 full 4.8-5.5 Hz vibrato cycle, attenuating vibrato by >98%.)
+    // When edgePreserving is true (note segmentation pass), applies a continuous
+    // Gaussian bilateral pitch-range kernel (sigma = 0.45 st) weighted by voiced
+    // confidence instead of an abrupt hard-cutoff cliff, preventing inconsistent
+    // target flips across small pitch differences (e.g. 250 Hz vs 252 Hz plateaus)
+    // while keeping boundary vibrato centered cleanly on its sustained note.
     const int vibHalf = std::max(4, int(std::lround(105.0f / hopMs)));
-    auto tukeySmooth = [&](size_t idx, size_t lo, size_t hi, bool breakOnStep) -> float {
-        double wsum = 1.0, vsum = double(rawMidi[idx]);
+    constexpr float kBilateralSigmaSt = 0.45f;
+    constexpr float kInvTwoSigmaSq = 0.5f / (kBilateralSigmaSt * kBilateralSigmaSt);
+    auto tukeySmooth = [&](size_t idx, size_t lo, size_t hi, bool edgePreserving) -> float {
+        const float centerMidi = rawMidi[idx];
+        const float centerConf = std::clamp(out[idx].conf, 0.15f, 1.0f);
+        double wsum = double(centerConf);
+        double vsum = double(centerConf) * double(centerMidi);
         for (int dir : {-1, 1}) {
-            float prev = rawMidi[idx];
             for (int step = 1; step <= vibHalf; ++step) {
                 const int j = int(idx) + dir * step;
                 if (j < int(lo) || j >= int(hi) || !out[j].voiced) break;
-                if (breakOnStep && (std::abs(rawMidi[j] - prev) > 0.75f ||
-                                    std::abs(rawMidi[j] - rawMidi[idx]) > 1.25f)) break;
-                prev = rawMidi[j];
                 const float norm = float(step) / float(vibHalf + 1);
-                const float w = norm <= 0.65f ? 1.f : 0.5f * (1.f + std::cos(kPi * (norm - 0.65f) / 0.35f));
+                float w = norm <= 0.65f ? 1.f : 0.5f * (1.f + std::cos(kPi * (norm - 0.65f) / 0.35f));
+                if (edgePreserving) {
+                    const float diff = rawMidi[j] - centerMidi;
+                    const float rangeW = std::exp(-diff * diff * kInvTwoSigmaSq);
+                    const float confW = std::clamp(out[j].conf, 0.15f, 1.0f);
+                    w *= rangeW * confW;
+                }
                 wsum += double(w);
                 vsum += double(w) * double(rawMidi[j]);
             }

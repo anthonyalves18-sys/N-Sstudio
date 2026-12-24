@@ -36,7 +36,29 @@ class ShadowEngine {
         return trace.readLines().map { it.toFloat() }.toFloatArray()
     }
 
+    @Implementation
+    fun analyzeBeat(path: String, startFrame: Long, frameCount: Long, stop: java.util.function.BooleanSupplier): FloatArray? {
+        if (stop.getAsBoolean()) return null
+        analyzeBeatCalls++
+        return beatAnalysisResult?.copyOf() ?: floatArrayOf(
+            1f, // ok
+            0f, // tonic C
+            2f, // Natural minor
+            0.86f, // key confidence
+            3f, // alt Eb
+            1f, // Major
+            0f, // tuning cents
+            140f, // BPM
+            0.91f, // BPM confidence
+            70f, // half BPM
+            0f, // double BPM
+            0f, // flags
+        )
+    }
+
     companion object {
+        var beatAnalysisResult: FloatArray? = null
+        var analyzeBeatCalls: Int = 0
         var transport: Int = 0
         var playheadFrame: Long = 0L
         var recording: Boolean = false
@@ -63,6 +85,8 @@ class ShadowEngine {
         @Volatile var bankSize: Int = -1
 
         fun reset() {
+            beatAnalysisResult = null
+            analyzeBeatCalls = 0
             bankSize = -1
             transport = 0
             playheadFrame = 0L

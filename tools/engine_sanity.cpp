@@ -934,6 +934,109 @@ static void testLevelMatchedAudition() {
           "level-match: disabling restores exact uncompensated level and 0 dB telemetry");
 }
 
+#include "CaptureGate.h"
+
+static void testCaptureSuppression() {
+    const int sr = 48000;
+    const int block = 256;
+    auto& host = EffectHost::instance();
+
+    // Vocal track has a delay FX chain that produces an audible tail.
+    std::unique_ptr<EffectChain> vocalFx(
+        host.buildChain({"builtin:paw_delay"}, {{120.0f, 0.65f, 0.7f}}, {}, {}, sr, block));
+    RingBuffer vocalRing(1u << 20);
+    RingBuffer beatRing(1u << 20);
+
+    // Pre-fill 2 seconds of loud audio into both vocal and backing rings.
+    const int totalFrames = sr * 2;
+    std::vector<float> vocalTone(totalFrames * 2), beatTone(totalFrames * 2);
+    for (int i = 0; i < totalFrames; ++i) {
+        const float v = 0.6f * std::sin(2.0 * 3.14159265 * 440.0 * i / sr);
+        const float b = 0.5f * std::sin(2.0 * 3.14159265 * 110.0 * i / sr);
+        vocalTone[2 * i] = vocalTone[2 * i + 1] = v;
+        beatTone[2 * i] = beatTone[2 * i + 1] = b;
+    }
+    check(vocalRing.write(reinterpret_cast<const uint8_t*>(vocalTone.data()), vocalTone.size() * sizeof(float)),
+          "vocal ring primed");
+    check(beatRing.write(reinterpret_cast<const uint8_t*>(beatTone.data()), beatTone.size() * sizeof(float)),
+          "backing ring primed");
+
+    std::vector<float> vScratch(block * 2), bScratch(block * 2), mixOut(block * 2), vOnly(block * 2);
+    float vSmoothL = 0.f, vSmoothR = 0.f, bSmoothL = 0.f, bSmoothR = 0.f;
+
+    // 1. Pre-punch playback (0..250 ms): both vocal and backing are audible.
+    double preVocalRms = 0.0, preBeatRms = 0.0;
+    int preN = 0;
+    bool preFlagsOk = true;
+    for (int f = 0; f < sr / 4; f += block) {
+        bool vSilent = prepareTrackPlayback(&vocalRing, vScratch.data(), block, true, false, false);
+        bool bSilent = prepareTrackPlayback(&beatRing, bScratch.data(), block, true, false, false);
+        preFlagsOk = preFlagsOk && !vSilent && !bSilent;
+        std::fill(vOnly.begin(), vOnly.end(), 0.f);
+        std::fill(mixOut.begin(), mixOut.end(), 0.f);
+        processBus(vScratch.data(), vOnly.data(), block, f, 1.f, 0.f, vSilent, true, vocalFx.get(), nullptr, vSmoothL, vSmoothR);
+        processBus(bScratch.data(), mixOut.data(), block, f, 1.f, 0.f, bSilent, true, nullptr, nullptr, bSmoothL, bSmoothR);
+        for (int i = 0; i < block * 2; ++i) {
+            preVocalRms += vOnly[i] * vOnly[i];
+            preBeatRms += mixOut[i] * mixOut[i];
+        }
+        preN += block * 2;
+    }
+    check(preFlagsOk, "pre-punch neither track suppressed");
+    check(std::sqrt(preVocalRms / preN) > 0.2, "pre-punch existing vocal is audible");
+    check(std::sqrt(preBeatRms / preN) > 0.2, "pre-punch backing track is audible");
+
+    // 2. Active capture with monitor OFF (250..1000 ms):
+    //    Vocal dry audio + stale delay tail suppressed; backing track stays full level.
+    double capVocalTailRms = 0.0, capBeatRms = 0.0;
+    int capN = 0;
+    bool capFlagsOk = true;
+    float maxDryDuringCapture = 0.f;
+    for (int f = sr / 4; f < sr; f += block) {
+        bool vSilent = prepareTrackPlayback(&vocalRing, vScratch.data(), block, true, true, false);
+        bool bSilent = prepareTrackPlayback(&beatRing, bScratch.data(), block, true, false, false);
+        capFlagsOk = capFlagsOk && vSilent && !bSilent;
+        for (float x : vScratch) maxDryDuringCapture = std::max(maxDryDuringCapture, std::fabs(x));
+
+        std::fill(vOnly.begin(), vOnly.end(), 0.f);
+        std::fill(mixOut.begin(), mixOut.end(), 0.f);
+        processBus(vScratch.data(), vOnly.data(), block, f, 1.f, 0.f, vSilent, true, vocalFx.get(), nullptr, vSmoothL, vSmoothR);
+        processBus(bScratch.data(), mixOut.data(), block, f, 1.f, 0.f, bSilent, true, nullptr, nullptr, bSmoothL, bSmoothR);
+        if (f >= sr / 4 + sr / 20) {  // after ~50 ms anti-click ramp
+            for (int i = 0; i < block * 2; ++i) {
+                capVocalTailRms += vOnly[i] * vOnly[i];
+                capBeatRms += mixOut[i] * mixOut[i];
+            }
+            capN += block * 2;
+        }
+    }
+    check(capFlagsOk, "capture suppresses armed track only");
+    check(maxDryDuringCapture == 0.f, "capture dry vocal scratch is strictly zero from 1st frame");
+    check(std::sqrt(capVocalTailRms / capN) < 1e-4, "capture suppresses old vocal & FX tail on armed track");
+    check(std::sqrt(capBeatRms / capN) > 0.2, "backing track stays audible throughout capture");
+
+    // 3. Active capture with monitor ON: dry timeline audio stays zero, live mic passes through.
+    bool monSilent = prepareTrackPlayback(&vocalRing, vScratch.data(), block, true, true, true);
+    check(!monSilent, "monitor ON leaves track bus open for live mic only");
+    float monDryPeak = 0.f;
+    for (float x : vScratch) monDryPeak = std::max(monDryPeak, std::fabs(x));
+    check(monDryPeak == 0.f, "monitor ON still zeroes existing timeline audio");
+
+    // 4. Post-punch playback (1000..1500 ms): existing track playback resumes aligned!
+    double postVocalRms = 0.0;
+    int postN = 0;
+    for (int f = sr; f < sr + sr / 2; f += block) {
+        bool vSilent = prepareTrackPlayback(&vocalRing, vScratch.data(), block, true, false, false);
+        std::fill(vOnly.begin(), vOnly.end(), 0.f);
+        processBus(vScratch.data(), vOnly.data(), block, f, 1.f, 0.f, vSilent, true, vocalFx.get(), nullptr, vSmoothL, vSmoothR);
+        if (f >= sr + sr / 10) {
+            for (int i = 0; i < block * 2; ++i) postVocalRms += vOnly[i] * vOnly[i];
+            postN += block * 2;
+        }
+    }
+    check(std::sqrt(postVocalRms / postN) > 0.2, "post-punch playback resumes cleanly");
+}
+
 int main() {
     testAudition();
     EffectHost::instance().scan("");
@@ -952,6 +1055,7 @@ int main() {
     testMixdown();
     testMixdownHits();
     testMixdownAutomation();
+    testCaptureSuppression();
     printf(gFailures ? "\n== %d FAILURE(S) ==\n" : "\n== ALL PASS ==\n", gFailures);
     return gFailures ? 1 : 0;
 }

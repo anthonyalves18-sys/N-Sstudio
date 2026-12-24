@@ -96,7 +96,17 @@ internal fun TempoPanel(controller: SongController, ui: SongUi, compact: Boolean
             )
             VSpace(if (compact) 12.dp else 6.dp)
             TapButton(controller, onLive = { live = it }, onDone = { set(it) })
-            VSpace(if (compact) 16.dp else 8.dp)
+            VSpace(8.dp)
+            AppButton(
+                if (controller.beatAnalysisRunning) "Analyzing beat…" else "Analyze Beat (Key & BPM)",
+                enabled = !controller.beatAnalysisRunning,
+                accent = Colors.accent,
+                height = 30.dp,
+                fontSize = 11.sp,
+                onClick = { controller.analyzeSelectedOrInstrumental() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            VSpace(if (compact) 12.dp else 8.dp)
             PanelDivider()
             SettingRow("Beats per bar", labelWidth = 120.dp) {
                 Box(Modifier.weight(1f))

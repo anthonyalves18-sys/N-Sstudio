@@ -313,6 +313,7 @@ private:
         std::atomic<bool> mute{false};
         std::atomic<bool> solo{false};
         std::atomic<bool> armed{false};
+        std::atomic<bool> capturing{false};  // true only while actively capturing this track
         std::atomic<bool> monitor{false};  // software pass-through when armed
         std::atomic<int> inputMode{kInputCh1};
         std::atomic<EffectChain*> chain{nullptr};
@@ -390,8 +391,9 @@ private:
     // it overwrites (master). It returns the burst peak of what it wrote.
     void captureInput(oboe::AudioStream* in, bool countInDone);
     uint64_t adoptSeek();
-    void mixTracks(int frames, bool rolling, bool inputLive);
+    void mixTracks(int frames, bool rolling, bool inputLive, bool recActive);
     void advancePlayhead(int frames);
+    void clearCapturingLocked();
 
     void diskLoop();
     void recordLoop();
