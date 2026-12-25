@@ -201,7 +201,7 @@ std::unique_ptr<MidiSequence> toMidiSequence(JNIEnv* env, jint trackId, jlongArr
 std::unique_ptr<InstrumentSampleSet> loadInstrumentSamples(
         JNIEnv* env, jintArray slotIndices, jobjectArray paths, jlongArray srcStarts,
         jlongArray lengths, jintArray rootNotes, jfloatArray fineTunes, jfloatArray gains,
-        jbooleanArray reverses, jbooleanArray loops, jbooleanArray gateds, jintArray chokes,
+        jbooleanArray reverses, jbooleanArray loops, jbooleanArray gateds, jintArray chokes, jintArray layout,
         jint* loadedCount) {
     auto set = std::make_unique<InstrumentSampleSet>();
     const std::vector<std::string> p = toStringVector(env, paths);
@@ -220,6 +220,7 @@ std::unique_ptr<InstrumentSampleSet> loadInstrumentSamples(
     const auto slots = toIntVec(slotIndices);
     const auto roots = toIntVec(rootNotes);
     const auto ch = toIntVec(chokes);
+    const auto map = toIntVec(layout);
     const size_t n = std::min({slots.size(), p.size(), ss.size(), ln.size()});
     *loadedCount = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -230,7 +231,19 @@ std::unique_ptr<InstrumentSampleSet> loadInstrumentSamples(
         InstrumentSampleSlot* dst = nullptr;
         if (slots[i] < 0) dst = &set->chromatic;
         else if (slots[i] < 16) dst = &set->pads[slots[i]];
+        else if (slots[i] < 48) {
+            dst = &set->zones[slots[i]-16];
+            set->zoneCount = std::max(set->zoneCount, int(slots[i]-15));
+        }
         if (!dst) continue;
+        dst->mapped = p[i].find("/kits/") != std::string::npos;
+        if (map.size() >= (i+1)*7) {
+            const auto* spec = map.data()+7*i;
+            dst->low = spec[0]; dst->high = spec[1];
+            dst->minVelocity = spec[2]; dst->maxVelocity = spec[3];
+            dst->pan = std::clamp(spec[4]*0.001f,-1.f,1.f);
+            dst->fadeFrames = spec[5]; dst->crossfade = spec[6];
+        }
         dst->stereo = std::move(tmp.stereo);
         dst->frames = tmp.frames;
         dst->sampleRate = tmp.sampleRate;
@@ -651,12 +664,12 @@ JNIEXPORT jint JNICALL Java_org_paw_app_Engine_setTrackInstrumentSamples(
         JNIEnv* env, jobject, jlong gen, jint trackId, jintArray slotIndices, jobjectArray paths,
         jlongArray srcStarts, jlongArray lengths, jintArray rootNotes, jfloatArray fineTunes,
         jfloatArray gains, jbooleanArray reverses, jbooleanArray loops, jbooleanArray gateds,
-        jintArray chokes) {
+        jintArray chokes, jintArray layout) {
     jint loaded = 0;
     AudioEngine::instance().setTrackInstrumentSamples(
             gen, trackId,
             loadInstrumentSamples(env, slotIndices, paths, srcStarts, lengths, rootNotes,
-                                  fineTunes, gains, reverses, loops, gateds, chokes, &loaded));
+                                  fineTunes, gains, reverses, loops, gateds, chokes, layout, &loaded));
     return loaded;
 }
 
@@ -683,7 +696,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackInstrument(
         jfloatArray values, jlong endFrame, jintArray slotIndices, jobjectArray paths,
         jlongArray srcStarts, jlongArray lengths, jintArray rootNotes, jfloatArray fineTunes,
         jfloatArray gains, jbooleanArray reverses, jbooleanArray loops, jbooleanArray gateds,
-        jintArray chokes) {
+        jintArray chokes, jintArray layout) {
     if (gMixTracks.empty()) return;
     MixdownTrack& t = gMixTracks.back();
     t.isInstrument = true;
@@ -694,7 +707,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackInstrument(
     t.midiSequence = std::move(*seq);
     jint loaded = 0;
     auto samples = loadInstrumentSamples(env, slotIndices, paths, srcStarts, lengths, rootNotes,
-                                         fineTunes, gains, reverses, loops, gateds, chokes, &loaded);
+                                         fineTunes, gains, reverses, loops, gateds, chokes, layout, &loaded);
     t.instSamples = std::shared_ptr<InstrumentSampleSet>(std::move(samples));
 }
 

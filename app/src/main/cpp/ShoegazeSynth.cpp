@@ -458,14 +458,14 @@ void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t sourceNote, uint
     } else if (source == kSrcBass) {
         initGuitarString(v, midiToFreq(static_cast<float>(std::clamp<int>(soundNote - 12, 24, 67))),
                          v.velocity, bright * 0.65f, muteAmt * 0.5f);
-    } else if (source == kSrcChromaticSample && sset && sset->chromatic.frames > 0) {
-        const auto& sl = sset->chromatic;
-        const float root = getParam(kInstSampleRoot);
+    } else if (source == kSrcChromaticSample && sset) {
+        const auto& sl = padIdx == 0 ? sset->chromatic : sset->zones[padIdx-1];
+        const float root = padIdx == 0 ? getParam(kInstSampleRoot) : sl.rootNote;
         const float semi = (static_cast<float>(soundNote) - root) + sl.fineTuneCents * 0.01f;
         v.sampleStep = std::pow(2.0, semi / 12.0) * (sl.sampleRate > 0 ? double(sl.sampleRate) / mSampleRate : 1.0);
         v.sampleReverse = (getParam(kInstSampleReverse) >= 0.5f) || sl.reverse;
         v.sampleLoop = (getParam(kInstSampleLoop) >= 0.5f) || sl.loop;
-        v.sampleGated = true;
+        v.sampleGated = !sl.mapped || sl.gated || sl.loop;
         v.samplePos = v.sampleReverse ? std::max(0.0, static_cast<double>(sl.frames - 2)) : 0.0;
     } else if (source == kSrcUserPad && sset && padIdx < 16 && sset->pads[padIdx].frames > 0) {
         const auto& sl = sset->pads[padIdx];
@@ -537,7 +537,24 @@ void ShoegazeSynth::triggerNoteOn(uint8_t channel, uint8_t note, float velocity,
         return;
     }
     if (patch == kPatchVocalHaze) {
+        if (sset && sset->zoneCount) {
+            int candidates[32], count = 0, nearest = 128;
+            const int vel = std::lround(velocity * 127);
+            for (int i = 0; i < sset->zoneCount; ++i) {
+                const auto& sl = sset->zones[i];
+                if (!sl.frames || note < sl.low || note > sl.high || vel < sl.minVelocity || vel > sl.maxVelocity) continue;
+                const int dist = std::abs(sl.rootNote - note);
+                if (dist < nearest) { nearest = dist; count = 0; }
+                if (dist == nearest) candidates[count++] = i;
+            }
+            if (count > 0) {
+                const int index = candidates[mAlternates[note & 127]++ % count];
+                triggerSingleVoice(channel,note,note,velocity,kSrcChromaticSample,0,0,0.f,index+1,fromSequence);
+            }
+            return;
+        }
         if (sset && sset->chromatic.frames > 0) {
+            if (note < sset->chromatic.low || note > sset->chromatic.high) return;
             triggerSingleVoice(channel, note, note, velocity, kSrcChromaticSample, 0, 0, 0.0f, 0, fromSequence);
         } else {
             triggerSingleVoice(channel, note, note, velocity, kSrcPad, 0, 0, 0.0f, 0, fromSequence);
@@ -650,7 +667,7 @@ void ShoegazeSynth::triggerNoteOff(uint8_t channel, uint8_t note, bool fromSeque
         if (v.source == kSrcReleaseNoise) continue;
         if (v.press == oldest && v.fromSequence == fromSequence && v.sourceNote == note && v.sourceChannel == channel) {
             if (v.source == kSrcDrum) continue;
-            if (v.source == kSrcUserPad && !v.sampleGated) continue;
+            if ((v.source == kSrcUserPad || v.source == kSrcChromaticSample) && !v.sampleGated) continue;
             if (mSustainDown[fromSequence][channel & 15]) {
                 v.sustained = true;
             } else {
@@ -861,7 +878,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             const InstrumentSampleSlot* slot = nullptr;
             if (sset) {
                 slot = (v.source == kSrcChromaticSample)
-                               ? &sset->chromatic
+                               ? (v.padIdx == 0 ? &sset->chromatic : &sset->zones[v.padIdx-1])
                                : (v.padIdx < 16 ? &sset->pads[v.padIdx] : nullptr);
             }
             if (!slot || slot->frames <= 1 || slot->stereo.size() < static_cast<size_t>(slot->frames * 2)) {
@@ -871,6 +888,11 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             }
             const int64_t N = slot->frames;
             const double step = v.sampleStep * pitchRatio;
+            const bool looping = v.sampleLoop && !v.released && N > 128;
+            if (looping && !v.sampleReverse && v.samplePos >= N * 0.85) {
+                const double blend = std::min(double(slot->crossfade), N * 0.14);
+                v.samplePos = N * .15 + blend + std::fmod(v.samplePos - N * .85, N * .70 - blend);
+            }
             if (v.samplePos < 0.0 || v.samplePos >= static_cast<double>(N - 1)) {
                 if (v.sampleLoop && !v.released && N > 64) {
                     const double loopStart = N * 0.15;
@@ -891,10 +913,10 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             const float frac = static_cast<float>(v.samplePos - static_cast<double>(i0));
             float aL = slot->stereo[2 * i0] + frac * (slot->stereo[2 * (i0 + 1)] - slot->stereo[2 * i0]);
             float aR = slot->stereo[2 * i0 + 1] + frac * (slot->stereo[2 * (i0 + 1) + 1] - slot->stereo[2 * i0 + 1]);
-            if (v.sampleLoop && N > 128) {
+            if (looping) {
                 const double loopStart = N * 0.15;
                 const double loopEnd = N * 0.85;
-                const double xfade = std::min(1536.0, (loopEnd - loopStart) * 0.20);
+                const double xfade = std::min(double(slot->crossfade), (loopEnd - loopStart) * 0.20);
                 if (!v.sampleReverse && v.samplePos > loopEnd - xfade && v.samplePos < loopEnd) {
                     const float t = static_cast<float>((v.samplePos - (loopEnd - xfade)) / xfade);
                     const int64_t j0 = std::clamp<int64_t>(static_cast<int64_t>(loopStart + (v.samplePos - (loopEnd - xfade))), 0, N - 2);
@@ -907,6 +929,13 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                 if (v.env < 1e-4f) { v.active = false; l = r = 0.0f; return; }
             }
             float edge = (v.age < 64) ? (static_cast<float>(v.age) / 64.0f) : 1.0f;
+            if (slot->mapped) {
+                const float fade = std::max(1, slot->fadeFrames);
+                const double tail = v.sampleReverse ? v.samplePos : N - 1 - v.samplePos;
+                edge = std::min(1.f, std::min(v.age / fade, float(tail / step / fade)));
+                aL *= std::min(1.f, 1.f - slot->pan);
+                aR *= std::min(1.f, 1.f + slot->pan);
+            }
             const float g = slot->gain * v.velocity * v.env * edge * (1.0f + 0.35f * pressMod);
             sL = aL * g;
             sR = aR * g;

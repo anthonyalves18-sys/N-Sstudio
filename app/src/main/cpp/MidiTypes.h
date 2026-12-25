@@ -167,6 +167,10 @@ struct InstrumentSampleSlot {
     int64_t frames = 0;
     int sampleRate = 0;
     int rootNote = 60;
+    int low = 0, high = 127, minVelocity = 1, maxVelocity = 127;
+    int fadeFrames = 64, crossfade = 1536;
+    float pan = 0;
+    bool mapped = false;
     float fineTuneCents = 0.0f;
     float gain = 1.0f;
     bool reverse = false;
@@ -176,6 +180,8 @@ struct InstrumentSampleSlot {
 };
 
 struct InstrumentSampleSet {
+    std::array<InstrumentSampleSlot, 32> zones{};
+    int zoneCount = 0;
     InstrumentSampleSlot chromatic;                 // Vocal Haze / chromatic sampler source
     std::array<InstrumentSampleSlot, 16> pads{};    // Bank A (0..7) + Bank B (8..15)
 };

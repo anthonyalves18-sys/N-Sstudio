@@ -94,6 +94,7 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
 
     // ---- In-context Live MIDI Editor & Miniature MPK mini IV (v0.15.0) ----
     /** Non-null when the lower live MIDI editor (Roll + miniature MPK) is open for an instrument track. */
+    var soundsOpen by mutableStateOf(false)
     var midiEditorTrackId: Int? by mutableStateOf(null)
     var midiEditorHeightDp: Float by mutableFloatStateOf(380f)
     var midiEditorMaximized: Boolean by mutableStateOf(false)
@@ -174,6 +175,7 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     }
 
     fun closeMidiEditor() {
+        soundsOpen = false
         midiEditorTrackId = null
         midiEditorMaximized = false
         midiEditorMinimized = false

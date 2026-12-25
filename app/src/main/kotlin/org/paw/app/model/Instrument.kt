@@ -322,6 +322,10 @@ data class InstrumentSampleBinding(
     val gated: Boolean = false,
     val chokeGroup: Int = 0,
     val label: String = "",
+    val pan: Float = 0f,
+    val low: Int = 0, val high: Int = 127,
+    val minVelocity: Int = 1, val maxVelocity: Int = 127,
+    val fadeFrames: Int = 64, val crossfade: Int = 1536,
 )
 
 data class MacroTarget(
@@ -354,6 +358,7 @@ data class InstrumentConfig(
     val recordQ: MidiQuantize = MidiQuantize(240, 0.75f),
     val recordQEnabled: Boolean = false,
     val inputChord: Boolean = false,
+    val zones: List<InstrumentSampleBinding> = emptyList(),
     val lockedPads: Set<Int> = emptySet(),
 ) {
     fun paramValue(index: Int): Float =
@@ -379,6 +384,7 @@ data class InstrumentConfig(
     /** Referenced user WAV paths (protected from recording cleanup!). */
     fun referencedTakes(): Set<String> = buildSet {
         chromaticSample?.take?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        for (z in zones) add(z.take)
         for (b in padSamples.values) if (b.take.isNotEmpty()) add(b.take)
         freezeTake?.takeIf { it.isNotEmpty() }?.let { add(it) }
     }
@@ -566,6 +572,10 @@ private fun InstrumentSampleBinding.toJson() = JSONObject().apply {
     if (gated) put("gated", true)
     if (chokeGroup != 0) put("chokeGroup", chokeGroup)
     if (label.isNotEmpty()) put("label", label)
+    put("pan", pan.toDouble())
+    put("low", low); put("high", high)
+    put("minV", minVelocity); put("maxV", maxVelocity)
+    put("fadeFrames", fadeFrames); put("xfade", crossfade)
 }
 
 private fun sampleBindingFromJson(o: JSONObject) = InstrumentSampleBinding(
@@ -580,6 +590,11 @@ private fun sampleBindingFromJson(o: JSONObject) = InstrumentSampleBinding(
     gated = o.optBoolean("gated", false),
     chokeGroup = o.optInt("chokeGroup", 0),
     label = o.optString("label", ""),
+    pan = o.optDouble("pan", 0.0).toFloat().coerceIn(-1f,1f),
+    low = o.optInt("low",0), high = o.optInt("high",127),
+    minVelocity = o.optInt("minV",1), maxVelocity = o.optInt("maxV",127),
+    fadeFrames = o.optInt("fadeFrames",64).coerceIn(0,48000),
+    crossfade = o.optInt("xfade",1536).coerceIn(0,48000),
 )
 
 private fun MidiQuantize.json() = JSONObject()
@@ -595,6 +610,7 @@ private fun JSONObject.timing() = MidiQuantize(
 )
 
 internal fun InstrumentConfig.toJson() = JSONObject().apply {
+    if (zones.isNotEmpty()) put("zones", JSONArray(zones.map { it.toJson() }))
     put("recordQ", recordQ.json())
     put("recordQEnabled", recordQEnabled)
     put("inputChord", inputChord)
@@ -682,6 +698,7 @@ internal fun instrumentConfigFromJson(o: JSONObject?): InstrumentConfig? {
         patchId = patchId,
         params = params,
         seed = o.optInt("seed", 0x5EED140),
+        zones = o.optJSONArray("zones")?.let { a -> List(minOf(a.length(),32)) { sampleBindingFromJson(a.getJSONObject(it)) } }.orEmpty(),
         recordQ = o.optJSONObject("recordQ")?.timing() ?: MidiQuantize(240, 0.75f),
         recordQEnabled = o.optBoolean("recordQEnabled"),
         inputChord = o.optBoolean("inputChord"),

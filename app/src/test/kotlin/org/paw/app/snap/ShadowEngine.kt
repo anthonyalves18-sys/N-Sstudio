@@ -411,7 +411,7 @@ class ShadowEngine {
     fun setTrackInstrumentSamples(
         gen: Long, trackId: Int, slotIndices: IntArray, paths: Array<String>, srcStarts: LongArray,
         lengths: LongArray, rootNotes: IntArray, fineTunes: FloatArray, gains: FloatArray,
-        reverses: BooleanArray, loops: BooleanArray, gateds: BooleanArray, chokes: IntArray,
+        reverses: BooleanArray, loops: BooleanArray, gateds: BooleanArray, chokes: IntArray, layout: IntArray,
     ): Int = paths.count { it.isNotEmpty() }
 
     @Implementation
@@ -440,7 +440,7 @@ class ShadowEngine {
         values: FloatArray, endFrame: Long, slotIndices: IntArray, paths: Array<String>,
         srcStarts: LongArray, lengths: LongArray, rootNotes: IntArray, fineTunes: FloatArray,
         gains: FloatArray, reverses: BooleanArray, loops: BooleanArray, gateds: BooleanArray,
-        chokes: IntArray,
+        chokes: IntArray, layout: IntArray,
     ) {}
 }
 

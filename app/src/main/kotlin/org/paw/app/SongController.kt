@@ -937,7 +937,7 @@ class SongController(
             if (prev?.instrument != next.instrument) {
                 syncInstrument(next)
                 if (prev?.instrument?.chromaticSample != next.instrument?.chromaticSample ||
-                    prev?.instrument?.padSamples != next.instrument?.padSamples
+                    prev?.instrument?.padSamples != next.instrument?.padSamples || prev?.instrument?.zones != next.instrument?.zones
                 ) {
                     syncInstrumentSamplesAsync(next)
                 }
@@ -2892,7 +2892,7 @@ class SongController(
                 cfg.frozen,
                 seq.frames, seq.types, seq.channels, seq.data1, seq.data2, seq.values, seq.endFrame,
                 packed.slots, packed.paths, packed.srcStarts, packed.lengths, packed.roots,
-                packed.fineTunes, packed.gains, packed.reverses, packed.loops, packed.gateds, packed.chokes,
+                packed.fineTunes, packed.gains, packed.reverses, packed.loops, packed.gateds, packed.chokes, packed.layout,
             )
         }
         val lanes = track.renderLanes()
@@ -2935,11 +2935,13 @@ class SongController(
         val loops: BooleanArray,
         val gateds: BooleanArray,
         val chokes: IntArray,
+        val layout: IntArray,
     )
 
     private fun packInstrumentSamples(cfg: InstrumentConfig): PackedInstSamples {
         val entries = mutableListOf<Pair<Int, InstrumentSampleBinding>>()
         cfg.chromaticSample?.takeIf { it.take.isNotEmpty() }?.let { entries += -1 to it }
+        cfg.zones.take(32).forEachIndexed { i, b -> entries += 16 + i to b }
         for ((slot, b) in cfg.padSamples) if (slot in 0..15 && b.take.isNotEmpty()) entries += slot to b
         val n = entries.size
         return PackedInstSamples(
@@ -2954,6 +2956,9 @@ class SongController(
             loops = BooleanArray(n) { entries[it].second.loop },
             gateds = BooleanArray(n) { entries[it].second.gated },
             chokes = IntArray(n) { entries[it].second.chokeGroup },
+            layout = entries.flatMap { (_, b) ->
+                listOf(b.low, b.high, b.minVelocity, b.maxVelocity, (b.pan*1000).toInt(), b.fadeFrames, b.crossfade)
+            }.toIntArray(),
         )
     }
 
@@ -2981,19 +2986,31 @@ class SongController(
                 Engine.setTrackInstrumentSamples(
                     gen, track.id, packed.slots, packed.paths, packed.srcStarts, packed.lengths,
                     packed.roots, packed.fineTunes, packed.gains, packed.reverses, packed.loops,
-                    packed.gateds, packed.chokes,
+                    packed.gateds, packed.chokes, packed.layout,
                 )
             }
         } else {
             Engine.setTrackInstrumentSamples(
                 gen, track.id, packed.slots, packed.paths, packed.srcStarts, packed.lengths,
                 packed.roots, packed.fineTunes, packed.gains, packed.reverses, packed.loops,
-                packed.gateds, packed.chokes,
+                packed.gateds, packed.chokes, packed.layout,
             )
         }
     }
 
     /** Adds an offline-ready Shoegaze instrument track (armed for MIDI, never arms microphone). */
+    internal fun placeSounds(items: List<InstrumentSampleBinding>, origin: Long) {
+        if (items.isEmpty() || items.size > 32 || midiRecording || status.recording || status.recPending) return
+        val tracks = items.mapIndexed { i, b ->
+            Track(id = song.nextTrackId + i, name = b.label, kind = TRACK_AUDIO, armed = false,
+                inputDevice = InputDevice.None, inputMode = INPUT_NONE,
+                clips = listOf(Clip(song.nextClipId + i, b.take, b.srcStart, b.length, origin.coerceAtLeast(0L))))
+        }
+        pushUndo()
+        commit(song.copy(tracks = song.tracks + tracks, nextTrackId = song.nextTrackId + tracks.size,
+            nextClipId = song.nextClipId + tracks.size), *tracks.toTypedArray())
+    }
+
     fun addInstrumentTrack(patchId: Int = PATCH_GLASS_STRUM): Int {
         pushUndo()
         val id = song.nextTrackId

@@ -182,6 +182,7 @@ private:
     int mStrumToggle = 0;
 
     // Live controller state (callback owned)
+    std::array<unsigned, 128> mAlternates{};
     uint64_t mPress = 0;
     std::array<std::array<bool, 16>, 2> mSustainDown{};
     float mPitchBendTarget = 0.0f;  // -1..1

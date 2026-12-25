@@ -106,6 +106,8 @@ internal fun LiveMidiEditorPanel(
     var followPlayhead by remember { mutableStateOf(true) }
     var selectedNoteIds by remember(trackId) { mutableStateOf<Set<Int>>(emptySet()) }
 
+    var timing by remember(trackId) { mutableStateOf(false) }
+    if (timing) TimingPanel(controller, track, selectedNoteIds) { timing = false }
     val density = LocalDensity.current
     val shape = RoundedCornerShape(3.dp)
 
@@ -167,6 +169,9 @@ internal fun LiveMidiEditorPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            EditorPill("Sounds", ui.soundsOpen, Colors.accent, "Browse sounds") { ui.soundsOpen = !ui.soundsOpen }
             // 1. Patch Selector (never lists legacy waveguide!)
             Box {
                 Box(
@@ -179,7 +184,8 @@ internal fun LiveMidiEditorPanel(
                         .padding(horizontal = 7.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        "${patchDef.name} ▾",
+                        (if (cfg.patchId == PATCH_VOCAL_HAZE) cfg.chromaticSample?.label?.take(16) ?: cfg.zones.firstOrNull()?.label?.take(16) else null)
+                            ?.let { "$it ▾" } ?: "${patchDef.name} ▾",
                         style = NameStyle.copy(fontSize = 11.sp, color = Colors.text),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -224,6 +230,11 @@ internal fun LiveMidiEditorPanel(
                 desc = "Start recording on first note",
             ) { controller.toggleStartOnFirstNote(track.id) }
 
+            EditorPill(if (compact) "Rec Q" else "Record Q", cfg.recordQEnabled, Colors.accent, "Toggle Record Q") {
+                controller.toggleRecordQ(track.id)
+            }
+            EditorPill(if (cfg.recordQEnabled) "${grids[cfg.recordQ.gridTicks]} · ${(cfg.recordQ.strength*100).toInt()}%" else "Timing",
+                false, Colors.accent, "Quantize selection") { timing = true }
             // 3. Snap toggle
             val snapLbl = when (snapTicks) {
                 0 -> "Free"
@@ -256,8 +267,6 @@ internal fun LiveMidiEditorPanel(
                 }
             }
 
-            Spacer(Modifier.weight(1f))
-
             // Return-to-playhead chip (appears ONLY when manual pan suspended follow)
             if (!followPlayhead) {
                 EditorPill("▶ Playhead", true, Colors.accent, "Return to playhead") {
@@ -287,6 +296,7 @@ internal fun LiveMidiEditorPanel(
                     if (ui.midiEditorMaximized) ui.midiEditorFloating = false
                 }
             }
+            }
             Box(
                 Modifier
                     .size(34.dp, 26.dp)
@@ -294,7 +304,7 @@ internal fun LiveMidiEditorPanel(
                     .clip(shape)
                     .background(Colors.raised)
                     .border(1.dp, Colors.lineHi, shape)
-                    .clickable { ui.closeMidiEditor() },
+                    .clickable { if (ui.soundsOpen) ui.soundsOpen = false else ui.closeMidiEditor() },
                 contentAlignment = Alignment.Center,
             ) {
                 Text("×", style = NameStyle.copy(fontSize = 15.sp, color = Colors.text))
@@ -302,6 +312,10 @@ internal fun LiveMidiEditorPanel(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
 
+        if (ui.soundsOpen) {
+            SoundsDrawer(controller, track) { ui.soundsOpen = false }
+            return@Column
+        }
         // Explicit non-intrusive Audition/Upgrade banner for legacy v0.14.0 guitar projects ONLY
         if (isLegacy014Guitar) {
             Row(
@@ -620,12 +634,13 @@ private fun LiveRollCanvas(
 
                             // Hit test existing notes across all clips on track
                             for (clip in currentTrack.midiClips) {
-                                val hit = clip.notes.firstOrNull { n ->
+                                val hit = clip.effectiveNotes().firstOrNull { n ->
                                     val absS = clip.startTick + n.startTick
                                     val absE = clip.startTick + n.endTick
                                     n.pitch == pitch && tick in (absS - 40L)..(absE + 40L)
                                 }
                                 if (hit != null) {
+                                    controller.selectedMidiClip = currentTrack.id to clip.id
                                     onSelectNotes(
                                         if (hit.id in currentSelected) currentSelected - hit.id else setOf(hit.id),
                                     )
@@ -651,7 +666,7 @@ private fun LiveRollCanvas(
                             val tick = currentOrigin + ((pos.x - gutterW) / currentPxPerTick).toLong()
                             val (pitch, _) = pitchAndChannelForRow(row)
                             for (clip in currentTrack.midiClips) {
-                                val hit = clip.notes.firstOrNull { n ->
+                                val hit = clip.effectiveNotes().firstOrNull { n ->
                                     n.pitch == pitch && tick in (clip.startTick + n.startTick)..(clip.startTick + n.endTick)
                                 }
                                 if (hit != null) {
@@ -677,7 +692,7 @@ private fun LiveRollCanvas(
                                 val tick = currentOrigin + ((start.x - gutterW) / currentPxPerTick).toLong()
                                 val (pitch, _) = pitchAndChannelForRow(row)
                                 for (clip in currentTrack.midiClips) {
-                                    val hit = clip.notes.firstOrNull { n ->
+                                    val hit = clip.effectiveNotes().firstOrNull { n ->
                                         val absS = clip.startTick + n.startTick
                                         val absE = clip.startTick + n.endTick
                                         n.pitch == pitch && tick in (absS - 40L)..(absE + 40L)

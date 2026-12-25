@@ -339,7 +339,7 @@ object Engine {
         reverses: BooleanArray,
         loops: BooleanArray,
         gateds: BooleanArray,
-        chokes: IntArray,
+        chokes: IntArray, layout: IntArray,
     ): Int
 
     external fun pushMidiEvent(
@@ -384,7 +384,7 @@ object Engine {
         reverses: BooleanArray,
         loops: BooleanArray,
         gateds: BooleanArray,
-        chokes: IntArray,
+        chokes: IntArray, layout: IntArray,
     )
 }
 
