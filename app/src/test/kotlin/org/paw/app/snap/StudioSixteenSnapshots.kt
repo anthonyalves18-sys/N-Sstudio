@@ -26,6 +26,8 @@ class StudioSixteenSnapshots : SnapshotBase() {
                 c.addMidiNote(id,clip.id,pitch,240L,690L,94)
                 c.sendLiveMidi(id,MIDI_EV_NOTE_ON,0,pitch,94,0.74f)
             }
+            c.seek(0L,updateReturnPoint=false)
+            c.message=null
             val folder=File(c.projectDir,"kits/test").apply { mkdirs() }
             val entries=JSONArray()
             listOf("Guitars/Glass pickup","Guitars/Soft harmonics","Guitars/Clean bridge","Drums/Room snare","Bass/Short bass","FX/Air").forEachIndexed { i,path ->
@@ -40,6 +42,8 @@ class StudioSixteenSnapshots : SnapshotBase() {
             compose.onNodeWithContentDescription("Browse sounds").performClick()
             settle()
             compose.onNodeWithText("Import kit").assertExists()
+            compose.onAllNodesWithText("Guitars").onFirst().performClick()
+            settle()
             snap("v16-$device-sounds")
         } finally { c.stop() }
     }

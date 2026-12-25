@@ -124,6 +124,19 @@ class StudioSixteenTest {
         assertEquals(48,result.notes.single { it.channel==9 }.pitch)
     }
 
+    @Test fun sfzUsesManifestRelativePathsAndReportsUnsupportedRegions() {
+        val sound = Sound("Kit/Strings/soft pick.wav","kits/a/audio/b.wav","Kit","Guitars",48000,48,90,emptyList())
+        val map=kitSfz("Kit/play.sfz","""<group> lovel=12 hivel=100
+            <region> lokey=36 hikey=72 pitch_keycenter=48 sample=Strings/soft pick.wav
+            <region> key=61 sample=../outside.wav
+            <region> key=62 foo=3 sample=Strings/soft pick.wav""",mapOf(sound.path to sound))
+        assertEquals(2,map.zones.size)
+        assertEquals(48,map.zones.first().rootNote)
+        assertEquals(12,map.zones.last().minVelocity)
+        assertEquals(62,map.zones.last().high)
+        assertEquals(2,map.warnings.size)
+    }
+
     @Test fun kitPathsAndLabels() {
         listOf("../outside","/abs","C:/abs","dir/../a","a\\..\\b").forEach {
             assertTrue(runCatching { safeKitPath(it) }.isFailure)

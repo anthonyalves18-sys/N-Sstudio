@@ -61,6 +61,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var retry by remember { mutableStateOf<Pair<Uri,Boolean>?>(null) }
     var sounds by remember { mutableStateOf<List<Sound>>(emptyList()) }
+    var maps by remember { mutableStateOf<List<KitMap>>(emptyList()) }
     var category by remember { mutableStateOf("All") }
     var source by remember { mutableStateOf("") }
     var directory by remember { mutableStateOf("") }
@@ -137,7 +138,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
         close()
     }
     fun load(zones: List<InstrumentSampleBinding> = emptyList()) {
-        if (selected==null || blocked || waiting) return
+        if ((selected==null && zones.isEmpty()) || blocked || waiting) return
         if (pad >= 0 && zones.isEmpty()) {
             if (pad in cfg.lockedPads) { notice="Unlock this pad first"; return }
             if (pad in cfg.padSamples && confirm!="pad$pad") { confirm="pad$pad"; notice="Pad occupied · confirm Replace"; return }
@@ -161,13 +162,21 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
         select(filtered[i])
         scope.launch { list.scrollToItem(i) }
     }
+    suspend fun refresh() {
+        val (library, layouts)=withContext(Dispatchers.IO) {
+            val all=loadSounds(c.projectDir)
+            all to loadKitMaps(c.projectDir,all)
+        }
+        sounds=library
+        maps=layouts
+    }
     fun beginImport(uri: Uri, folder: Boolean) {
         if (activeJob!=null) return
         stop(); skipped=emptyList(); notice="Opening…"; retry=uri to folder
         activeJob=scope.launch {
             try {
                 val result=importKit(context,c.projectDir,uri,folder) { notice=it }
-                sounds=withContext(Dispatchers.IO) { loadSounds(c.projectDir) }
+                refresh()
                 category="All"; source=""; directory=""; search=""; filters=false
                 skipped=result.skipped
                 notice="${result.count} sounds · ${if (result.duplicate) "already imported" else "ready"} · ${skipped.size} skipped"
@@ -201,7 +210,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         focus.requestFocus()
-        sounds=withContext(Dispatchers.IO) { loadSounds(c.projectDir) }
+        refresh()
     }
     LaunchedEffect(busy) { if (busy) stop() }
     LaunchedEffect(category,source,directory,search) { list.scrollToItem(0) }
@@ -298,6 +307,20 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                         commit(cfg.copy(padSamples=map.padSamples+cfg.padSamples.filterKeys { it in cfg.lockedPads }))
                     }
                 }
+                for ((i,map) in maps.withIndex()) {
+                    Strip {
+                        SoundButton(if (confirm=="sfz$i") "Confirm keys" else "Load SFZ",enabled=!blocked && map.zones.isNotEmpty()) {
+                            if (confirm=="sfz$i") {
+                                edit=map.zones.first(); chord=false; waiting=false
+                                confirm="keys"; load(map.zones)
+                            } else {
+                                confirm="sfz$i"; notice="Replace key map · ${map.zones.size} regions · pads unchanged"
+                            }
+                        }
+                        Text(map.name,style=NameStyle.copy(color=Colors.text))
+                    }
+                    if (map.warnings.isNotEmpty()) Text("Skipped · "+map.warnings.joinToString(),style=DimStyle)
+                }
                 for (item in skipped) Text(item,style=DimStyle)
             }
             return@Column
@@ -345,6 +368,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                     SoundButton("All keys",pad<0) { pad=-1; edit=edit.copy(low=0,high=127,gated=true); confirm=""; waiting=false }
                     SoundButton("NôS chords",chord,pad<0) { chord=!chord }
                 }
+                if (chord && pad<0) Text("Turn off MPK Chords to avoid stacking chords.",style=DimStyle)
                 if (waiting) Text("Press a key or pad…",color=Colors.accent)
                 for (bank in 0..1) Strip {
                     repeat(8) { i ->
@@ -432,6 +456,15 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
             }
         }
         if (s!=null) {
+            if (trying && !busy) Strip {
+                if (pad<0) {
+                    for (key in edit.rootNote..minOf(127,edit.rootNote+12)) {
+                        SoundButton(noteName(key),key==edit.rootNote) { player.play(edit,key,.8f,true) }
+                    }
+                } else for (vel in listOf(32,64,96,127)) {
+                    SoundButton("Hit $vel") { player.play(edit,velocity=vel/127f) }
+                }
+            }
             Row(Modifier.fillMaxWidth().height(30.dp).background(Colors.well).padding(horizontal=7.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
                 Text(s.name,Modifier.weight(1f),style=NameStyle.copy(color=Colors.text,fontSize=11.sp),maxLines=1,overflow=TextOverflow.Ellipsis)

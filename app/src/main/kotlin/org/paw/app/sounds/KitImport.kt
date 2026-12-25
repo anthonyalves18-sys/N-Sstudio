@@ -204,7 +204,7 @@ internal suspend fun importKit(context: Context, project: File, uri: Uri, folder
                 val kept = File(output,"files/$path")
                 kept.parentFile!!.mkdirs()
                 check(src.renameTo(kept))
-                if (ext !in listOf("txt","md","pdf","rtf","jpg","png"))
+                if (ext !in listOf("txt","md","pdf","rtf","jpg","png","sfz"))
                     skipped.add("$path · " + if (ext in listOf("mid","midi")) "Use MIDI import" else "Stored only ($ext)")
                 continue
             }

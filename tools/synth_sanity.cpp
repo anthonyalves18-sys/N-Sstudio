@@ -206,6 +206,32 @@ void testLiveVsOfflineParityAndDeterminism(bool kit = false) {
             params.v[p] = 0;
         params.v[kInstAttackMs] = 3;
         params.v[kInstSampleRoot] = 48;
+        for (int interval : {0,7,12}) {
+            ShoegazeSynth probe;
+            probe.prepare(kRate,120.0f);
+            probe.setParams(params);
+            probe.setSampleSet(samples.get());
+            MidiEvent on;
+            on.type = kMidiNoteOn;
+            on.data1 = 48 + interval;
+            on.data2 = 100;
+            on.value = 100.0f / 127;
+            probe.handleEvent(on);
+            std::vector<float> wave(2*kRate);
+            probe.render(wave.data(),kRate,false);
+            int first = 0, last = 0, count = 0;
+            for (int j = kRate/5; j < kRate; ++j) {
+                if (wave[2*j-2] <= 0 && wave[2*j] > 0) {
+                    if (!count++) first = j;
+                    last = j;
+                }
+            }
+            assert(count > 50);
+            double hz = (count-1.)*kRate/(last-first);
+            double expected = 130.81278*std::pow(2.,interval/12.);
+            std::printf("Kit test: +%d semitones = %.3f Hz (target %.3f)\n",interval,hz,expected);
+            assert(std::abs(hz-expected)<0.2);
+        }
         const int chord[] = {48,52,55,59};
         seq.events.clear();
         for (int phase = 0; phase < 2; ++phase) {
