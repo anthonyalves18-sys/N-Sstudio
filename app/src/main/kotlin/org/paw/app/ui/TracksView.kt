@@ -234,11 +234,58 @@ internal fun TracksView(
                                 if (selected && track.kind == TRACK_BEAT && controller.selectedClip?.first != track.id) {
                                     PatternGhost(controller, ui, tl, track)
                                 }
+                                if (track.kind == org.paw.app.model.TRACK_INSTRUMENT) {
+                                    MidiClipsLaneOverlay(track, controller, ui, tl, Modifier.fillMaxSize())
+                                }
                             }
                         }
                         TakeLanes(controller, ui, track, tl, peaks, headerW)
                         Lanes(controller, ui, track, tl, headerW)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MidiClipsLaneOverlay(
+    track: Track,
+    controller: SongController,
+    ui: SongUi,
+    tl: TimelineState,
+    modifier: Modifier,
+) {
+    val song = controller.song
+    Canvas(
+        modifier.clickable {
+            selectTrack(controller, ui, track.id)
+            controller.ensureMidiClip(track.id)
+            ui.mode = SongMode.PianoRoll
+        },
+    ) {
+        val fpt = song.framesPerTick
+        for (mc in track.midiClips) {
+            val x0 = tl.pxOf(Math.round(mc.startTick * fpt))
+            val x1 = tl.pxOf(Math.round(mc.endTick * fpt))
+            if (x1 < 0f || x0 > size.width) continue
+            val left = x0.coerceAtLeast(0f)
+            val width = (x1 - left).coerceAtLeast(6f).coerceAtMost(size.width - left)
+            val fill = if (track.instrument?.frozen == true) androidx.compose.ui.graphics.Color(0xFF3A4E59).copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color(0xFF4F758C).copy(alpha = 0.45f)
+            drawRect(fill, Offset(left, 3f), androidx.compose.ui.geometry.Size(width, (size.height - 6f).coerceAtLeast(4f)))
+            drawRect(Colors.accent.copy(alpha = 0.75f), Offset(left, 3f), androidx.compose.ui.geometry.Size(width, (size.height - 6f).coerceAtLeast(4f)), style = androidx.compose.ui.graphics.drawscope.Stroke(1.2f))
+            // Miniature note bars inside the MIDI clip
+            val notes = mc.effectiveNotes()
+            if (notes.isNotEmpty()) {
+                val lo = notes.minOf { it.pitch }.coerceAtMost(48)
+                val hi = notes.maxOf { it.pitch }.coerceAtLeast(lo + 12)
+                val span = (hi - lo).coerceAtLeast(12).toFloat()
+                for (n in notes) {
+                    val nx0 = tl.pxOf(Math.round((mc.startTick + n.startTick) * fpt))
+                    val nx1 = tl.pxOf(Math.round((mc.startTick + n.endTick) * fpt))
+                    if (nx1 < 0f || nx0 > size.width) continue
+                    val ny = size.height - 8f - ((n.pitch - lo) / span) * (size.height - 16f).coerceAtLeast(4f)
+                    drawLine(androidx.compose.ui.graphics.Color(0xFFD5EAF5), Offset(nx0.coerceAtLeast(0f), ny), Offset(nx1.coerceAtMost(size.width), ny), strokeWidth = 2.2f)
                 }
             }
         }
@@ -338,9 +385,14 @@ private fun TrackHeader(
 ) {
     val open: (Boolean) -> Unit = { focusInput ->
         selectTrack(controller, ui, track.id)
-        ui.open(SongPanel.Inspector(track.id, focusInput = focusInput))
+        if (track.kind == org.paw.app.model.TRACK_INSTRUMENT && !focusInput) {
+            ui.open(SongPanel.Instrument(track.id))
+        } else {
+            ui.open(SongPanel.Inspector(track.id, focusInput = focusInput))
+        }
     }
     val beat = track.kind == TRACK_BEAT
+    val inst = track.kind == org.paw.app.model.TRACK_INSTRUMENT
     val tune = track.effects.firstOrNull { it.pluginId == TUNE }
     val fx = track.effects.filterNot { it.pluginId == TUNE }
     val trackIdx = controller.song.tracks.indexOfFirst { it.id == track.id } + 1
@@ -361,7 +413,7 @@ private fun TrackHeader(
                 .padding(horizontal = 5.dp, vertical = 3.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top row: track index + name + input badge + inspector button
+            // Top row: track index + name + input/inst badge + inspector button
             Row(Modifier.fillMaxWidth().height(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("%02d".format(trackIdx.coerceAtLeast(1)), style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted), maxLines = 1)
                 Text(
@@ -372,7 +424,18 @@ private fun TrackHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
                 AutomationSwitch(controller, ui, track)
-                if (!beat && wide) {
+                if (inst && wide) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Colors.accentFill)
+                            .border(1.dp, Colors.accent.copy(alpha = 0.6f), RoundedCornerShape(2.dp))
+                            .clickable { ui.open(SongPanel.Instrument(track.id)) }
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    ) {
+                        Text(if (track.instrument?.frozen == true) "FRZ" else "INST", style = MonoStyle.copy(fontSize = 8.sp, color = Colors.accent))
+                    }
+                } else if (!beat && wide) {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(2.dp))
@@ -386,7 +449,7 @@ private fun TrackHeader(
                 }
             }
 
-            // Second row: always-visible compact R/I/M/S micro-switches + Tune / FX count
+            // Second row: always-visible compact R/I/M/S micro-switches + Tune / Rack / Roll
             Row(
                 Modifier.fillMaxWidth().height(20.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -395,13 +458,33 @@ private fun TrackHeader(
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (!beat) {
                         Toggle("R", track.armed, Colors.red, { controller.setArmed(track.id, !track.armed) }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
-                        Toggle("I", track.monitor, Colors.accent, { controller.setMonitor(track.id, !track.monitor) }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
+                        if (!inst) {
+                            Toggle("I", track.monitor, Colors.accent, { controller.setMonitor(track.id, !track.monitor) }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
+                        }
                     }
                     Toggle("M", track.mute, Colors.warn, { controller.updateTrack(track.id) { it.copy(mute = !it.mute) } }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
                     Toggle("S", track.solo, Colors.green, { controller.updateTrack(track.id) { it.copy(solo = !it.solo) } }, Modifier.size(19.dp, 18.dp), size = 18.dp, fontSize = 9.sp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (!beat && wide) {
+                    if (inst) {
+                        Text(
+                            "Rack",
+                            style = MonoStyle.copy(fontSize = 9.sp, color = Colors.accent),
+                            modifier = Modifier.clickable {
+                                selectTrack(controller, ui, track.id)
+                                ui.open(SongPanel.Instrument(track.id))
+                            },
+                        )
+                        Text(
+                            "Roll",
+                            style = MonoStyle.copy(fontSize = 9.sp, color = Colors.text),
+                            modifier = Modifier.clickable {
+                                selectTrack(controller, ui, track.id)
+                                controller.ensureMidiClip(track.id)
+                                ui.mode = SongMode.PianoRoll
+                            },
+                        )
+                    } else if (!beat && wide) {
                         val tuneOn = tune != null && !tune.bypass && tune.mix > 0f
                         Text(
                             "Tune",

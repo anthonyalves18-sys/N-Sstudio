@@ -99,11 +99,21 @@ internal fun TransportBar(
                 ) { controller.playPause() }
                 Tool(
                     R.drawable.lc_circle,
-                    if (status.recording) "Recording" else "Record",
-                    active = status.recording,
+                    if (status.recording || controller.midiRecording) "Recording" else "Record",
+                    active = status.recording || controller.midiRecording,
                     ink = Colors.red,
                     size = 26.dp,
                 ) { controller.toggleRecord() }
+                val hasMidiOrInst = song.tracks.any { it.kind == org.paw.app.model.TRACK_INSTRUMENT } || controller.midiPorts.isNotEmpty()
+                if (hasMidiOrInst) {
+                    KeyCap(if (controller.midiOverdub) "OVR" else "REP", controller.midiOverdub) {
+                        controller.midiOverdub = !controller.midiOverdub
+                    }
+                    KeyCap("Panic", false) { controller.panicInstruments() }
+                }
+                if (controller.retrospectiveAvailable) {
+                    KeyCap("Keep", true) { controller.keepLastPhrase() }
+                }
                 Tool(R.drawable.lc_repeat, "Loop", song.loopEnabled, ink = Colors.text, size = 26.dp) {
                     toggleLoop(controller)
                 }

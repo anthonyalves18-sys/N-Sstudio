@@ -154,6 +154,97 @@ std::unique_ptr<HitList> toHits(JNIEnv* env, jlongArray frames, jintArray sample
     return list;
 }
 
+InstrumentPatchParams toInstParams(JNIEnv* env, jfloatArray arr, jint seed) {
+    InstrumentPatchParams p = InstrumentPatchParams::forPatch(kPatchGlassStrum);
+    const std::vector<float> vals = toFloatVector(env, arr);
+    const size_t n = std::min<size_t>(vals.size(), kInstParamCount);
+    for (size_t i = 0; i < n; ++i) p.v[i] = vals[i];
+    p.seed = static_cast<uint32_t>(seed);
+    return p;
+}
+
+std::unique_ptr<MidiSequence> toMidiSequence(JNIEnv* env, jint trackId, jlongArray frames,
+                                             jintArray types, jintArray channels,
+                                             jintArray data1, jintArray data2,
+                                             jfloatArray values, jlong endFrame) {
+    auto seq = std::make_unique<MidiSequence>();
+    const std::vector<int64_t> fr = toLongVector(env, frames);
+    const std::vector<float> va = toFloatVector(env, values);
+    auto toIntVec = [&](jintArray a) {
+        std::vector<jint> v(a ? env->GetArrayLength(a) : 0);
+        if (!v.empty()) env->GetIntArrayRegion(a, 0, static_cast<jsize>(v.size()), v.data());
+        return v;
+    };
+    const auto ty = toIntVec(types);
+    const auto ch = toIntVec(channels);
+    const auto d1 = toIntVec(data1);
+    const auto d2 = toIntVec(data2);
+    const size_t n = std::min({fr.size(), ty.size(), ch.size(), d1.size(), d2.size(), va.size()});
+    seq->events.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        MidiEvent ev;
+        ev.frame = fr[i];
+        ev.trackId = trackId;
+        ev.type = static_cast<uint8_t>(ty[i]);
+        ev.channel = static_cast<uint8_t>(ch[i] & 0x0F);
+        ev.data1 = static_cast<uint8_t>(d1[i] & 0x7F);
+        ev.data2 = static_cast<uint8_t>(d2[i] & 0x7F);
+        ev.value = va[i];
+        seq->events.push_back(ev);
+    }
+    std::stable_sort(seq->events.begin(), seq->events.end(),
+                     [](const MidiEvent& a, const MidiEvent& b) { return a.frame < b.frame; });
+    seq->endFrame = endFrame;
+    return seq;
+}
+
+std::unique_ptr<InstrumentSampleSet> loadInstrumentSamples(
+        JNIEnv* env, jintArray slotIndices, jobjectArray paths, jlongArray srcStarts,
+        jlongArray lengths, jintArray rootNotes, jfloatArray fineTunes, jfloatArray gains,
+        jbooleanArray reverses, jbooleanArray loops, jbooleanArray gateds, jintArray chokes,
+        jint* loadedCount) {
+    auto set = std::make_unique<InstrumentSampleSet>();
+    const std::vector<std::string> p = toStringVector(env, paths);
+    const std::vector<int64_t> ss = toLongVector(env, srcStarts);
+    const std::vector<int64_t> ln = toLongVector(env, lengths);
+    const std::vector<float> ft = toFloatVector(env, fineTunes);
+    const std::vector<float> gn = toFloatVector(env, gains);
+    const std::vector<uint8_t> rv = toBoolVector(env, reverses);
+    const std::vector<uint8_t> lp = toBoolVector(env, loops);
+    const std::vector<uint8_t> gt = toBoolVector(env, gateds);
+    auto toIntVec = [&](jintArray a) {
+        std::vector<jint> v(a ? env->GetArrayLength(a) : 0);
+        if (!v.empty()) env->GetIntArrayRegion(a, 0, static_cast<jsize>(v.size()), v.data());
+        return v;
+    };
+    const auto slots = toIntVec(slotIndices);
+    const auto roots = toIntVec(rootNotes);
+    const auto ch = toIntVec(chokes);
+    const size_t n = std::min({slots.size(), p.size(), ss.size(), ln.size()});
+    *loadedCount = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (p[i].empty()) continue;
+        Sample tmp;
+        std::string err;
+        if (!loadSampleSlice(p[i], ss[i], ln[i], tmp, err)) continue;
+        InstrumentSampleSlot* dst = nullptr;
+        if (slots[i] < 0) dst = &set->chromatic;
+        else if (slots[i] < 16) dst = &set->pads[slots[i]];
+        if (!dst) continue;
+        dst->stereo = std::move(tmp.stereo);
+        dst->frames = tmp.frames;
+        dst->rootNote = i < roots.size() ? roots[i] : 60;
+        dst->fineTuneCents = i < ft.size() ? ft[i] : 0.0f;
+        dst->gain = i < gn.size() ? gn[i] : 1.0f;
+        dst->reverse = i < rv.size() && rv[i] != 0;
+        dst->loop = i < lp.size() && lp[i] != 0;
+        dst->gated = i < gt.size() && gt[i] != 0;
+        dst->chokeGroup = i < ch.size() ? ch[i] : 0;
+        ++*loadedCount;
+    }
+    return set;
+}
+
 }  // namespace
 
 extern "C" {
@@ -532,6 +623,78 @@ JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_mixdownRun(
     gMixBank = SampleBank{};
     gMixHits = HitList{};
     return env->NewStringUTF(err.c_str());
+}
+
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackInstrument(
+        JNIEnv* env, jobject, jlong gen, jint trackId, jboolean enabled, jboolean frozen,
+        jfloatArray params, jint seed) {
+    AudioEngine::instance().setTrackInstrument(
+            gen, trackId, enabled != JNI_FALSE, frozen != JNI_FALSE,
+            toInstParams(env, params, seed));
+}
+
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackInstrumentParam(
+        JNIEnv*, jobject, jlong gen, jint trackId, jint paramIdx, jfloat value) {
+    AudioEngine::instance().setTrackInstrumentParam(gen, trackId, paramIdx, value);
+}
+
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackMidiSequence(
+        JNIEnv* env, jobject, jlong gen, jint trackId, jlongArray frames, jintArray types,
+        jintArray channels, jintArray data1, jintArray data2, jfloatArray values, jlong endFrame) {
+    AudioEngine::instance().setTrackMidiSequence(
+            gen, trackId,
+            toMidiSequence(env, trackId, frames, types, channels, data1, data2, values, endFrame));
+}
+
+JNIEXPORT jint JNICALL Java_org_paw_app_Engine_setTrackInstrumentSamples(
+        JNIEnv* env, jobject, jlong gen, jint trackId, jintArray slotIndices, jobjectArray paths,
+        jlongArray srcStarts, jlongArray lengths, jintArray rootNotes, jfloatArray fineTunes,
+        jfloatArray gains, jbooleanArray reverses, jbooleanArray loops, jbooleanArray gateds,
+        jintArray chokes) {
+    jint loaded = 0;
+    AudioEngine::instance().setTrackInstrumentSamples(
+            gen, trackId,
+            loadInstrumentSamples(env, slotIndices, paths, srcStarts, lengths, rootNotes,
+                                  fineTunes, gains, reverses, loops, gateds, chokes, &loaded));
+    return loaded;
+}
+
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_pushMidiEvent(
+        JNIEnv*, jobject, jint trackId, jint type, jint channel, jint data1, jint data2,
+        jfloat value) {
+    MidiEvent ev;
+    ev.trackId = trackId;
+    ev.type = static_cast<uint8_t>(type);
+    ev.channel = static_cast<uint8_t>(channel & 0x0F);
+    ev.data1 = static_cast<uint8_t>(data1 & 0x7F);
+    ev.data2 = static_cast<uint8_t>(data2 & 0x7F);
+    ev.value = value;
+    AudioEngine::instance().pushMidiEvent(ev);
+}
+
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_panicInstruments(JNIEnv*, jobject) {
+    AudioEngine::instance().panicAllInstruments();
+}
+
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackInstrument(
+        JNIEnv* env, jobject, jfloatArray params, jint seed, jfloat bpm, jboolean frozen,
+        jlongArray frames, jintArray types, jintArray channels, jintArray data1, jintArray data2,
+        jfloatArray values, jlong endFrame, jintArray slotIndices, jobjectArray paths,
+        jlongArray srcStarts, jlongArray lengths, jintArray rootNotes, jfloatArray fineTunes,
+        jfloatArray gains, jbooleanArray reverses, jbooleanArray loops, jbooleanArray gateds,
+        jintArray chokes) {
+    if (gMixTracks.empty()) return;
+    MixdownTrack& t = gMixTracks.back();
+    t.isInstrument = true;
+    t.instrumentFrozen = (frozen != JNI_FALSE);
+    t.bpm = bpm;
+    t.instParams = toInstParams(env, params, seed);
+    auto seq = toMidiSequence(env, t.id, frames, types, channels, data1, data2, values, endFrame);
+    t.midiSequence = std::move(*seq);
+    jint loaded = 0;
+    auto samples = loadInstrumentSamples(env, slotIndices, paths, srcStarts, lengths, rootNotes,
+                                         fineTunes, gains, reverses, loops, gateds, chokes, &loaded);
+    t.instSamples = std::shared_ptr<InstrumentSampleSet>(std::move(samples));
 }
 
 }  // extern "C"

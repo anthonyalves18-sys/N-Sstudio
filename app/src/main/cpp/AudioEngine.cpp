@@ -84,6 +84,9 @@ AudioEngine::TrackRT::TrackRT(int trackId, bool withRing) : id(trackId) {
 AudioEngine::TrackRT::~TrackRT() {
     delete chain.load(std::memory_order_relaxed);
     delete automation.load(std::memory_order_relaxed);
+    delete synth.load(std::memory_order_relaxed);
+    delete midiSeq.load(std::memory_order_relaxed);
+    delete instSamples.load(std::memory_order_relaxed);
 }
 
 AudioEngine& AudioEngine::instance() {
@@ -434,8 +437,10 @@ void AudioEngine::captureInput(oboe::AudioStream* in, bool countInDone) {
 
 uint64_t AudioEngine::adoptSeek() {
     const uint64_t gen = mSeekGen.load(std::memory_order_acquire);
+    mCbSeekedThisBurst = false;
     if (gen != mCbGen) {
         mCbGen = gen;
+        mCbSeekedThisBurst = true;
         mPlayhead.store(mPendingSeek.load(std::memory_order_relaxed),
                         std::memory_order_release);
         // Tells the disk thread this callback will no longer pop the rings,
@@ -446,18 +451,16 @@ uint64_t AudioEngine::adoptSeek() {
 }
 
 // Runs even when stopped, because armed tracks meter their input and (with
-// monitor on) pass it through to the output.
+// monitor on) pass it through to the output, and live MIDI plays instruments.
 void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recActive) {
     std::memset(mMixBuf.data(), 0, sizeof(float) * 2 * frames);
     TrackArray* arr = mTracksRT.load(std::memory_order_acquire);
     const bool anySolo = mSoloCount.load(std::memory_order_relaxed) > 0;
 
     // Two passes: every track's dry input first (ring and monitored input),
-    // then the sampler's voices on top, then each chain and fader. Voices
-    // land ahead of the chain so a sample plays through its track's effects.
-    // Actively capturing tracks drain their playback ring to stay time-aligned
-    // across punch-out, zero out existing dry material, and silence their bus
-    // unless software monitoring is explicitly enabled by the user.
+    // then the sampler's voices and instrument synths on top, then each chain
+    // and fader. Voices land ahead of the chain so samples & instruments play
+    // through their track's effects.
     float inPeaks[kMaxMeters] = {};
     bool captureSilent[kMaxMeters] = {};
     int trackIdx = 0;
@@ -479,8 +482,6 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
             if (monitorOn) {
                 const int n = std::min(frames, static_cast<int>(mInFramesThisBurst));
                 for (int i = 0; i < n; ++i) {
-                    // Ch1 and stereo both take the left sample; ch2 takes the
-                    // right. Mirror image for the right output.
                     const float l = mode == kInputCh2 ? mInFloat[2 * i + 1] : mInFloat[2 * i];
                     const float r = mode == kInputCh1 ? mInFloat[2 * i] : mInFloat[2 * i + 1];
                     tr->scratch[2 * i] += l;
@@ -496,6 +497,95 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
         ++trackIdx;
     }
 
+    // Drain live MIDI queue into instrument tracks (RT-safe, lock-free).
+    const bool overflowReset = mLiveMidi.consumeOverflowReset();
+    if (overflowReset) {
+        for (TrackRT* tr : arr->tracks) {
+            if (ShoegazeSynth* sy = tr->synth.load(std::memory_order_acquire)) sy->allNotesOff();
+        }
+    }
+    MidiEvent mev;
+    while (mLiveMidi.pop(mev)) {
+        if (mev.type == kMidiPanic) {
+            for (TrackRT* tr : arr->tracks) {
+                if (ShoegazeSynth* sy = tr->synth.load(std::memory_order_acquire)) sy->panic();
+            }
+        } else if (mev.type == kMidiAllNotesOff && mev.trackId < 0) {
+            for (TrackRT* tr : arr->tracks) {
+                if (ShoegazeSynth* sy = tr->synth.load(std::memory_order_acquire)) sy->allNotesOff();
+            }
+        } else {
+            for (TrackRT* tr : arr->tracks) {
+                if (tr->id != mev.trackId) continue;
+                if (ShoegazeSynth* sy = tr->synth.load(std::memory_order_acquire)) {
+                    sy->handleEvent(mev);
+                }
+                break;
+            }
+        }
+    }
+
+    // Release sequence-sustained notes cleanly when transport stops.
+    const bool justStopped = mCbWasRolling && !rolling;
+    mCbWasRolling = rolling;
+
+    const int64_t ph = mPlayhead.load(std::memory_order_relaxed);
+    const float bpm = mTempoBpm.load(std::memory_order_relaxed);
+    const bool loopOn = mLoopEnabled.load(std::memory_order_acquire);
+    const int64_t ls = loopOn ? mLoopStart.load(std::memory_order_relaxed) : -1;
+    const int64_t le = mLoopEnd.load(std::memory_order_relaxed);
+    int totalVoices = 0;
+
+    for (TrackRT* tr : arr->tracks) {
+        ShoegazeSynth* sy = tr->synth.load(std::memory_order_acquire);
+        if (!sy) continue;
+        sy->setTempo(bpm);
+        sy->setSampleSet(tr->instSamples.load(std::memory_order_acquire));
+        if (justStopped) sy->allNotesOff();
+        if (tr->instrumentFrozen.load(std::memory_order_acquire)) {
+            if (sy->activeVoiceCount() > 0) sy->allNotesOff();
+            continue;
+        }
+        if (rolling) {
+            auto* lanes = tr->automation.load(std::memory_order_acquire);
+            bool hasInstAuto = false;
+            if (lanes) {
+                for (const AutoLaneC& lane : lanes->lanes) {
+                    if (lane.kind == kAutoInstParam && !lane.points.empty()) {
+                        hasInstAuto = true;
+                        break;
+                    }
+                }
+            }
+            const MidiSequence* seq = tr->midiSeq.load(std::memory_order_acquire);
+            if (hasInstAuto && lanes) {
+                for (int off = 0; off < frames;) {
+                    int64_t at = ph + off;
+                    if (ls >= 0 && le > ls && ph < le && at >= le)
+                        at = ls + (at - le) % (le - ls);
+                    int n = std::min(64 - static_cast<int>(at & 63), frames - off);
+                    if (ls >= 0 && le > ls && at < le)
+                        n = static_cast<int>(std::min<int64_t>(n, le - at));
+                    for (const AutoLaneC& lane : lanes->lanes) {
+                        if (lane.kind == kAutoInstParam && !lane.points.empty() && lane.port >= 0) {
+                            sy->setParam(lane.port, lane.eval(at - (at & 63), sy->getParam(lane.port)));
+                        }
+                    }
+                    sy->renderScheduled(seq, at, n, tr->scratch.data() + 2 * off, true,
+                                        ls, le, mCbSeekedThisBurst && off == 0);
+                    off += n;
+                }
+            } else {
+                sy->renderScheduled(seq, ph, frames, tr->scratch.data(), true,
+                                    ls, le, mCbSeekedThisBurst);
+            }
+        } else {
+            sy->render(tr->scratch.data(), frames, true);
+        }
+        totalVoices += sy->activeVoiceCount();
+    }
+    mActiveVoicesPub.store(totalVoices, std::memory_order_relaxed);
+
     mVoices.adopt(mSamplesRT.load(std::memory_order_acquire));
     SampleTrigger trig;
     while (mTriggers.read(reinterpret_cast<uint8_t*>(&trig), sizeof trig) == sizeof trig)
@@ -507,7 +597,6 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
         return nullptr;
     });
 
-    const int64_t ph = mPlayhead.load(std::memory_order_relaxed);
     int meterCount = 0;
     for (TrackRT* tr : arr->tracks) {
         EffectChain* chain = tr->chain.load(std::memory_order_acquire);
@@ -522,9 +611,7 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
         const float peak = processBus(tr->scratch.data(), mMixBuf.data(), frames, ph,
                 tr->gain.load(std::memory_order_relaxed), tr->pan.load(std::memory_order_relaxed),
                 silent, true, chain, lanes && lanes->owner == chain ? lanes : nullptr,
-                tr->smoothL, tr->smoothR, false,
-                mLoopEnabled.load(std::memory_order_acquire) ? mLoopStart.load(std::memory_order_relaxed) : -1,
-                mLoopEnd.load(std::memory_order_relaxed));
+                tr->smoothL, tr->smoothR, false, ls, le);
 
         // Armed tracks always show what the input is doing, even when the
         // fader is down or monitoring is off.
@@ -593,13 +680,14 @@ void AudioEngine::advancePlayhead(int frames) {
     mPlayhead.store(ph, std::memory_order_release);
 }
 
-oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* audioData,
+oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream* stream, void* audioData,
                                                    int32_t numFrames) {
     // Claims this thread as the real-time one on the first burst, and makes any
     // allocation or free reached from here an abort, the helpers below included,
     // since the scope lives for the whole burst. See RtCheck.h.
     PAW_ASSERT_RT();
     PAW_RT_SCOPE();
+    const auto tStart = std::chrono::steady_clock::now();
     if (!mFpuConfigured) {  // first burst on this callback thread
         enableFlushToZero();
         mFpuConfigured = true;
@@ -660,6 +748,14 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* aud
     }
 
     if (rolling) advancePlayhead(frames);
+    const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - tStart)
+                                   .count();
+    mCallbackUsPub.store(elapsedUs, std::memory_order_relaxed);
+    if (stream) {
+        auto xr = stream->getXRunCount();
+        if (xr) mXrunsPub.store(xr.value(), std::memory_order_relaxed);
+    }
     return oboe::DataCallbackResult::Continue;
 }
 
@@ -863,6 +959,9 @@ void AudioEngine::drainRetiredLocked(bool force) {
         delete r.bank;
         delete r.hits;
         delete r.automation;
+        delete r.synth;
+        delete r.midiSeq;
+        delete r.instSamples;
         r.track.reset();  // last reference: ~TrackRT deletes its chain and ring
     }
     mRetired.resize(keep);
@@ -969,6 +1068,9 @@ void AudioEngine::resetSongScopeLocked() {
     for (auto& tr : doomed) retireLocked(nullptr, nullptr, std::move(tr));
 
     // Metronome, loop, transport, playhead.
+    mLiveMidi.clear();
+    mTempoBpm.store(120.0f, std::memory_order_relaxed);
+    mActiveVoicesPub.store(0, std::memory_order_relaxed);
     mClickEnabled.store(false, std::memory_order_relaxed);
     mFramesPerBeat.store(std::max<int64_t>(1, mSampleRate.load(std::memory_order_relaxed) / 2),
                          std::memory_order_relaxed);  // 120 bpm
@@ -1177,6 +1279,7 @@ void AudioEngine::setMetronome(int64_t gen, bool enabled, float bpm, int beatsPe
     if (!acceptGenLocked(gen, "setMetronome")) return;
     mClickEnabled.store(enabled, std::memory_order_relaxed);
     if (bpm > 0.0f) {
+        mTempoBpm.store(bpm, std::memory_order_relaxed);
         const int rate = mSampleRate.load(std::memory_order_relaxed);
         mFramesPerBeat.store(std::max<int64_t>(1, std::llround(60.0 * rate / bpm)),
                              std::memory_order_relaxed);
@@ -1585,6 +1688,96 @@ void AudioEngine::triggerSample(int index, float velocity) {
     mTriggers.write(reinterpret_cast<const uint8_t*>(&trig), sizeof trig);
 }
 
+void AudioEngine::setTrackInstrument(int64_t gen, int trackId, bool enabled, bool frozen,
+                                     const InstrumentPatchParams& params) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "setTrackInstrument")) return;
+    TrackRT* tr = trackForParamsLocked(trackId);
+    tr->instrumentFrozen.store(frozen, std::memory_order_release);
+    ShoegazeSynth* cur = tr->synth.load(std::memory_order_acquire);
+    if (!enabled) {
+        if (cur) {
+            ShoegazeSynth* old = tr->synth.exchange(nullptr, std::memory_order_acq_rel);
+            Retired r;
+            r.synth = old;
+            r.tick = mTicks.load(std::memory_order_acquire);
+            mRetired.push_back(std::move(r));
+            wakeDiskLocked();
+        }
+        return;
+    }
+    if (!cur) {
+        auto* next = new ShoegazeSynth();
+        next->prepare(mSampleRate.load(std::memory_order_relaxed),
+                      mTempoBpm.load(std::memory_order_relaxed));
+        next->setParams(params);
+        next->setSampleSet(tr->instSamples.load(std::memory_order_acquire));
+        tr->synth.store(next, std::memory_order_release);
+    } else {
+        cur->setParams(params);
+    }
+}
+
+void AudioEngine::setTrackInstrumentParam(int64_t gen, int trackId, int paramIdx, float value) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "setTrackInstrumentParam")) return;
+    TrackRT* tr = trackForParamsLocked(trackId);
+    if (ShoegazeSynth* sy = tr->synth.load(std::memory_order_acquire)) {
+        sy->setParam(paramIdx, value);
+    }
+}
+
+void AudioEngine::setTrackMidiSequence(int64_t gen, int trackId,
+                                       std::unique_ptr<MidiSequence> seq) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "setTrackMidiSequence")) return;
+    TrackRT* tr = trackForParamsLocked(trackId);
+    MidiSequence* old = tr->midiSeq.exchange(seq.release(), std::memory_order_acq_rel);
+    if (old) {
+        Retired r;
+        r.midiSeq = old;
+        r.tick = mTicks.load(std::memory_order_acquire);
+        mRetired.push_back(std::move(r));
+        wakeDiskLocked();
+    }
+}
+
+void AudioEngine::setTrackInstrumentSamples(int64_t gen, int trackId,
+                                            std::unique_ptr<InstrumentSampleSet> samples) {
+    PAW_ASSERT_CONTROL();
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!acceptGenLocked(gen, "setTrackInstrumentSamples")) return;
+    TrackRT* tr = trackForParamsLocked(trackId);
+    InstrumentSampleSet* next = samples.release();
+    InstrumentSampleSet* old = tr->instSamples.exchange(next, std::memory_order_acq_rel);
+    if (ShoegazeSynth* sy = tr->synth.load(std::memory_order_acquire)) {
+        sy->setSampleSet(next);
+    }
+    if (old) {
+        Retired r;
+        r.instSamples = old;
+        r.tick = mTicks.load(std::memory_order_acquire);
+        mRetired.push_back(std::move(r));
+        wakeDiskLocked();
+    }
+}
+
+void AudioEngine::pushMidiEvent(const MidiEvent& ev) {
+    PAW_ASSERT_CONTROL();
+    mLiveMidi.push(ev);
+}
+
+void AudioEngine::panicAllInstruments() {
+    PAW_ASSERT_CONTROL();
+    MidiEvent ev;
+    ev.trackId = -1;
+    ev.type = kMidiPanic;
+    mLiveMidi.push(ev);
+}
+
 void AudioEngine::setChainControl(int64_t gen, int trackId, int unitIdx, int controlIdx,
                                   float value) {
     PAW_ASSERT_CONTROL();
@@ -1633,6 +1826,10 @@ void AudioEngine::stateSnapshot(int64_t* out) {
     out[kStDroppedCalls] = mDroppedCalls.load(std::memory_order_relaxed);
     out[kStMissingTakes] = mMissingTakes.load(std::memory_order_relaxed);
     out[kStPreviewPos] = mPreviewPosPub.load(std::memory_order_relaxed);
+    out[kStActiveVoices] = mActiveVoicesPub.load(std::memory_order_relaxed);
+    out[kStMidiDropped] = static_cast<int64_t>(mLiveMidi.droppedCount());
+    out[kStCallbackUs] = mCallbackUsPub.load(std::memory_order_relaxed);
+    out[kStXruns] = mXrunsPub.load(std::memory_order_relaxed);
 }
 
 int AudioEngine::meterSnapshot(int* ids, float* peaks, int cap) {

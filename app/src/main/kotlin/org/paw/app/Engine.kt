@@ -295,6 +295,88 @@ object Engine {
     )
 
     external fun mixdownRun(sampleRate: Int, outPath: String, tailMs: Int, from: Long, until: Long, stats: LongArray): String
+
+    // ---- Instruments & MIDI ----
+
+    external fun setTrackInstrument(
+        gen: Long,
+        trackId: Int,
+        enabled: Boolean,
+        frozen: Boolean,
+        params: FloatArray,
+        seed: Int,
+    )
+
+    external fun setTrackInstrumentParam(
+        gen: Long,
+        trackId: Int,
+        paramIdx: Int,
+        value: Float,
+    )
+
+    external fun setTrackMidiSequence(
+        gen: Long,
+        trackId: Int,
+        frames: LongArray,
+        types: IntArray,
+        channels: IntArray,
+        data1: IntArray,
+        data2: IntArray,
+        values: FloatArray,
+        endFrame: Long,
+    )
+
+    external fun setTrackInstrumentSamples(
+        gen: Long,
+        trackId: Int,
+        slotIndices: IntArray,
+        paths: Array<String>,
+        srcStarts: LongArray,
+        lengths: LongArray,
+        rootNotes: IntArray,
+        fineTunes: FloatArray,
+        gains: FloatArray,
+        reverses: BooleanArray,
+        loops: BooleanArray,
+        gateds: BooleanArray,
+        chokes: IntArray,
+    ): Int
+
+    external fun pushMidiEvent(
+        trackId: Int,
+        type: Int,
+        channel: Int,
+        data1: Int,
+        data2: Int,
+        value: Float,
+    )
+
+    external fun panicInstruments()
+
+    external fun mixdownSetTrackInstrument(
+        params: FloatArray,
+        seed: Int,
+        bpm: Float,
+        frozen: Boolean,
+        frames: LongArray,
+        types: IntArray,
+        channels: IntArray,
+        data1: IntArray,
+        data2: IntArray,
+        values: FloatArray,
+        endFrame: Long,
+        slotIndices: IntArray,
+        paths: Array<String>,
+        srcStarts: LongArray,
+        lengths: LongArray,
+        rootNotes: IntArray,
+        fineTunes: FloatArray,
+        gains: FloatArray,
+        reverses: BooleanArray,
+        loops: BooleanArray,
+        gateds: BooleanArray,
+        chokes: IntArray,
+    )
 }
 
 // ---- Recorder engine state ----
@@ -329,7 +411,11 @@ const val ST_DROPPED_CALLS = 14
 const val ST_MISSING_TAKES = 15
 /** Frames into the looping pattern preview; -1 when none plays. */
 const val ST_PREVIEW_POS = 16
-const val ENGINE_STATE_SLOTS = 17
+const val ST_ACTIVE_VOICES = 17
+const val ST_MIDI_DROPPED = 18
+const val ST_CALLBACK_US = 19
+const val ST_XRUNS = 20
+const val ENGINE_STATE_SLOTS = 21
 
 // What toggleRecordSession() did; mirrors AudioEngine.h's kRecToggle* codes.
 const val REC_TOGGLE_ERROR = 0
@@ -369,5 +455,9 @@ data class EngineStatus(
     val droppedCalls: Long = 0,
     /** Take files the renderer couldn't open; they play as silence. */
     val missingTakes: Long = 0,
+    val activeVoices: Int = 0,
+    val midiDropped: Long = 0,
+    val callbackUs: Long = 0,
+    val xruns: Long = 0,
 )
 

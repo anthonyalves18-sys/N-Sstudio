@@ -7,11 +7,19 @@
 
 #include "EffectHost.h"
 #include "Mix.h"
+#include "ShoegazeSynth.h"
 #include "WavFile.h"
 
 namespace {
 
 constexpr int kChunk = 4096;
+
+void applyInstAutomationAt(const AutoSet& set, int64_t frame, ShoegazeSynth& synth) {
+    for (const AutoLaneC& lane : set.lanes) {
+        if (lane.kind != kAutoInstParam || lane.points.empty() || lane.port < 0) continue;
+        synth.setParam(lane.port, lane.eval(frame, synth.getParam(lane.port)));
+    }
+}
 
 }  // namespace
 
@@ -19,9 +27,12 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
                           const SampleBank& bank, const HitList& hits, int sampleRate,
                           const std::string& outPath, RenderOptions options, RenderStats* stats) {
     int64_t endFrame = 0;
-    for (const MixdownTrack& t : tracks)
+    for (const MixdownTrack& t : tracks) {
         for (const ClipRef& c : t.clips)
             endFrame = std::max(endFrame, c.timelineStart + c.length);
+        if (t.isInstrument && !t.instrumentFrozen)
+            endFrame = std::max(endFrame, t.midiSequence.endFrame);
+    }
     for (const SampleHit& h : hits.hits)
         if (h.sample >= 0 && h.sample < static_cast<int>(bank.samples.size()))
             endFrame = std::max(endFrame, h.frame + bank.samples[h.sample].frames);
@@ -38,9 +49,10 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
     // two-second taps including a further bus delay and reverb pre-delay.
     auto waitMs = [](const MixdownTrack& t) {
         int wait = 0;
+        if (t.isInstrument && !t.instrumentFrozen) wait += 2200;
         for (const auto& id : t.effectIds) {
             if (id == "builtin:paw_delay") wait += 2050;
-            else if (id == "builtin:paw_reverb") wait += 400;
+            else if (id == "builtin:paw_reverb" || id == "builtin:aw_galactic") wait += 600;
             else if (id.find("builtin:") != 0) wait += 3000;
         }
         return wait;
@@ -58,12 +70,14 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
     const bool anySolo =
             std::any_of(tracks.begin(), tracks.end(), [](const MixdownTrack& t) { return t.solo; });
 
-    // Fresh effect instances per render; live chains keep their state.
+    // Fresh effect & instrument instances per render; live chains keep their state.
     struct TrackState {
         const MixdownTrack* model;
         TimelineRenderer renderer;
         float left = 0, right = 0;
         std::unique_ptr<EffectChain> chain;
+        std::unique_ptr<ShoegazeSynth> synth;
+        bool hasInstAuto = false;
         std::vector<float> buf;
     };
     std::vector<TrackState> states;
@@ -76,6 +90,18 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
             st.chain.reset(EffectHost::instance().buildChain(t.effectIds, t.effectValues,
                                                              t.effectBypasses, t.effectMixes,
                                                              sampleRate, kChunk));
+        if (t.isInstrument && !t.instrumentFrozen) {
+            st.synth = std::make_unique<ShoegazeSynth>();
+            st.synth->prepare(sampleRate, t.bpm);
+            st.synth->setParams(t.instParams);
+            st.synth->setSampleSet(t.instSamples.get());
+            for (const auto& lane : t.automation.lanes) {
+                if (lane.kind == kAutoInstParam && !lane.points.empty()) {
+                    st.hasInstAuto = true;
+                    break;
+                }
+            }
+        }
         states.push_back(std::move(st));
     }
     std::unique_ptr<EffectChain> masterChain;
@@ -95,9 +121,25 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
         const int frames = static_cast<int>(std::min<int64_t>(kChunk, endFrame - pos));
         std::memset(mixBuf.data(), 0, sizeof(float) * 2 * frames);
 
-        // Clips first, then the voices on top, then chains and faders: the
-        // order the callback mixes in.
-        for (TrackState& st : states) st.renderer.render(st.model->clips, pos, frames, st.buf.data());
+        // Clips first, then instruments and sampler voices on top, then chains and faders:
+        // identical order to the live callback.
+        for (TrackState& st : states) {
+            st.renderer.render(st.model->clips, pos, frames, st.buf.data());
+            if (st.synth) {
+                if (st.hasInstAuto) {
+                    for (int off = 0; off < frames;) {
+                        const int64_t at = pos + off;
+                        const int n = std::min(64 - static_cast<int>(at & 63), frames - off);
+                        applyInstAutomationAt(st.model->automation, at - (at & 63), *st.synth);
+                        st.synth->renderScheduled(&st.model->midiSequence, at, n,
+                                                  st.buf.data() + 2 * off, true);
+                        off += n;
+                    }
+                } else {
+                    st.synth->renderScheduled(&st.model->midiSequence, pos, frames, st.buf.data(), true);
+                }
+            }
+        }
         voices.startHits(hits, pos, frames, 0);
         voices.render(frames, [&states](int trackId) -> float* {
             for (TrackState& st : states)

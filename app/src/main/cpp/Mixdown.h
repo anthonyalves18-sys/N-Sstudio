@@ -1,9 +1,11 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Automation.h"
+#include "MidiTypes.h"
 #include "Sampler.h"
 #include "Timeline.h"
 
@@ -23,6 +25,12 @@ struct MixdownTrack {
     std::vector<uint8_t> effectBypasses;
     std::vector<float> effectMixes;
     AutoSet automation;
+    bool isInstrument = false;
+    bool instrumentFrozen = false;
+    float bpm = 120.0f;
+    InstrumentPatchParams instParams = InstrumentPatchParams::forPatch(kPatchGlassStrum);
+    MidiSequence midiSequence;
+    std::shared_ptr<InstrumentSampleSet> instSamples;
 };
 
 // -1 preserves the original fixed internal preview length. A positive tail

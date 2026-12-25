@@ -12,10 +12,12 @@
 #include <thread>
 #include <vector>
 
+#include "MidiTypes.h"
 #include "RingBuffer.h"
 #include "Audition.h"
 #include "RtCheck.h"
 #include "Sampler.h"
+#include "ShoegazeSynth.h"
 #include "Timeline.h"
 #include "WavFile.h"
 
@@ -120,7 +122,11 @@ public:
     static constexpr int kStMissingTakes = 15;
     // Where a pattern preview is, in frames into its loop; -1 when none plays.
     static constexpr int kStPreviewPos = 16;
-    static constexpr int kStateSlots = 17;
+    static constexpr int kStActiveVoices = 17;
+    static constexpr int kStMidiDropped = 18;
+    static constexpr int kStCallbackUs = 19;
+    static constexpr int kStXruns = 20;
+    static constexpr int kStateSlots = 21;
 
     // Meter slots the callback publishes each burst, plus one for the master.
     static constexpr int kMaxMeters = 64;
@@ -203,6 +209,16 @@ public:
     // keeps its position (modulo the new length), so editing while it plays
     // never restarts it; nullptr stops it.
     void setPreview(int64_t gen, std::unique_ptr<HitList> preview);
+
+    // Instruments & MIDI.
+    void setTrackInstrument(int64_t gen, int trackId, bool enabled, bool frozen,
+                            const InstrumentPatchParams& params);
+    void setTrackInstrumentParam(int64_t gen, int trackId, int paramIdx, float value);
+    void setTrackMidiSequence(int64_t gen, int trackId, std::unique_ptr<MidiSequence> seq);
+    void setTrackInstrumentSamples(int64_t gen, int trackId,
+                                   std::unique_ptr<InstrumentSampleSet> samples);
+    void pushMidiEvent(const MidiEvent& ev);
+    void panicAllInstruments();
 
     // Transport. Total and idempotent commands that decide under the engine's
     // own lock and report what happened, so no caller has to branch on a copy
@@ -318,6 +334,10 @@ private:
         std::atomic<int> inputMode{kInputCh1};
         std::atomic<EffectChain*> chain{nullptr};
         std::atomic<AutoSet*> automation{nullptr};
+        std::atomic<ShoegazeSynth*> synth{nullptr};
+        std::atomic<MidiSequence*> midiSeq{nullptr};
+        std::atomic<InstrumentSampleSet*> instSamples{nullptr};
+        std::atomic<bool> instrumentFrozen{false};
         // Playback ring: dry interleaved stereo float, disk thread -> callback.
         std::unique_ptr<RingBuffer> ring;
         // Callback-owned.
@@ -362,9 +382,7 @@ private:
         RecordResultData result;
     };
 
-    // One retired graph object, waiting out the callback. Exactly one of the
-    // six is set; the shared_ptr form keeps a removed TrackRT (and the chain
-    // its destructor deletes) alive past the last disk-thread reference.
+    // One retired graph object, waiting out the callback.
     struct Retired {
         TrackArray* array = nullptr;
         EffectChain* chain = nullptr;
@@ -372,6 +390,9 @@ private:
         SampleBank* bank = nullptr;
         HitList* hits = nullptr;
         AutoSet* automation = nullptr;
+        ShoegazeSynth* synth = nullptr;
+        MidiSequence* midiSeq = nullptr;
+        InstrumentSampleSet* instSamples = nullptr;
         std::shared_ptr<Audition> pair;
         uint64_t tick = 0;
     };
@@ -507,6 +528,13 @@ private:
     std::atomic<int64_t> mPreviewPosPub{-1};
     RingBuffer mTriggers{sizeof(SampleTrigger) * 256};
     VoicePool mVoices;
+    LiveMidiQueue mLiveMidi;
+    std::atomic<float> mTempoBpm{120.0f};
+    std::atomic<int> mActiveVoicesPub{0};
+    std::atomic<int64_t> mCallbackUsPub{0};
+    std::atomic<int64_t> mXrunsPub{0};
+    bool mCbSeekedThisBurst = false;  // callback thread only
+    bool mCbWasRolling = false;       // callback thread only
 
     // Metronome / count-in / loop.
     std::atomic<bool> mClickEnabled{false};

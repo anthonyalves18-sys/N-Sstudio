@@ -8,6 +8,7 @@ const val AUTO_GAIN = 0
 const val AUTO_PAN = 1
 const val AUTO_FX_WET = 2
 const val AUTO_FX_PARAM = 3
+const val AUTO_INST_PARAM = 4
 
 enum class Curve { Linear, Smooth, Exponential, Hold }
 
@@ -31,7 +32,7 @@ data class AutoLane(
     val bypass: Boolean = false,
 ) {
     init {
-        require(kind in AUTO_GAIN..AUTO_FX_PARAM) { "Invalid automation kind $kind." }
+        require(kind in AUTO_GAIN..AUTO_INST_PARAM) { "Invalid automation kind $kind." }
     }
 
     fun evaluate(frame: Long): Float? {
@@ -192,7 +193,7 @@ internal fun List<AutoLane>.phaseBounds(): DoubleArray {
 // Replacing a preset never assigns an unrelated processor a stale lane.
 // Same-type duplicates keep their relative occurrence. Explicit moves use shiftSlotsOnMove.
 internal fun Track.remapChain(next: List<Effect>) = automation.mapNotNull { lane ->
-    if (lane.kind < AUTO_FX_WET) return@mapNotNull lane
+    if (lane.kind < AUTO_FX_WET || lane.kind == AUTO_INST_PARAM) return@mapNotNull lane
     val id = effects.getOrNull(lane.slot)?.pluginId ?: return@mapNotNull null
     val occurrence = effects.take(lane.slot).count { it.pluginId == id }
     val slot = next.indices.filter { next[it].pluginId == id }.getOrNull(occurrence) ?: return@mapNotNull null
@@ -200,9 +201,13 @@ internal fun Track.remapChain(next: List<Effect>) = automation.mapNotNull { lane
 }
 
 internal fun Track.renderLanes() = automation.filter {
-    !it.bypass && it.points.isNotEmpty() && (it.kind < AUTO_FX_WET ||
-        effects.getOrNull(it.slot)?.let { fx -> fx.pluginId != "builtin:nos_tune" &&
-            (it.kind == AUTO_FX_WET || it.port in fx.values.indices) } == true)
+    !it.bypass && it.points.isNotEmpty() && when {
+        it.kind < AUTO_FX_WET -> true
+        it.kind == AUTO_INST_PARAM -> kind == TRACK_INSTRUMENT && it.port in 0 until INST_PARAM_COUNT
+        else -> effects.getOrNull(it.slot)?.let { fx ->
+            fx.pluginId != "builtin:nos_tune" && (it.kind == AUTO_FX_WET || it.port in fx.values.indices)
+        } == true
+    }
 }
 
 /**

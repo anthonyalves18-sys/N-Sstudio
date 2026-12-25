@@ -110,6 +110,22 @@ internal fun ClipBar(
                             padding = 8.dp,
                             onClick = { ui.open(SongPanel.SampleToKit(track.id, clip.id)) },
                         )
+                        AppButton(
+                            "Vocal Haze",
+                            accent = Colors.accent,
+                            height = 24.dp,
+                            fontSize = 10.sp,
+                            padding = 8.dp,
+                            onClick = { controller.assignClipToVocalHaze(track.id, clip.id) },
+                        )
+                        AppButton(
+                            "Rev Pad B7",
+                            accent = Colors.accent,
+                            height = 24.dp,
+                            fontSize = 10.sp,
+                            padding = 8.dp,
+                            onClick = { controller.assignClipToPad(track.id, clip.id, padSlot = 14, reverse = true) },
+                        )
                     }
                     PlaceActions(controller, track, clip) { page = it }
                 }

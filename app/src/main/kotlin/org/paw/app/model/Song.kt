@@ -229,6 +229,8 @@ data class Track(
     val takeLanes: List<TakeLaneItem> = emptyList(),
     val compRegions: List<CompRegion> = emptyList(),
     val compCrossfadeMs: Int = 8,
+    val instrument: InstrumentConfig? = null,
+    val midiClips: List<MidiClip> = emptyList(),
 )
 
 data class Song(
@@ -258,7 +260,11 @@ data class Song(
     val songNotes: SongNotes = SongNotes(),
 ) {
     val endFrame: Long
-        get() = tracks.maxOfOrNull { t -> t.clips.maxOfOrNull { it.end } ?: 0L } ?: 0L
+        get() = tracks.maxOfOrNull { t ->
+            val audioEnd = t.clips.maxOfOrNull { it.end } ?: 0L
+            val midiEnd = t.midiClips.maxOfOrNull { Math.round(it.endTick * framesPerTick) } ?: 0L
+            maxOf(audioEnd, midiEnd)
+        } ?: 0L
 
     fun pattern(id: Int?): Pattern? = patterns.find { it.id == id }
 
@@ -461,6 +467,8 @@ private fun Track.toJson() = JSONObject().apply {
     if(takeLanes.isNotEmpty()) put("takeLanes", JSONArray(takeLanes.map { it.toJson() }))
     if(compRegions.isNotEmpty()) put("compRegions", JSONArray(compRegions.map { it.toJson() }))
     if(compCrossfadeMs != 8) put("compCrossfadeMs", compCrossfadeMs)
+    instrument?.let { put("instrument", it.toJson()) }
+    if(midiClips.isNotEmpty()) put("midiClips", JSONArray(midiClips.map { it.toJson() }))
     put("effects", JSONArray(effects.map { it.toJson() }))
 }
 
@@ -644,6 +652,10 @@ private fun trackFromJson(o: JSONObject): Track {
             (0 until a.length()).mapNotNull { i -> compRegionFromJson(a.getJSONObject(i)) }
         }.orEmpty(),
         compCrossfadeMs = o.optInt("compCrossfadeMs", 8).coerceIn(2, 40),
+        instrument = instrumentConfigFromJson(o.optJSONObject("instrument")),
+        midiClips = o.optJSONArray("midiClips")?.let { a ->
+            List(a.length()) { i -> midiClipFromJson(a.getJSONObject(i)) }
+        }.orEmpty(),
         effects = (0 until effects.length()).map { effectFromJson(effects.getJSONObject(it)) },
     )
 }

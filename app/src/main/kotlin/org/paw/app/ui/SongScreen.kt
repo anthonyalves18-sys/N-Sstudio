@@ -219,6 +219,7 @@ fun SongScreen(
                                         }
                                         SongMode.Mix -> MixerView(controller, ui, short)
                                         SongMode.Beats -> BeatsMode(controller, ui, compact, short)
+                                        SongMode.PianoRoll -> PianoRollWorkspace(controller, ui, compact)
                                     }
                                     if (panel != null && compact) {
                                         PanelHost(controller, ui, tl, compact, Modifier.fillMaxSize().blockTouches())
@@ -313,6 +314,9 @@ fun SongScreen(
                         Box(Modifier.fillMaxWidth().height(clampedDockH.dp)) {
                             ConsoleMixerContent(controller = controller, ui = ui, short = false, docked = true)
                         }
+                    }
+                    if (!hideSecondary && ui.showTouchController && !(ui.showLyricsDock && imeVisible)) {
+                        TouchControllerBar(controller = controller, ui = ui)
                     }
                 }
                 // Floating desktop plugin windows span the workspace below Transport/MenuBar.

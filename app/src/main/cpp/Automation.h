@@ -13,6 +13,7 @@ enum AutoKind : int {
     kAutoPan = 1,
     kAutoFxWet = 2,
     kAutoFxParam = 3,
+    kAutoInstParam = 4,
 };
 
 struct AutoPointC {

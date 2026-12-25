@@ -9,7 +9,7 @@ import org.paw.app.model.SnapGrid
 // What the song screen is showing: one mode, an optional docked panel, and
 // zero or more non-modal floating plugin windows managed by [windows].
 
-enum class SongMode { Tracks, Mix, Beats }
+enum class SongMode { Tracks, Mix, Beats, PianoRoll }
 
 enum class InspectorTab { Track, Fx }
 
@@ -29,6 +29,12 @@ sealed interface SongPanel {
 
     /** Input device, output route, latency and the phone mic boost. */
     data object Io : SongPanel
+
+    /** Akai MPK mini IV USB MIDI & Control Surface setup and diagnostics. */
+    data object Midi : SongPanel
+
+    /** Shoegaze Instrument Rack for a TRACK_INSTRUMENT track. */
+    data class Instrument(val trackId: Int) : SongPanel
 
     /** Turns the selected audio clip into a sample on a beat track. */
     data class SampleToKit(val trackId: Int, val clipId: Int) : SongPanel
@@ -78,6 +84,9 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     /** Collapsible bottom Lyrics & Notes dock (resizes arrangement viewport). */
     var showLyricsDock: Boolean by mutableStateOf(false)
     var lyricsDockHeightDp: Float by mutableStateOf(210f)
+
+    /** Collapsible on-screen touch keyboard & 8-pad grid for controller-free play. */
+    var showTouchController: Boolean by mutableStateOf(false)
 
     /** True while the FX browser is open so minimized window docks auto-hide cleanly. */
     var browsingEffects: Boolean by mutableStateOf(false)

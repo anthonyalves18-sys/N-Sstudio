@@ -83,11 +83,15 @@ class ShadowEngine {
         /** Samples in the last bank pushed, or -1 when none was. Written
          *  from the sampler's thread. */
         @Volatile var bankSize: Int = -1
+        val pushedMidiEvents: MutableList<List<Any>> = mutableListOf()
+        @Volatile var panicCount: Int = 0
 
         fun reset() {
             beatAnalysisResult = null
             analyzeBeatCalls = 0
             bankSize = -1
+            pushedMidiEvents.clear()
+            panicCount = 0
             transport = 0
             playheadFrame = 0L
             recording = false
@@ -390,6 +394,45 @@ class ShadowEngine {
 
     @Implementation
     fun mixdownRun(sampleRate: Int, outPath: String, tailMs: Int, from: Long, until: Long, stats: LongArray): String = "snapshot harness: no mixdown"
+
+    @Implementation
+    fun setTrackInstrument(gen: Long, trackId: Int, enabled: Boolean, frozen: Boolean, params: FloatArray, seed: Int) {}
+
+    @Implementation
+    fun setTrackInstrumentParam(gen: Long, trackId: Int, paramIdx: Int, value: Float) {}
+
+    @Implementation
+    fun setTrackMidiSequence(
+        gen: Long, trackId: Int, frames: LongArray, types: IntArray, channels: IntArray,
+        data1: IntArray, data2: IntArray, values: FloatArray, endFrame: Long,
+    ) {}
+
+    @Implementation
+    fun setTrackInstrumentSamples(
+        gen: Long, trackId: Int, slotIndices: IntArray, paths: Array<String>, srcStarts: LongArray,
+        lengths: LongArray, rootNotes: IntArray, fineTunes: FloatArray, gains: FloatArray,
+        reverses: BooleanArray, loops: BooleanArray, gateds: BooleanArray, chokes: IntArray,
+    ): Int = paths.count { it.isNotEmpty() }
+
+    @Implementation
+    fun pushMidiEvent(trackId: Int, type: Int, channel: Int, data1: Int, data2: Int, value: Float) {
+        pushedMidiEvents.add(listOf(trackId, type, channel, data1, data2, value))
+    }
+
+    @Implementation
+    fun panicInstruments() {
+        panicCount++
+    }
+
+    @Implementation
+    fun mixdownSetTrackInstrument(
+        params: FloatArray, seed: Int, bpm: Float, frozen: Boolean,
+        frames: LongArray, types: IntArray, channels: IntArray, data1: IntArray, data2: IntArray,
+        values: FloatArray, endFrame: Long, slotIndices: IntArray, paths: Array<String>,
+        srcStarts: LongArray, lengths: LongArray, rootNotes: IntArray, fineTunes: FloatArray,
+        gains: FloatArray, reverses: BooleanArray, loops: BooleanArray, gateds: BooleanArray,
+        chokes: IntArray,
+    ) {}
 }
 
 /** Mirrors EffectHost::catalogJson() for the eight built-ins, ids and names

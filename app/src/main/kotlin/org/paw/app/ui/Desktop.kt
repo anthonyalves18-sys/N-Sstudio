@@ -137,6 +137,7 @@ internal fun desktopKeys(
                 Key.One -> ui?.let { u -> u.mode = SongMode.Tracks }
                 Key.Two -> ui?.let { u -> u.mode = SongMode.Mix }
                 Key.Three -> ui?.let { u -> u.mode = SongMode.Beats }
+                Key.Four -> ui?.let { u -> u.mode = SongMode.PianoRoll }
                 Key.Equals, Key.NumPadAdd -> tl?.zoom(1.4f, tl.laneWidthPx / 2f)
                 Key.Minus, Key.NumPadSubtract -> tl?.zoom(1 / 1.4f, tl.laneWidthPx / 2f)
                 Key.Delete, Key.Backspace -> c.selectedClip?.let { (t, id) -> c.deleteClip(t, id) }
@@ -147,6 +148,7 @@ internal fun desktopKeys(
                 it.key == Key.Y || it.key == Key.Z -> c.redo()
                 it.key == Key.M -> ui?.analyzing = true
                 it.key == Key.B -> ui?.comparing = true
+                it.key == Key.P -> c.panicInstruments()
                 it.key == Key.S -> c.flushProject()
                 it.key == Key.O -> library()
                 it.key == Key.D -> c.selectedClip?.let { (t, id) -> c.duplicateClip(t, id) }
@@ -181,6 +183,13 @@ internal fun DesktopMenu(
     var name by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         if (it.isNotEmpty()) c.importRecordings(it)
+    }
+    val midiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()?.let { bytes -> c.importSmf(bytes) }
+        }
     }
     if (title.isNotEmpty()) AlertDialog(
         onDismissRequest = { title = "" },
@@ -233,6 +242,13 @@ internal fun DesktopMenu(
                                 item("Save as") { title = "Save as"; name = c.song.name + " copy" }
                                 item("Rename") { title = "Rename"; name = c.song.name }
                                 item("Import audio") { picker.launch(arrayOf("audio/*")) }
+                                item("Import MIDI (.mid)") { midiPicker.launch(arrayOf("audio/midi", "audio/x-midi", "*/*")) }
+                                item("Export MIDI (.mid)", c.song.tracks.any { it.midiClips.isNotEmpty() }) {
+                                    val bytes = c.exportSmf(type0 = false)
+                                    val out = java.io.File(c.projectDir, "${c.song.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.mid")
+                                    out.writeBytes(bytes)
+                                    c.message = "Exported ${out.name} (${bytes.size} B)"
+                                }
                                 item("Export audio", canExport, export)
                                 item("Manage projects", run = library)
                                 if (files.recent.isNotEmpty()) {
@@ -248,11 +264,20 @@ internal fun DesktopMenu(
                                     c.selectedClip?.let { (t, id) -> c.duplicateClip(t, id) }
                                 }
                                 item("Add audio track") { c.addTrack() }
+                                item("Add instrument track (Shoegaze)") {
+                                    val id = c.addInstrumentTrack()
+                                    selectTrack(c, ui, id)
+                                    ui.open(SongPanel.Instrument(id))
+                                }
                                 item("Add beat track") { selectTrack(c, ui, c.addBeatTrack()) }
                                 item("Takes") { ui.open(SongPanel.Takes) }
                             }
                             else -> {
                                 SongMode.entries.forEach { m -> item(m.name) { ui.mode = m } }
+                                item(if (ui.showTouchController) "Hide Touch Keys & Pads" else "Show Touch Keys & Pads") {
+                                    if (!ui.showTouchController && c.activeInstrumentTrack() == null) c.addInstrumentTrack()
+                                    ui.showTouchController = !ui.showTouchController
+                                }
                                 item(if (ui.showLyricsDock) "Hide Lyrics & Notes" else "Show Lyrics & Notes") {
                                     ui.showLyricsDock = !ui.showLyricsDock
                                 }
@@ -278,6 +303,7 @@ internal fun DesktopMenu(
                                 item("Mix Analysis   Ctrl+M") { ui.analyzing = true }
                                 item("Compare / snapshots   Ctrl+B") { ui.comparing = true }
                                 if (prefs.aiEnabled) item("AI Producer") { engineer = true }
+                                item("MIDI & MPK mini IV Setup") { ui.open(SongPanel.Midi) }
                                 item("Audio I/O") { ui.open(SongPanel.Io) }
                                 item("Settings", run = settings)
                                 HorizontalDivider(color = Colors.line)

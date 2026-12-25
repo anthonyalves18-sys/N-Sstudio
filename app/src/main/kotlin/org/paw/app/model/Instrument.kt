@@ -1,0 +1,686 @@
+package org.paw.app.model
+
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+import org.json.JSONArray
+import org.json.JSONObject
+
+const val TRACK_INSTRUMENT = 2
+
+// Mirrors MidiEventType in MidiTypes.h
+const val MIDI_EV_NONE = 0
+const val MIDI_EV_NOTE_ON = 1
+const val MIDI_EV_NOTE_OFF = 2
+const val MIDI_EV_POLY_AFTERTOUCH = 3
+const val MIDI_EV_CC = 4
+const val MIDI_EV_CHANNEL_PRESSURE = 5
+const val MIDI_EV_PITCH_BEND = 6
+const val MIDI_EV_ALL_NOTES_OFF = 7
+const val MIDI_EV_PANIC = 8
+const val MIDI_EV_PARAM_SET = 9
+
+// Mirrors InstPatchId in MidiTypes.h
+const val PATCH_GLASS_STRUM = 0
+const val PATCH_GLIDE_GUITAR = 1
+const val PATCH_REVERSE_BLOOM = 2
+const val PATCH_WALL_OF_GUITARS = 3
+const val PATCH_VOCAL_HAZE = 4
+const val PATCH_QUIET_BRIDGE = 5
+const val PATCH_ANCHOR_BASS = 6
+const val PATCH_ROOM_KIT = 7
+
+// Mirrors InstParam in MidiTypes.h
+const val INST_PATCH = 0
+const val INST_PICK_BRIGHTNESS = 1
+const val INST_STRUM_SPREAD_MS = 2
+const val INST_DRIVE = 3
+const val INST_CAB_TONE = 4
+const val INST_CHORUS_DEPTH = 5
+const val INST_DELAY_FEEDBACK = 6
+const val INST_REVERB_DECAY = 7
+const val INST_WASH_BLEND = 8
+const val INST_VOCAL_SPACE = 9
+const val INST_REVERB_PRE_DRIVE = 10
+const val INST_GUITAR_VOICING = 11
+const val INST_STRUM_DIR = 12
+const val INST_MUTE_ATTACK = 13
+const val INST_BEND_RANGE_CENTS = 14
+const val INST_DELAY_WET = 15
+const val INST_REVERB_WET = 16
+const val INST_CHORUS_WET = 17
+const val INST_ATTACK_MS = 18
+const val INST_DECAY_MS = 19
+const val INST_SUSTAIN = 20
+const val INST_RELEASE_MS = 21
+const val INST_REVERSE_MODE = 22
+const val INST_WALL_WIDTH = 23
+const val INST_SAMPLE_ROOT = 24
+const val INST_SAMPLE_REVERSE = 25
+const val INST_SAMPLE_LOOP = 26
+const val INST_QUALITY_MODE = 27
+const val INST_PARAM_COUNT = 28
+
+data class InstParamDef(
+    val index: Int,
+    val name: String,
+    val shortName: String,
+    val min: Float,
+    val max: Float,
+    val unit: String = "%",
+    val isToggle: Boolean = false,
+    val isInt: Boolean = false,
+) {
+    fun formatValue(v: Float): String = when {
+        isToggle -> if (v >= 0.5f) "On" else "Off"
+        isInt -> v.roundToInt().toString()
+        unit == "ms" -> "${v.roundToInt()} ms"
+        unit == "ct" -> "±${v.roundToInt()} ct"
+        unit == "%" -> "${(v * 100f).roundToInt()}%"
+        else -> "%.2f".format(v)
+    }
+}
+
+val INST_PARAM_DEFS: List<InstParamDef> = listOf(
+    InstParamDef(INST_PATCH, "Patch", "Patch", 0f, 7f, "", isInt = true),
+    InstParamDef(INST_PICK_BRIGHTNESS, "Pick Brightness", "Pick", 0f, 1f, "%"),
+    InstParamDef(INST_STRUM_SPREAD_MS, "Strum Spread", "Strum", 0f, 90f, "ms"),
+    InstParamDef(INST_DRIVE, "Drive / Fuzz", "Drive", 0f, 1f, "%"),
+    InstParamDef(INST_CAB_TONE, "Cabinet Tone", "Cab", 0f, 1f, "%"),
+    InstParamDef(INST_CHORUS_DEPTH, "Chorus Depth", "Chorus", 0f, 1f, "%"),
+    InstParamDef(INST_DELAY_FEEDBACK, "Delay Feedback", "Dly FB", 0f, 0.88f, "%"),
+    InstParamDef(INST_REVERB_DECAY, "Reverb Decay", "Rev Dec", 0f, 1f, "%"),
+    InstParamDef(INST_WASH_BLEND, "Clean-to-Wash Blend", "Wash", 0f, 1f, "%"),
+    InstParamDef(INST_VOCAL_SPACE, "Vocal-Space Carve", "VocSpc", 0f, 1f, "%"),
+    InstParamDef(INST_REVERB_PRE_DRIVE, "Reverb Before Drive", "Rev>Drv", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_GUITAR_VOICING, "Guitar Voicing", "Voice", 0f, 2f, "", isInt = true),
+    InstParamDef(INST_STRUM_DIR, "Strum Direction", "Dir", 0f, 2f, "", isInt = true),
+    InstParamDef(INST_MUTE_ATTACK, "Palm Mute", "Mute", 0f, 1f, "%"),
+    InstParamDef(INST_BEND_RANGE_CENTS, "Tremolo Bend Range", "Bend", 25f, 1200f, "ct"),
+    InstParamDef(INST_DELAY_WET, "Delay Wet", "Dly Wet", 0f, 1f, "%"),
+    InstParamDef(INST_REVERB_WET, "Reverb Wet", "Rev Wet", 0f, 1f, "%"),
+    InstParamDef(INST_CHORUS_WET, "Chorus Wet", "Chr Wet", 0f, 1f, "%"),
+    InstParamDef(INST_ATTACK_MS, "Attack", "Atk", 1f, 2000f, "ms"),
+    InstParamDef(INST_DECAY_MS, "Decay", "Dec", 20f, 4000f, "ms"),
+    InstParamDef(INST_SUSTAIN, "Sustain", "Sus", 0.05f, 1f, "%"),
+    InstParamDef(INST_RELEASE_MS, "Release", "Rel", 15f, 4000f, "ms"),
+    InstParamDef(INST_REVERSE_MODE, "Buffered Reverse Bloom", "RevBuf", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_WALL_WIDTH, "Wall Stereo Width", "Width", 0f, 1f, "%"),
+    InstParamDef(INST_SAMPLE_ROOT, "Sample Root Note", "Root", 0f, 127f, "", isInt = true),
+    InstParamDef(INST_SAMPLE_REVERSE, "Sample Reverse", "Rev", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_SAMPLE_LOOP, "Sustain Loop", "Loop", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_QUALITY_MODE, "High-Quality Mode", "HQ", 0f, 1f, "", isToggle = true),
+)
+
+/** Hardware Knob Page 1 (Shoegaze): K1..K8 map to these instrument parameter indices. */
+val SHOEGAZE_PAGE_PARAMS = intArrayOf(
+    INST_PICK_BRIGHTNESS,
+    INST_STRUM_SPREAD_MS,
+    INST_DRIVE,
+    INST_CAB_TONE,
+    INST_CHORUS_DEPTH,
+    INST_DELAY_FEEDBACK,
+    INST_REVERB_DECAY,
+    INST_WASH_BLEND,
+)
+
+/** Default Pad Bank A (notes 36..43) & Bank B (notes 44..51) labels. */
+val DEFAULT_PAD_LABELS = listOf(
+    "Kick", "Snare", "Closed Hat", "Open Hat", "Low Tom", "High Tom", "Crash", "Ride",
+    "Rev Swell", "Gtr Wash", "Muted Pluck", "Cym Swell", "Drone", "Shimmer", "User Slice 1", "User Slice 2",
+)
+
+data class ShoegazePatchDef(
+    val id: Int,
+    val name: String,
+    val category: String,
+    val summary: String,
+)
+
+val SHOEGAZE_PATCHES: List<ShoegazePatchDef> = listOf(
+    ShoegazePatchDef(PATCH_GLASS_STRUM, "Glass Strum", "Guitar", "Clean plucked guitar, slow chorus, filtered delay, short room"),
+    ShoegazePatchDef(PATCH_GLIDE_GUITAR, "Glide Guitar", "Guitar", "Sustained strum, ±50 ct tremolo glide, reverb into drive"),
+    ShoegazePatchDef(PATCH_REVERSE_BLOOM, "Reverse Bloom", "Guitar", "Buffered reverse bloom feeding fuzz + cab with parallel clean"),
+    ShoegazePatchDef(PATCH_WALL_OF_GUITARS, "Wall of Guitars", "Guitar", "Dual-articulated wide shoegaze wall with mono-safe center"),
+    ShoegazePatchDef(PATCH_VOCAL_HAZE, "Vocal Haze", "Sampler", "Chromatic user vocal/vowel slice with crossfaded sustain loop"),
+    ShoegazePatchDef(PATCH_QUIET_BRIDGE, "Quiet Bridge", "Keys/Pad", "Soft electric piano + low slow pad leaving vocal space open"),
+    ShoegazePatchDef(PATCH_ANCHOR_BASS, "Anchor Bass", "Bass", "Warm plucked & sub-reinforced bass for grounding the mix"),
+    ShoegazePatchDef(PATCH_ROOM_KIT, "Room Kit", "Drums", "Playable rock drum kit with hi-hat choke & adjustable room"),
+)
+
+fun defaultInstrumentParams(patchId: Int): List<Float> {
+    val p = FloatArray(INST_PARAM_COUNT)
+    p[INST_PATCH] = patchId.coerceIn(0, PATCH_ROOM_KIT).toFloat()
+    p[INST_PICK_BRIGHTNESS] = 0.65f
+    p[INST_STRUM_SPREAD_MS] = 18f
+    p[INST_DRIVE] = 0.15f
+    p[INST_CAB_TONE] = 0.68f
+    p[INST_CHORUS_DEPTH] = 0.35f
+    p[INST_DELAY_FEEDBACK] = 0.32f
+    p[INST_REVERB_DECAY] = 0.55f
+    p[INST_WASH_BLEND] = 0.25f
+    p[INST_VOCAL_SPACE] = 0.35f
+    p[INST_REVERB_PRE_DRIVE] = 0f
+    p[INST_GUITAR_VOICING] = 1f
+    p[INST_STRUM_DIR] = 2f
+    p[INST_MUTE_ATTACK] = 0f
+    p[INST_BEND_RANGE_CENTS] = 50f
+    p[INST_DELAY_WET] = 0.24f
+    p[INST_REVERB_WET] = 0.28f
+    p[INST_CHORUS_WET] = 0.30f
+    p[INST_ATTACK_MS] = 3f
+    p[INST_DECAY_MS] = 650f
+    p[INST_SUSTAIN] = 0.55f
+    p[INST_RELEASE_MS] = 260f
+    p[INST_REVERSE_MODE] = 0f
+    p[INST_WALL_WIDTH] = 0.45f
+    p[INST_SAMPLE_ROOT] = 60f
+    p[INST_SAMPLE_REVERSE] = 0f
+    p[INST_SAMPLE_LOOP] = 1f
+    p[INST_QUALITY_MODE] = 1f
+
+    when (patchId) {
+        PATCH_GLASS_STRUM -> {
+            p[INST_PICK_BRIGHTNESS] = 0.78f; p[INST_STRUM_SPREAD_MS] = 22f; p[INST_DRIVE] = 0.08f
+            p[INST_CAB_TONE] = 0.76f; p[INST_CHORUS_DEPTH] = 0.42f; p[INST_CHORUS_WET] = 0.36f
+            p[INST_DELAY_FEEDBACK] = 0.28f; p[INST_DELAY_WET] = 0.22f; p[INST_REVERB_DECAY] = 0.42f
+            p[INST_REVERB_WET] = 0.26f; p[INST_WASH_BLEND] = 0.18f; p[INST_REVERB_PRE_DRIVE] = 0f
+        }
+        PATCH_GLIDE_GUITAR -> {
+            p[INST_PICK_BRIGHTNESS] = 0.62f; p[INST_STRUM_SPREAD_MS] = 28f; p[INST_DRIVE] = 0.48f
+            p[INST_CAB_TONE] = 0.56f; p[INST_CHORUS_DEPTH] = 0.52f; p[INST_CHORUS_WET] = 0.44f
+            p[INST_DELAY_FEEDBACK] = 0.42f; p[INST_DELAY_WET] = 0.28f; p[INST_REVERB_DECAY] = 0.72f
+            p[INST_REVERB_WET] = 0.46f; p[INST_WASH_BLEND] = 0.44f; p[INST_REVERB_PRE_DRIVE] = 1f
+            p[INST_RELEASE_MS] = 480f
+        }
+        PATCH_REVERSE_BLOOM -> {
+            p[INST_PICK_BRIGHTNESS] = 0.55f; p[INST_STRUM_SPREAD_MS] = 34f; p[INST_DRIVE] = 0.68f
+            p[INST_CAB_TONE] = 0.48f; p[INST_CHORUS_DEPTH] = 0.45f; p[INST_CHORUS_WET] = 0.35f
+            p[INST_DELAY_FEEDBACK] = 0.48f; p[INST_DELAY_WET] = 0.32f; p[INST_REVERB_DECAY] = 0.80f
+            p[INST_REVERB_WET] = 0.62f; p[INST_WASH_BLEND] = 0.62f; p[INST_REVERB_PRE_DRIVE] = 1f
+            p[INST_REVERSE_MODE] = 1f; p[INST_RELEASE_MS] = 620f
+        }
+        PATCH_WALL_OF_GUITARS -> {
+            p[INST_PICK_BRIGHTNESS] = 0.72f; p[INST_STRUM_SPREAD_MS] = 16f; p[INST_DRIVE] = 0.78f
+            p[INST_CAB_TONE] = 0.54f; p[INST_CHORUS_DEPTH] = 0.38f; p[INST_CHORUS_WET] = 0.28f
+            p[INST_DELAY_FEEDBACK] = 0.34f; p[INST_DELAY_WET] = 0.20f; p[INST_REVERB_DECAY] = 0.66f
+            p[INST_REVERB_WET] = 0.40f; p[INST_WASH_BLEND] = 0.56f; p[INST_REVERB_PRE_DRIVE] = 1f
+            p[INST_WALL_WIDTH] = 0.85f
+        }
+        PATCH_VOCAL_HAZE -> {
+            p[INST_PICK_BRIGHTNESS] = 0.52f; p[INST_STRUM_SPREAD_MS] = 0f; p[INST_GUITAR_VOICING] = 0f
+            p[INST_DRIVE] = 0.22f; p[INST_CAB_TONE] = 0.50f; p[INST_CHORUS_DEPTH] = 0.58f
+            p[INST_CHORUS_WET] = 0.48f; p[INST_DELAY_FEEDBACK] = 0.52f; p[INST_DELAY_WET] = 0.36f
+            p[INST_REVERB_DECAY] = 0.84f; p[INST_REVERB_WET] = 0.60f; p[INST_WASH_BLEND] = 0.55f
+            p[INST_ATTACK_MS] = 160f; p[INST_RELEASE_MS] = 950f; p[INST_BEND_RANGE_CENTS] = 100f
+        }
+        PATCH_QUIET_BRIDGE -> {
+            p[INST_PICK_BRIGHTNESS] = 0.46f; p[INST_STRUM_SPREAD_MS] = 0f; p[INST_GUITAR_VOICING] = 0f
+            p[INST_DRIVE] = 0.04f; p[INST_CAB_TONE] = 0.64f; p[INST_CHORUS_DEPTH] = 0.36f
+            p[INST_CHORUS_WET] = 0.32f; p[INST_DELAY_FEEDBACK] = 0.24f; p[INST_DELAY_WET] = 0.16f
+            p[INST_REVERB_DECAY] = 0.62f; p[INST_REVERB_WET] = 0.34f; p[INST_WASH_BLEND] = 0.26f
+            p[INST_VOCAL_SPACE] = 0.65f; p[INST_ATTACK_MS] = 14f; p[INST_RELEASE_MS] = 520f
+            p[INST_BEND_RANGE_CENTS] = 200f
+        }
+        PATCH_ANCHOR_BASS -> {
+            p[INST_PICK_BRIGHTNESS] = 0.44f; p[INST_STRUM_SPREAD_MS] = 0f; p[INST_GUITAR_VOICING] = 0f
+            p[INST_DRIVE] = 0.24f; p[INST_CAB_TONE] = 0.38f; p[INST_CHORUS_DEPTH] = 0.14f
+            p[INST_CHORUS_WET] = 0.10f; p[INST_DELAY_FEEDBACK] = 0f; p[INST_DELAY_WET] = 0f
+            p[INST_REVERB_DECAY] = 0.20f; p[INST_REVERB_WET] = 0.08f; p[INST_WASH_BLEND] = 0.10f
+            p[INST_VOCAL_SPACE] = 0.20f; p[INST_RELEASE_MS] = 160f; p[INST_BEND_RANGE_CENTS] = 200f
+        }
+        PATCH_ROOM_KIT -> {
+            p[INST_PICK_BRIGHTNESS] = 0.65f; p[INST_STRUM_SPREAD_MS] = 0f; p[INST_GUITAR_VOICING] = 0f
+            p[INST_DRIVE] = 0.18f; p[INST_CAB_TONE] = 0.80f; p[INST_CHORUS_DEPTH] = 0f
+            p[INST_CHORUS_WET] = 0f; p[INST_DELAY_FEEDBACK] = 0f; p[INST_DELAY_WET] = 0f
+            p[INST_REVERB_DECAY] = 0.36f; p[INST_REVERB_WET] = 0.24f; p[INST_WASH_BLEND] = 0.18f
+            p[INST_VOCAL_SPACE] = 0.25f; p[INST_BEND_RANGE_CENTS] = 200f
+        }
+    }
+    return p.toList()
+}
+
+data class InstrumentSampleBinding(
+    val take: String,
+    val srcStart: Long = 0L,
+    val length: Long = 0L,
+    val rootNote: Int = 60,
+    val fineTuneCents: Float = 0f,
+    val gain: Float = 1f,
+    val reverse: Boolean = false,
+    val loop: Boolean = false,
+    val gated: Boolean = false,
+    val chokeGroup: Int = 0,
+    val label: String = "",
+)
+
+data class MacroTarget(
+    val paramIndex: Int,
+    val min: Float,
+    val max: Float,
+    val curve: Float = 1f, // 1 = linear, >1 = exp, <1 = log
+)
+
+data class MacroBinding(
+    val id: Int,
+    val name: String,
+    val value: Float = 0f,
+    val targets: List<MacroTarget> = emptyList(),
+)
+
+data class InstrumentConfig(
+    val patchId: Int = PATCH_GLASS_STRUM,
+    val params: List<Float> = defaultInstrumentParams(PATCH_GLASS_STRUM),
+    val seed: Int = 0x5EED140,
+    val chromaticSample: InstrumentSampleBinding? = null,
+    val padSamples: Map<Int, InstrumentSampleBinding> = emptyMap(),
+    val midiPortFilter: String = "",
+    val midiChannelFilter: Int = 0, // 0 = Omni, 1..16
+    val keyRangeLow: Int = 0,
+    val keyRangeHigh: Int = 127,
+    val frozen: Boolean = false,
+    val freezeTake: String? = null,
+    val macros: List<MacroBinding> = emptyList(),
+) {
+    fun paramValue(index: Int): Float =
+        params.getOrElse(index) { defaultInstrumentParams(patchId).getOrElse(index) { 0f } }
+
+    fun withParam(index: Int, value: Float): InstrumentConfig {
+        val next = FloatArray(INST_PARAM_COUNT) { i -> paramValue(i) }
+        if (index in next.indices) {
+            val def = INST_PARAM_DEFS.getOrNull(index)
+            next[index] = if (def != null) value.coerceIn(def.min, def.max) else value
+        }
+        return copy(
+            patchId = if (index == INST_PATCH) next[INST_PATCH].roundToInt().coerceIn(0, PATCH_ROOM_KIT) else patchId,
+            params = next.toList(),
+        )
+    }
+
+    fun withPatch(newPatchId: Int): InstrumentConfig {
+        val clamped = newPatchId.coerceIn(0, PATCH_ROOM_KIT)
+        return copy(patchId = clamped, params = defaultInstrumentParams(clamped))
+    }
+
+    /** Referenced user WAV paths (protected from recording cleanup!). */
+    fun referencedTakes(): Set<String> = buildSet {
+        chromaticSample?.take?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        for (b in padSamples.values) if (b.take.isNotEmpty()) add(b.take)
+        freezeTake?.takeIf { it.isNotEmpty() }?.let { add(it) }
+    }
+}
+
+// ---- Musical tick-based MIDI clip model ----
+
+data class MidiNote(
+    val id: Int,
+    val pitch: Int,          // 0..127
+    val startTick: Long,     // relative to clip start (>= 0)
+    val lengthTicks: Long,   // >= 1
+    val velocity: Int = 100, // 1..127
+    val channel: Int = 0,    // 0..15
+) {
+    val endTick: Long get() = startTick + lengthTicks
+}
+
+data class MidiCc(
+    val tick: Long,
+    val cc: Int,
+    val value: Int,
+    val channel: Int = 0,
+)
+
+data class MidiBend(
+    val tick: Long,
+    val value: Float, // -1f..1f
+    val channel: Int = 0,
+)
+
+data class MidiPressure(
+    val tick: Long,
+    val value: Float, // 0f..1f
+    val note: Int = -1, // -1 = channel pressure, 0..127 = poly aftertouch
+    val channel: Int = 0,
+)
+
+data class MidiQuantize(
+    val gridTicks: Int = 0,          // 0 = Off, 240 = 1/16, 320 = 1/8T, 480 = 1/8, 960 = 1/4
+    val strength: Float = 0f,        // 0..1
+    val swing: Float = 0f,           // 0..0.5
+    val humanizeTicks: Int = 0,      // 0..60
+    val preserveStrums: Boolean = true,
+    val seed: Int = 140,
+)
+
+data class MidiClip(
+    val id: Int,
+    val name: String = "MIDI",
+    val startTick: Long = 0L,
+    val lengthTicks: Long = TICKS_PER_QUARTER * 4L,
+    val notes: List<MidiNote> = emptyList(),
+    val cc: List<MidiCc> = emptyList(),
+    val bends: List<MidiBend> = emptyList(),
+    val pressures: List<MidiPressure> = emptyList(),
+    val quantize: MidiQuantize = MidiQuantize(),
+) {
+    val endTick: Long get() = startTick + lengthTicks
+
+    /** Nondestructively computes playback notes with quantize, swing, strum-preservation, and seeded humanize. */
+    fun effectiveNotes(): List<MidiNote> {
+        val q = quantize
+        if ((q.gridTicks <= 0 || q.strength <= 0f) && q.humanizeTicks <= 0) return notes
+        val sorted = notes.sortedBy { it.startTick }
+        val strumClusterTicks = 110L // ~45ms at 120 BPM
+        val shifts = HashMap<Int, Long>()
+        var clusterAnchor = -10_000L
+        var clusterDelta = 0L
+
+        for (n in sorted) {
+            var delta = 0L
+            if (q.gridTicks > 0 && q.strength > 0f) {
+                if (q.preserveStrums && abs(n.startTick - clusterAnchor) <= strumClusterTicks) {
+                    delta = clusterDelta
+                } else {
+                    val grid = q.gridTicks.toDouble()
+                    val step = (n.startTick / grid).roundToLong()
+                    var target = (step * grid).roundToLong()
+                    // Apply swing on odd grid steps
+                    if (q.swing > 0f && (step and 1L) == 1L) {
+                        target += (grid * q.swing * 0.5).roundToLong()
+                    }
+                    delta = ((target - n.startTick) * q.strength).roundToLong()
+                    clusterAnchor = n.startTick
+                    clusterDelta = delta
+                }
+            }
+            if (q.humanizeTicks > 0) {
+                var h = (q.seed * 1664525) xor (n.id * 1013904223) xor (n.pitch * 374761393)
+                h = h xor (h ushr 16)
+                val norm = ((h and 0xFFFF) / 32768f) - 1f
+                delta += (norm * q.humanizeTicks).roundToLong()
+            }
+            shifts[n.id] = delta
+        }
+        return notes.map { n ->
+            val d = shifts[n.id] ?: 0L
+            n.copy(startTick = (n.startTick + d).coerceAtLeast(0L))
+        }
+    }
+}
+
+data class FlatMidiSequence(
+    val frames: LongArray,
+    val types: IntArray,
+    val channels: IntArray,
+    val data1: IntArray,
+    val data2: IntArray,
+    val values: FloatArray,
+    val endFrame: Long,
+)
+
+/** Flattens all MIDI clips on a track to sample-accurate timeline-frame arrays for live & offline playback. */
+fun Track.flattenMidiSequence(song: Song): FlatMidiSequence {
+    if (midiClips.isEmpty()) {
+        return FlatMidiSequence(LongArray(0), IntArray(0), IntArray(0), IntArray(0), IntArray(0), FloatArray(0), 0L)
+    }
+    data class RawEv(val frame: Long, val order: Int, val type: Int, val ch: Int, val d1: Int, val d2: Int, val v: Float)
+    val evs = ArrayList<RawEv>()
+    val fpt = song.framesPerTick
+    var maxFrame = 0L
+
+    for (clip in midiClips) {
+        val clipStartTick = clip.startTick
+        val clipEndTick = clip.endTick
+        maxFrame = maxOf(maxFrame, Math.round(clipEndTick * fpt))
+        for (n in clip.effectiveNotes()) {
+            if (n.startTick >= clip.lengthTicks) continue
+            val onTick = clipStartTick + n.startTick
+            val offTick = (clipStartTick + n.endTick).coerceAtMost(clipEndTick)
+            val onFrame = Math.round(onTick * fpt).coerceAtLeast(0L)
+            val offFrame = Math.round(offTick * fpt).coerceAtLeast(onFrame + 1L)
+            evs.add(RawEv(onFrame, 2, MIDI_EV_NOTE_ON, n.channel, n.pitch, n.velocity, n.velocity / 127f))
+            evs.add(RawEv(offFrame, 0, MIDI_EV_NOTE_OFF, n.channel, n.pitch, 0, 0f))
+            maxFrame = maxOf(maxFrame, offFrame)
+        }
+        for (c in clip.cc) {
+            if (c.tick > clip.lengthTicks) continue
+            val f = Math.round((clipStartTick + c.tick) * fpt).coerceAtLeast(0L)
+            evs.add(RawEv(f, 1, MIDI_EV_CC, c.channel, c.cc, c.value, c.value / 127f))
+        }
+        for (b in clip.bends) {
+            if (b.tick > clip.lengthTicks) continue
+            val f = Math.round((clipStartTick + b.tick) * fpt).coerceAtLeast(0L)
+            evs.add(RawEv(f, 1, MIDI_EV_PITCH_BEND, b.channel, 0, 0, b.value.coerceIn(-1f, 1f)))
+        }
+        for (p in clip.pressures) {
+            if (p.tick > clip.lengthTicks) continue
+            val f = Math.round((clipStartTick + p.tick) * fpt).coerceAtLeast(0L)
+            if (p.note < 0) {
+                evs.add(RawEv(f, 1, MIDI_EV_CHANNEL_PRESSURE, p.channel, (p.value * 127f).roundToInt().coerceIn(0, 127), 0, p.value.coerceIn(0f, 1f)))
+            } else {
+                evs.add(RawEv(f, 1, MIDI_EV_POLY_AFTERTOUCH, p.channel, p.note.coerceIn(0, 127), (p.value * 127f).roundToInt().coerceIn(0, 127), p.value.coerceIn(0f, 1f)))
+            }
+        }
+    }
+    evs.sortWith(compareBy<RawEv> { it.frame }.thenBy { it.order })
+    val n = evs.size
+    val frames = LongArray(n)
+    val types = IntArray(n)
+    val chs = IntArray(n)
+    val d1 = IntArray(n)
+    val d2 = IntArray(n)
+    val vals = FloatArray(n)
+    for (i in 0 until n) {
+        val e = evs[i]
+        frames[i] = e.frame; types[i] = e.type; chs[i] = e.ch
+        d1[i] = e.d1; d2[i] = e.d2; vals[i] = e.v
+    }
+    return FlatMidiSequence(frames, types, chs, d1, d2, vals, maxFrame)
+}
+
+// ---- JSON serialization ----
+
+private fun InstrumentSampleBinding.toJson() = JSONObject().apply {
+    put("take", take)
+    if (srcStart > 0) put("srcStart", srcStart)
+    if (length > 0) put("length", length)
+    if (rootNote != 60) put("rootNote", rootNote)
+    if (fineTuneCents != 0f) put("fineTuneCents", fineTuneCents.toDouble())
+    if (gain != 1f) put("gain", gain.toDouble())
+    if (reverse) put("reverse", true)
+    if (loop) put("loop", true)
+    if (gated) put("gated", true)
+    if (chokeGroup != 0) put("chokeGroup", chokeGroup)
+    if (label.isNotEmpty()) put("label", label)
+}
+
+private fun sampleBindingFromJson(o: JSONObject) = InstrumentSampleBinding(
+    take = o.optString("take", ""),
+    srcStart = o.optLong("srcStart", 0L).coerceAtLeast(0L),
+    length = o.optLong("length", 0L).coerceAtLeast(0L),
+    rootNote = o.optInt("rootNote", 60).coerceIn(0, 127),
+    fineTuneCents = o.optDouble("fineTuneCents", 0.0).toFloat(),
+    gain = o.optDouble("gain", 1.0).toFloat().coerceIn(0f, 4f),
+    reverse = o.optBoolean("reverse", false),
+    loop = o.optBoolean("loop", false),
+    gated = o.optBoolean("gated", false),
+    chokeGroup = o.optInt("chokeGroup", 0),
+    label = o.optString("label", ""),
+)
+
+internal fun InstrumentConfig.toJson() = JSONObject().apply {
+    put("patchId", patchId)
+    put("params", JSONArray(params.map { it.toDouble() }))
+    put("seed", seed)
+    chromaticSample?.let { put("chromaticSample", it.toJson()) }
+    if (padSamples.isNotEmpty()) {
+        put("padSamples", JSONObject().apply {
+            for ((slot, binding) in padSamples) put(slot.toString(), binding.toJson())
+        })
+    }
+    if (midiPortFilter.isNotEmpty()) put("midiPortFilter", midiPortFilter)
+    if (midiChannelFilter != 0) put("midiChannelFilter", midiChannelFilter)
+    if (keyRangeLow != 0) put("keyRangeLow", keyRangeLow)
+    if (keyRangeHigh != 127) put("keyRangeHigh", keyRangeHigh)
+    if (frozen) put("frozen", true)
+    freezeTake?.let { put("freezeTake", it) }
+    if (macros.isNotEmpty()) {
+        put("macros", JSONArray(macros.map { m ->
+            JSONObject().apply {
+                put("id", m.id)
+                put("name", m.name)
+                put("value", m.value.toDouble())
+                put("targets", JSONArray(m.targets.map { t ->
+                    JSONObject().put("p", t.paramIndex).put("min", t.min.toDouble())
+                        .put("max", t.max.toDouble()).put("c", t.curve.toDouble())
+                }))
+            }
+        }))
+    }
+}
+
+internal fun instrumentConfigFromJson(o: JSONObject?): InstrumentConfig? {
+    if (o == null) return null
+    val patchId = o.optInt("patchId", PATCH_GLASS_STRUM).coerceIn(0, PATCH_ROOM_KIT)
+    val defaults = defaultInstrumentParams(patchId)
+    val rawParams = o.optJSONArray("params")
+    val params = List(INST_PARAM_COUNT) { i ->
+        if (rawParams != null && i < rawParams.length()) rawParams.optDouble(i, defaults[i].toDouble()).toFloat()
+        else defaults[i]
+    }
+    val padsObj = o.optJSONObject("padSamples")
+    val pads = buildMap {
+        if (padsObj != null) {
+            val keys = padsObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val slot = k.toIntOrNull() ?: continue
+                if (slot in 0..15) put(slot, sampleBindingFromJson(padsObj.getJSONObject(k)))
+            }
+        }
+    }
+    val macrosArr = o.optJSONArray("macros")
+    val macros = macrosArr?.let { a ->
+        List(a.length()) { i ->
+            val m = a.getJSONObject(i)
+            val tArr = m.optJSONArray("targets")
+            val targets = tArr?.let { ta ->
+                List(ta.length()) { j ->
+                    val tj = ta.getJSONObject(j)
+                    MacroTarget(
+                        paramIndex = tj.optInt("p", INST_WASH_BLEND),
+                        min = tj.optDouble("min", 0.0).toFloat(),
+                        max = tj.optDouble("max", 1.0).toFloat(),
+                        curve = tj.optDouble("c", 1.0).toFloat(),
+                    )
+                }
+            }.orEmpty()
+            MacroBinding(
+                id = m.optInt("id", i + 1),
+                name = m.optString("name", "Macro ${i + 1}"),
+                value = m.optDouble("value", 0.0).toFloat().coerceIn(0f, 1f),
+                targets = targets,
+            )
+        }
+    }.orEmpty()
+    return InstrumentConfig(
+        patchId = patchId,
+        params = params,
+        seed = o.optInt("seed", 0x5EED140),
+        chromaticSample = o.optJSONObject("chromaticSample")?.let { sampleBindingFromJson(it) },
+        padSamples = pads,
+        midiPortFilter = o.optString("midiPortFilter", ""),
+        midiChannelFilter = o.optInt("midiChannelFilter", 0).coerceIn(0, 16),
+        keyRangeLow = o.optInt("keyRangeLow", 0).coerceIn(0, 127),
+        keyRangeHigh = o.optInt("keyRangeHigh", 127).coerceIn(0, 127),
+        frozen = o.optBoolean("frozen", false),
+        freezeTake = o.optString("freezeTake", "").takeIf { it.isNotEmpty() },
+        macros = macros,
+    )
+}
+
+internal fun MidiClip.toJson() = JSONObject().apply {
+    put("id", id)
+    put("name", name)
+    put("startTick", startTick)
+    put("lengthTicks", lengthTicks)
+    put("notes", JSONArray(notes.map { n ->
+        JSONArray().put(n.id).put(n.pitch).put(n.startTick).put(n.lengthTicks).put(n.velocity).put(n.channel)
+    }))
+    if (cc.isNotEmpty()) put("cc", JSONArray(cc.map { c ->
+        JSONArray().put(c.tick).put(c.cc).put(c.value).put(c.channel)
+    }))
+    if (bends.isNotEmpty()) put("bends", JSONArray(bends.map { b ->
+        JSONArray().put(b.tick).put(b.value.toDouble()).put(b.channel)
+    }))
+    if (pressures.isNotEmpty()) put("pressures", JSONArray(pressures.map { p ->
+        JSONArray().put(p.tick).put(p.value.toDouble()).put(p.note).put(p.channel)
+    }))
+    if (quantize != MidiQuantize()) {
+        put("quantize", JSONObject().apply {
+            put("grid", quantize.gridTicks)
+            put("strength", quantize.strength.toDouble())
+            put("swing", quantize.swing.toDouble())
+            put("humanize", quantize.humanizeTicks)
+            put("preserveStrums", quantize.preserveStrums)
+            put("seed", quantize.seed)
+        })
+    }
+}
+
+internal fun midiClipFromJson(o: JSONObject): MidiClip {
+    val notes = o.optJSONArray("notes")?.let { a ->
+        (0 until a.length()).mapNotNull { i ->
+            val r = a.optJSONArray(i) ?: return@mapNotNull null
+            MidiNote(
+                id = r.optInt(0, i + 1),
+                pitch = r.optInt(1, 60).coerceIn(0, 127),
+                startTick = r.optLong(2, 0L).coerceAtLeast(0L),
+                lengthTicks = r.optLong(3, 240L).coerceAtLeast(1L),
+                velocity = r.optInt(4, 100).coerceIn(1, 127),
+                channel = r.optInt(5, 0).coerceIn(0, 15),
+            )
+        }
+    }.orEmpty()
+    val cc = o.optJSONArray("cc")?.let { a ->
+        (0 until a.length()).mapNotNull { i ->
+            val r = a.optJSONArray(i) ?: return@mapNotNull null
+            MidiCc(r.optLong(0, 0L).coerceAtLeast(0L), r.optInt(1, 1).coerceIn(0, 127),
+                r.optInt(2, 0).coerceIn(0, 127), r.optInt(3, 0).coerceIn(0, 15))
+        }
+    }.orEmpty()
+    val bends = o.optJSONArray("bends")?.let { a ->
+        (0 until a.length()).mapNotNull { i ->
+            val r = a.optJSONArray(i) ?: return@mapNotNull null
+            MidiBend(r.optLong(0, 0L).coerceAtLeast(0L), r.optDouble(1, 0.0).toFloat().coerceIn(-1f, 1f),
+                r.optInt(2, 0).coerceIn(0, 15))
+        }
+    }.orEmpty()
+    val pressures = o.optJSONArray("pressures")?.let { a ->
+        (0 until a.length()).mapNotNull { i ->
+            val r = a.optJSONArray(i) ?: return@mapNotNull null
+            MidiPressure(r.optLong(0, 0L).coerceAtLeast(0L), r.optDouble(1, 0.0).toFloat().coerceIn(0f, 1f),
+                r.optInt(2, -1).coerceIn(-1, 127), r.optInt(3, 0).coerceIn(0, 15))
+        }
+    }.orEmpty()
+    val qObj = o.optJSONObject("quantize")
+    val q = if (qObj != null) MidiQuantize(
+        gridTicks = qObj.optInt("grid", 0).coerceAtLeast(0),
+        strength = qObj.optDouble("strength", 0.0).toFloat().coerceIn(0f, 1f),
+        swing = qObj.optDouble("swing", 0.0).toFloat().coerceIn(0f, 0.5f),
+        humanizeTicks = qObj.optInt("humanize", 0).coerceIn(0, 120),
+        preserveStrums = qObj.optBoolean("preserveStrums", true),
+        seed = qObj.optInt("seed", 140),
+    ) else MidiQuantize()
+    return MidiClip(
+        id = o.getInt("id"),
+        name = o.optString("name", "MIDI"),
+        startTick = o.optLong("startTick", 0L).coerceAtLeast(0L),
+        lengthTicks = o.optLong("lengthTicks", TICKS_PER_QUARTER * 4L).coerceAtLeast(60L),
+        notes = notes,
+        cc = cc,
+        bends = bends,
+        pressures = pressures,
+        quantize = q,
+    )
+}
