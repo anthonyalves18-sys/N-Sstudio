@@ -17,7 +17,8 @@ android {
         versionName = "0.16.0"
 
         // arm64-v8a only; widen before a wider release.
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += if (providers.gradleProperty("kitEmulator").isPresent) "x86_64" else "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         externalNativeBuild {
             // Oboe's prefab AAR links against the shared STL.
@@ -65,6 +66,7 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
                 it.systemProperty("roborazzi.test.record", "true")
             }
         }
@@ -77,6 +79,8 @@ android {
 }
 
 dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
     implementation("me.zhanghai.android.libarchive:library:1.1.6")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
