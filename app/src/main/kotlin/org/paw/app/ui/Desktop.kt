@@ -115,12 +115,14 @@ internal fun desktopKeys(
     return Modifier.focusRequester(focus).onKeyEvent {
         if (it.type != KeyEventType.KeyDown) return@onKeyEvent false
         when {
+            ui?.soundsOpen == true && it.key != Key.Escape -> return@onKeyEvent false
             it.key == Key.Spacebar -> c.playPause()
             it.key == Key.Escape && ui != null -> {
                 when {
                     ui.confirmDeleteTrackId != null -> ui.confirmDeleteTrackId = null
                     ui.windows.closeFocused() -> Unit
                     ui.panel != null -> ui.panel = null
+                    ui.soundsOpen -> ui.soundsOpen = false
                     ui.midiInspectorTab != null -> ui.midiInspectorTab = null
                     ui.midiEditorFloating -> ui.closeMidiEditor()
                     c.selectedClip != null -> c.selectedClip = null

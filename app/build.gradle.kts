@@ -66,7 +66,10 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
-                it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+                it.systemProperty("robolectric.dependency.repo.url",
+                    if (providers.gradleProperty("retryRobolectric").isPresent)
+                        "https://maven-central.storage-download.googleapis.com/maven2"
+                    else "https://repo.maven.apache.org/maven2")
                 it.systemProperty("roborazzi.test.record", "true")
             }
         }

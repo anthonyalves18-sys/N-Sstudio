@@ -182,6 +182,7 @@ fun SongScreen(
             ui.confirmDeleteTrackId != null -> ui.confirmDeleteTrackId = null
             ui.windows.closeFocused() -> Unit
             ui.panel != null -> ui.close()
+            ui.soundsOpen -> ui.soundsOpen = false
             ui.midiInspectorTab != null -> ui.midiInspectorTab = null
             ui.midiEditorFloating -> ui.closeMidiEditor()
             clipSelected -> controller.selectedClip = null

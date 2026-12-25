@@ -284,11 +284,12 @@ class MidiCaptureRecorder {
                 val mergedEnd = maxOf(existing.endTick, spanEnd)
                 val shiftOld = existing.startTick - mergedStart
 
+                val recordedChannels = recorded.mapTo(mutableSetOf()) { it.channel }
                 val oldNotes = existing.notes.map { it.copy(startTick = it.startTick + shiftOld) }.let { list ->
                     if (overdub) list
                     else list.filterNot { n ->
                         val absStart = mergedStart + n.startTick
-                        absStart in buf.minTick..buf.maxTick
+                        n.channel in recordedChannels && absStart in buf.minTick..buf.maxTick
                     }
                 }
                 val newNotes = recorded.map { it.copy(startTick = (it.startTick - mergedStart).coerceAtLeast(0L)) }

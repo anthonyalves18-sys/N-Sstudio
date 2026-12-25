@@ -637,7 +637,7 @@ private fun LiveRollCanvas(
                                 val hit = clip.effectiveNotes().firstOrNull { n ->
                                     val absS = clip.startTick + n.startTick
                                     val absE = clip.startTick + n.endTick
-                                    n.pitch == pitch && tick in (absS - 40L)..(absE + 40L)
+                                    n.pitch == pitch && (n.channel == 9) == (ch == 9) && tick in (absS - 40L)..(absE + 40L)
                                 }
                                 if (hit != null) {
                                     controller.selectedMidiClip = currentTrack.id to clip.id
@@ -664,10 +664,10 @@ private fun LiveRollCanvas(
                             val rowH = ((size.height - rulerH) / totalRows.toFloat()).coerceAtLeast(10f)
                             val row = ((pos.y - rulerH) / rowH).toInt().coerceIn(0, totalRows - 1)
                             val tick = currentOrigin + ((pos.x - gutterW) / currentPxPerTick).toLong()
-                            val (pitch, _) = pitchAndChannelForRow(row)
+                            val (pitch, ch) = pitchAndChannelForRow(row)
                             for (clip in currentTrack.midiClips) {
                                 val hit = clip.effectiveNotes().firstOrNull { n ->
-                                    n.pitch == pitch && tick in (clip.startTick + n.startTick)..(clip.startTick + n.endTick)
+                                    n.pitch == pitch && (n.channel == 9) == (ch == 9) && tick in (clip.startTick + n.startTick)..(clip.startTick + n.endTick)
                                 }
                                 if (hit != null) {
                                     controller.deleteMidiNote(currentTrack.id, clip.id, hit.id)
@@ -690,12 +690,12 @@ private fun LiveRollCanvas(
                                 val rowH = ((size.height - rulerH) / totalRows.toFloat()).coerceAtLeast(10f)
                                 val row = ((start.y - rulerH) / rowH).toInt().coerceIn(0, totalRows - 1)
                                 val tick = currentOrigin + ((start.x - gutterW) / currentPxPerTick).toLong()
-                                val (pitch, _) = pitchAndChannelForRow(row)
+                                val (pitch, ch) = pitchAndChannelForRow(row)
                                 for (clip in currentTrack.midiClips) {
                                     val hit = clip.effectiveNotes().firstOrNull { n ->
                                         val absS = clip.startTick + n.startTick
                                         val absE = clip.startTick + n.endTick
-                                        n.pitch == pitch && tick in (absS - 40L)..(absE + 40L)
+                                        n.pitch == pitch && (n.channel == 9) == (ch == 9) && tick in (absS - 40L)..(absE + 40L)
                                     }
                                     if (hit != null) {
                                         dragClipId = clip.id

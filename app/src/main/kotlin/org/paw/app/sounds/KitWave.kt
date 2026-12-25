@@ -8,6 +8,22 @@ import kotlin.math.*
 
 internal data class SoundPitch(val root: Int, val confidence: Float, val hz: Double = 0.0)
 
+internal fun suggestPitch(wave: KitWave, name: String, category: String): SoundPitch? {
+    if (category in listOf("Drums", "FX", "Loops", "Stems")) return null
+    val tagged = wave.embeddedRoot
+    val named = namedRoot(name)
+    val measured = wave.pitch()
+    // Samplers frequently write the same unity key into every smpl chunk.
+    // An octave conflict is meaningful even if the two pitch classes match.
+    if (measured != null && measured.confidence >= .58f) {
+        val agreeing = listOfNotNull(tagged,named).firstOrNull { abs(it-measured.root) <= 1 }
+        return if (agreeing == null) measured else measured.copy(root=agreeing)
+    }
+    if (named != null) return SoundPitch(named,.85f)
+    if (tagged != null && measured == null) return SoundPitch(tagged,.45f)
+    return measured
+}
+
 internal fun categoryOf(path: String): String {
     val p = path.lowercase()
     return when {

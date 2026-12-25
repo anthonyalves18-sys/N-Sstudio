@@ -38,6 +38,10 @@ internal fun MidiSetupPanel(
     var profile by remember { mutableStateOf(router.profile) }
     var clockMode by remember { mutableStateOf(host.clock.mode) }
     var midiThru by remember { mutableStateOf(host.midiThruEnabled) }
+    var learn by remember { mutableStateOf(router.learnTarget) }
+    var outId by remember { mutableStateOf(host.externalOutPortId) }
+    DisposableEffect(host) { onDispose { router.learnTarget = null } }
+    LaunchedEffect(controller.midiLearnStatus) { learn = router.learnTarget }
     var showRecipe by remember { mutableStateOf(false) }
     var showMonitor by remember { mutableStateOf(false) }
     LaunchedEffect(controller.midiLearnStatus, controller.midiPorts) { profile = router.profile }
@@ -167,10 +171,11 @@ internal fun MidiSetupPanel(
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (slot in 0 until 8) {
-                    val waiting = router.learnTarget == MidiLearnTarget.Knob(slot)
+                    val waiting = learn == MidiLearnTarget.Knob(slot)
                     val k = profile.knobs.find { it.slot == slot }
                     KeyCap(if (waiting) "Move K${slot + 1}…" else "Learn K${slot + 1} (CC${k?.cc ?: (20 + slot)})", waiting) {
-                        router.learnTarget = if (waiting) null else MidiLearnTarget.Knob(slot)
+                        learn = if (waiting) null else MidiLearnTarget.Knob(slot)
+                        router.learnTarget = learn
                     }
                 }
             }
@@ -182,12 +187,21 @@ internal fun MidiSetupPanel(
                     host.saveProfile()
                 }
                 for (act in TransportAction.entries) {
-                    val waiting = router.learnTarget == MidiLearnTarget.Transport(act, false)
+                    val waiting = learn == MidiLearnTarget.Transport(act, false)
                     KeyCap(if (waiting) "Press ${act.label}…" else "Learn ${act.label}", waiting) {
-                        router.learnTarget = if (waiting) null else MidiLearnTarget.Transport(act, false)
+                        learn = if (waiting) null else MidiLearnTarget.Transport(act, false)
+                        router.learnTarget = learn
                     }
                 }
             }
+            ToolStrip {
+                KeyCap("Learn Shift", learn == MidiLearnTarget.Shift) {
+                    learn = if (learn == MidiLearnTarget.Shift) null else MidiLearnTarget.Shift
+                    router.learnTarget = learn
+                }
+                KeyCap("Cancel learn", enabled = learn != null) { learn = null; router.learnTarget = null }
+            }
+            Text("Use DAW or Combined for control notes. Learn shifted actions by pressing the actual combination. Shift + Pad 5 toggles chords on the MPK, Pad 6 with Shift opens settings.", style = DimStyle)
             val conflicts = profile.detectConflicts()
             if (conflicts.isNotEmpty()) {
                 for (c in conflicts) Text("Conflict: $c", style = BodyStyle.copy(color = Colors.warn, fontSize = 10.sp))
@@ -247,6 +261,12 @@ internal fun MidiSetupPanel(
                     host.midiThruEnabled = midiThru
                 }
             }
+            ToolStrip {
+                KeyCap("No output", outId.isBlank()) { outId=""; host.externalOutPortId="" }
+                controller.midiPorts.filter { !it.isInputToHost }.forEach { port ->
+                    KeyCap(port.portName, outId==port.portId) { outId=port.portId; host.externalOutPortId=outId }
+                }
+            }
             Text(
                 "Clock pulses sent: ${host.clock.pulsesSent} · rx: ${host.clock.pulsesReceived} · ext lock: ${host.clock.externalLocked}",
                 style = MonoDimStyle.copy(fontSize = 9.5.sp),
@@ -258,6 +278,7 @@ internal fun MidiSetupPanel(
             KeyCap("Reset Defaults") {
                 val def = MidiMappingProfile()
                 router.resetInput()
+                learn = null
                 router.profile = def
                 profile = def
                 host.saveProfile()
@@ -293,7 +314,13 @@ internal fun MidiSetupPanel(
             KeyCap(if (showMonitor) "Hide" else "Show") { showMonitor = !showMonitor }
         }
         if (showMonitor) {
-            val entries = remember(controller.lastMidiActivityMs) { router.recentMonitorEntries().takeLast(14).reversed() }
+            val entries by produceState(initialValue = router.recentMonitorEntries().takeLast(14).reversed(), router) {
+                while (true) {
+                    kotlinx.coroutines.delay(180)
+                    value = router.recentMonitorEntries().takeLast(14).reversed()
+                    learn = router.learnTarget
+                }
+            }
             Column(
                 Modifier.fillMaxWidth().clip(shape).background(Colors.well).border(1.dp, Colors.line, shape).padding(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),

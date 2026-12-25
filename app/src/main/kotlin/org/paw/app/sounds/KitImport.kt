@@ -22,7 +22,7 @@ internal data class Sound(
 ) {
     val name get() = path.substringAfterLast('/')
     val folder get() = path.substringBeforeLast('/', "")
-    val trigger get() = category !in listOf("Bass","Keys","Guitars") || root == null || confidence < 58 ||
+    val trigger get() = category in listOf("Drums","FX","Loops","Stems") || root == null || confidence < 58 ||
         Regex("chord|strum|riff", RegexOption.IGNORE_CASE).containsMatchIn(name)
     fun bind() = InstrumentSampleBinding(take, length = frames.toLong(), rootNote = root ?: 60,
         gated = !trigger, label = name.substringBeforeLast('.'), chokeGroup = if ("hat" in path.lowercase()) 1 else 0)
@@ -220,9 +220,7 @@ internal suspend fun importKit(context: Context, project: File, uri: Uri, folder
                 }
                 val info = KitWave(wav)
                 val cat = categoryOf(path)
-                val meta = original?.embeddedRoot ?: namedRoot(src.name)
-                val pitch = if (meta != null) SoundPitch(meta,1f)
-                    else if (cat !in listOf("Drums","FX","Loops","Stems")) info.pitch() else null
+                val pitch = suggestPitch(original ?: info,src.name,cat)
                 entries.put(JSONObject().put("path",path).put("take","audio/$id.wav")
                     .put("frames",info.frames).put("category",cat).put("root",pitch?.root ?: -1)
                     .put("confidence",((pitch?.confidence ?: 0f)*100).toInt()).put("peaks",JSONArray(info.peaks())))

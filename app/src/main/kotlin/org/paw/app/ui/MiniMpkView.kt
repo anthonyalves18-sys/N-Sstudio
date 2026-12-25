@@ -61,6 +61,7 @@ internal fun MiniMpkView(
 
     val liveKeys = controller.liveKeys
     val livePads = controller.livePads
+    val assigned = controller.song.track(trackId)?.instrument?.padSamples.orEmpty()
     val pickups = controller.knobPickups
     val knobLabels = controller.hardwareKnobLabelsAndValues()
     val knobHud = controller.liveKnobHud
@@ -173,7 +174,7 @@ internal fun MiniMpkView(
                             val idx = (if (showBankB) 8 else 0) + 4 + col
                             MpkPadCell(
                                 padIndex = idx,
-                                label = DEFAULT_PAD_LABELS.getOrElse(idx) { "P${idx + 1}" },
+                                label = assigned[idx]?.label?.takeIf { it.isNotBlank() }?.takeLast(12) ?: DEFAULT_PAD_LABELS.getOrElse(idx) { "P${idx + 1}" },
                                 visual = livePads[idx],
                                 onDown = { vel ->
                                     controller.sendLiveMidi(trackId, MIDI_EV_NOTE_ON, 9, 36 + idx, vel, vel / 127f)
@@ -191,7 +192,7 @@ internal fun MiniMpkView(
                             val idx = (if (showBankB) 8 else 0) + col
                             MpkPadCell(
                                 padIndex = idx,
-                                label = DEFAULT_PAD_LABELS.getOrElse(idx) { "P${idx + 1}" },
+                                label = assigned[idx]?.label?.takeIf { it.isNotBlank() }?.takeLast(12) ?: DEFAULT_PAD_LABELS.getOrElse(idx) { "P${idx + 1}" },
                                 visual = livePads[idx],
                                 onDown = { vel ->
                                     controller.sendLiveMidi(trackId, MIDI_EV_NOTE_ON, 9, 36 + idx, vel, vel / 127f)

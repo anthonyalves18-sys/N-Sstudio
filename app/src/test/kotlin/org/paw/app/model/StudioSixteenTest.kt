@@ -102,6 +102,28 @@ class StudioSixteenTest {
         } finally { c.stop() }
     }
 
+    @Test fun padPassKeepsKeysAndReopensWithBothMaps() {
+        val rec = MidiCaptureRecorder()
+        val key = InstrumentSampleBinding("kits/a/audio/key.wav",length=48000,rootNote=48,gated=true)
+        val pad = InstrumentSampleBinding("kits/a/audio/pad.wav",length=12000)
+        val cfg = InstrumentConfig().withPatch(PATCH_VOCAL_HAZE).copy(zones=listOf(key),
+            padSamples=mapOf(12 to pad),lockedPads=setOf(12),recordQEnabled=true)
+        val saved = instrumentConfigFromJson(cfg.toJson())!!
+        assertEquals(cfg.zones,saved.zones)
+        assertEquals(cfg.lockedPads,saved.lockedPads)
+        assertEquals(cfg.padSamples,saved.padSamples)
+        assertEquals(setOf(key.take,pad.take),saved.referencedTakes())
+        val old = MidiNote(1,48,40L,480,channel=0)
+        val song = Song(name="Channels",tracks=listOf(Track(id=1,name="Samples",kind=TRACK_INSTRUMENT,
+            instrument=saved,midiClips=listOf(MidiClip(2,notes=listOf(old))))))
+        rec.start(setOf(1),false,0L,100)
+        rec.recordEvent(1,MIDI_EV_NOTE_ON,9,48,100,.8f,20L)
+        rec.recordEvent(1,MIDI_EV_NOTE_OFF,9,48,0,0f,140L)
+        val result = rec.finishAndApply(song,160L).first.track(1)!!.midiClips.single()
+        assertEquals(old,result.notes.single { it.channel==0 })
+        assertEquals(48,result.notes.single { it.channel==9 }.pitch)
+    }
+
     @Test fun kitPathsAndLabels() {
         listOf("../outside","/abs","C:/abs","dir/../a","a\\..\\b").forEach {
             assertTrue(runCatching { safeKitPath(it) }.isFailure)

@@ -205,6 +205,8 @@ data class MidiMappingProfile(
         for ((k, list) in trKeys) {
             issues += "${if (k.first) "Note" else "CC"} ${k.second} mapped to multiple transport actions: ${list.joinToString { it.action.label }}"
         }
+        for (b in transport.filter { !it.isNote }) if (knobs.any { it.cc == b.number &&
+            (it.channel < 0 || b.channel < 0 || it.channel == b.channel) }) issues += "CC ${b.number} also assigned to a knob"
         return issues
     }
 
@@ -250,6 +252,7 @@ data class MidiMonitorEntry(
 )
 
 sealed interface MidiLearnTarget {
+    data object Shift : MidiLearnTarget
     data class Knob(val slot: Int) : MidiLearnTarget
     data class Transport(val action: TransportAction, val requiresShift: Boolean = false) : MidiLearnTarget
 }
@@ -413,7 +416,7 @@ class MpkControlRouter(
 
         // Shift key tracking (only on control ports or CC bindings, never stealing musical notes)
         val allowControl = role == AkaiPortRole.SOFTWARE_CONTROL || role == AkaiPortRole.DAW || role == AkaiPortRole.COMBINED
-        if (allowControl &&
+        if (allowControl && learnTarget != MidiLearnTarget.Shift &&
             ((profile.shiftIsNote && (msg.type == MIDI_EV_NOTE_ON || msg.type == MIDI_EV_NOTE_OFF) && msg.data1 == profile.shiftCcOrNote) ||
                 (!profile.shiftIsNote && msg.type == MIDI_EV_CC && msg.data1 == profile.shiftCcOrNote))
         ) {
@@ -431,7 +434,7 @@ class MpkControlRouter(
         val release = (isNote && msg.type == MIDI_EV_NOTE_OFF) || (isCc && msg.data2 < 64)
         if (learning != null && (isCc || isNote) && (!release || (isCc && learning is MidiLearnTarget.Knob))) {
             if (learning is MidiLearnTarget.Knob && !isCc) return RoutedMidiOutcome.Ignored("Turn a knob")
-            if (isNote && !allowControl) {
+            if ((isNote || learning == MidiLearnTarget.Shift) && !allowControl) {
                 recordMonitor(msg, portId, "Choose DAW or Combined for transport notes")
                 return RoutedMidiOutcome.Ignored("Choose a control port")
             }
@@ -568,6 +571,10 @@ class MpkControlRouter(
     }
 
     private fun applyLearnedBinding(target: MidiLearnTarget, msg: ParsedMidiMessage): String = when (target) {
+        MidiLearnTarget.Shift -> {
+            profile = profile.copy(shiftCcOrNote = msg.data1, shiftIsNote = msg.type == MIDI_EV_NOTE_ON)
+            "Shift ← " + msg.summary()
+        }
         is MidiLearnTarget.Knob -> {
             val updated = profile.knobs.map { k ->
                 if (k.slot == target.slot) k.copy(cc = msg.data1, channel = msg.channel) else k
@@ -580,8 +587,13 @@ class MpkControlRouter(
             val kept = profile.transport.filterNot { it.action == target.action ||
                 (it.isNote == isNote && it.number == msg.data1 && it.requiresShift == target.requiresShift &&
                     (it.channel < 0 || it.channel == msg.channel)) }
+            val bindings = mutableListOf(TransportBinding(target.action, isNote, msg.data1, msg.channel, target.requiresShift, learned = true))
+            if (target.action == TransportAction.TAP_TEMPO && !target.requiresShift &&
+                kept.none { it.action == TransportAction.METRONOME && it.learned }) {
+                bindings += TransportBinding(TransportAction.METRONOME,isNote,msg.data1,msg.channel,requiresShift=true)
+            }
             profile = profile.copy(
-                transport = listOf(TransportBinding(target.action, isNote, msg.data1, msg.channel, target.requiresShift, learned = true)) + kept,
+                transport = bindings + kept.filterNot { b -> bindings.any { it.isNote==b.isNote && it.number==b.number && it.requiresShift==b.requiresShift && (it.channel==b.channel || b.channel<0) } },
             )
             "${target.action.label} <- ${if (isNote) "Note" else "CC"} ${msg.data1} (ch ${msg.channel + 1})"
         }

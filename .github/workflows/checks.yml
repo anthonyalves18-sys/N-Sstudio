@@ -32,7 +32,12 @@ jobs:
           /tmp/pitch-test
           test -s /tmp/nos-curve.txt
       - name: Build APK
-        run: bash ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest lintVitalRelease
+        run: |
+          if ! bash ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest lintVitalRelease; then
+            grep -q 'MavenArtifactFetcher' app/build/test-results/testDebugUnitTest/*.xml || exit 1
+            echo "Retrying Robolectric SDK download via the Google mirror of Maven Central"
+            bash ./gradlew --no-daemon -PretryRobolectric assembleDebug assembleRelease testDebugUnitTest lintVitalRelease
+          fi
 
       - name: Report JVM regression totals
         if: always()
@@ -92,7 +97,12 @@ jobs:
           g++ -std=c++17 -O2 -Iapp/src/main/cpp tools/tune_sanity.cpp app/src/main/cpp/WavFile.cpp -o /tmp/pitch-test
           /tmp/pitch-test
           test -s /tmp/nos-curve.txt
-      - run: bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.*'
+      - run: |
+          if ! bash gradlew --no-daemon testDebugUnitTest --tests 'org.paw.app.snap.*'; then
+            grep -q 'MavenArtifactFetcher' app/build/test-results/testDebugUnitTest/*.xml || exit 1
+            echo "Retrying Robolectric SDK download via the Google mirror of Maven Central"
+            bash gradlew --no-daemon -PretryRobolectric testDebugUnitTest --tests 'org.paw.app.snap.*'
+          fi
       - if: failure()
         run: grep -h -A20 "<failure" app/build/test-results/testDebugUnitTest/*.xml | head -80
       - if: always()

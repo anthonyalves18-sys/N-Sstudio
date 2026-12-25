@@ -186,14 +186,46 @@ void testChromaticAndReversedVocalSlicePad() {
                 firstQuarter, lastQuarter);
 }
 
-void testLiveVsOfflineParityAndDeterminism() {
-    const MidiSequence seq = buildDemoSequence();
-    const auto params = InstrumentPatchParams::forPatch(kPatchGlideGuitar);
+void testLiveVsOfflineParityAndDeterminism(bool kit = false) {
+    MidiSequence seq = buildDemoSequence();
+    auto params = InstrumentPatchParams::forPatch(kit ? kPatchVocalHaze : kPatchGlideGuitar);
+    std::shared_ptr<InstrumentSampleSet> samples;
+    if (kit) {
+        samples = std::make_shared<InstrumentSampleSet>();
+        auto& slot = samples->chromatic;
+        slot.sampleRate = 44100;
+        slot.frames = 3 * slot.sampleRate;
+        slot.stereo.resize(2 * slot.frames);
+        slot.rootNote = 48;
+        slot.mapped = slot.gated = true;
+        for (int i = 0; i < slot.frames; ++i) {
+            slot.stereo[2*i] = slot.stereo[2*i+1] =
+                0.08f * std::sin(6.283185307 * 130.81278 * i / slot.sampleRate);
+        }
+        for (auto p : {kInstSampleLoop,kInstWashBlend,kInstDrive,kInstChorusWet,kInstDelayWet,kInstReverbWet})
+            params.v[p] = 0;
+        params.v[kInstAttackMs] = 3;
+        params.v[kInstSampleRoot] = 48;
+        const int chord[] = {48,52,55,59};
+        seq.events.clear();
+        for (int phase = 0; phase < 2; ++phase) {
+            for (int i = 0; i < 4; ++i) {
+                MidiEvent e;
+                e.type = phase ? kMidiNoteOff : kMidiNoteOn;
+                e.frame = (phase ? kRate : 240) + i * 24;
+                e.data1 = chord[i];
+                e.data2 = phase ? 0 : 100;
+                e.value = e.data2 / 127.f;
+                seq.events.push_back(e);
+            }
+        }
+    }
 
     // 1. Live burst-by-burst simulation (192-frame bursts like Oboe callback)
     ShoegazeSynth live;
     live.prepare(kRate, 120.0f);
     live.setParams(params);
+    live.setSampleSet(samples.get());
     const int totalFrames = kRate * 3;
     std::vector<float> liveOut(totalFrames * 2, 0.0f);
     for (int pos = 0; pos < totalFrames; pos += 192) {
@@ -208,6 +240,7 @@ void testLiveVsOfflineParityAndDeterminism() {
     inst.instrumentFrozen = false;
     inst.bpm = 120.0f;
     inst.instParams = params;
+    inst.instSamples = samples;
     inst.midiSequence = seq;
     MixdownTrack master;
     master.id = -1;
@@ -233,6 +266,7 @@ void testLiveVsOfflineParityAndDeterminism() {
     for (int i = 0; i < totalFrames * 2; ++i) {
         maxDiff = std::max(maxDiff, std::fabs(liveOut[i] - offOut[i]));
     }
+    assert(peakOf(liveOut) > 0.01f);
     assert(maxDiff < 0.0005f);
     std::printf("OK: live vs offline mixdown parity verified (max diff = %.6f)\n", maxDiff);
 }
@@ -367,6 +401,7 @@ int main() {
     testAllSevenPatchesAndStability();
     testChromaticAndReversedVocalSlicePad();
     testLiveVsOfflineParityAndDeterminism();
+    testLiveVsOfflineParityAndDeterminism(true);
     testLoopBoundarySeekChaseAndQueueFlood();
     testVoicePairingAndLoopLiveChordPreservation();
     return 0;
