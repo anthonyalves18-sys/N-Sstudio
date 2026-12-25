@@ -2,7 +2,7 @@ name: NôS Studio signed APK
 on:
   workflow_dispatch:
   push:
-    branches: [studio-0.16.0]
+    branches: [studio-0.16.1]
   workflow_call:
     secrets:
       STUDIO_KEY:
@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   apk:
-    if: github.ref == 'refs/heads/studio-0.16.0' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release NôS Studio 0.16.0'))
+    if: github.ref == 'refs/heads/studio-0.16.1' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release NôS Studio 0.16.1'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -45,7 +45,7 @@ jobs:
           "$signer" verify --verbose --print-certs Studio.apk > verification.txt
           grep -F "Signer #1 certificate SHA-256 digest: $digest" verification.txt
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging Studio.apk > manifest.txt
-          grep -F "package: name='com.anthonyalves.nosstudio' versionCode='25' versionName='0.16.0'" manifest.txt
+          grep -F "package: name='com.anthonyalves.nosstudio' versionCode='26' versionName='0.16.1'" manifest.txt
           grep -F "native-code: 'arm64-v8a'" manifest.txt
           unzip -l Studio.apk | grep -E "lib/arm64-v8a/.*\.so|assets/guitars/.*nsgb"
           unzip -p Studio.apk assets/guitars/nos_guitars.nsgb | sha256sum | grep d427f16dfebc74c735d17a2d29a3756476db97225db650e770ea0c1b28379c49

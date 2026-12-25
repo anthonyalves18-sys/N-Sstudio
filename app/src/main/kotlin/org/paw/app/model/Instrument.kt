@@ -342,6 +342,18 @@ data class MacroBinding(
     val targets: List<MacroTarget> = emptyList(),
 )
 
+enum class SampleChordMode(val label: String) {
+    SINGLE("Single"), POWER("Power"), NOS("NôS chords");
+
+    /** Live input only. Clips already store the resulting pitches. */
+    fun pitches(root: Int, high: Int = 127, shape: Int = 0, inversion: Int = 0): List<Int> =
+        when (this) {
+            SINGLE -> listOf(root)
+            POWER -> if (root + 7 <= minOf(high, 127)) listOf(root, root + 7) else listOf(root)
+            NOS -> expandOneKeyChord(root, shape, inversion)
+        }
+}
+
 data class InstrumentConfig(
     val patchId: Int = PATCH_GLASS_STRUM,
     val params: List<Float> = defaultInstrumentParams(PATCH_GLASS_STRUM),
@@ -357,7 +369,7 @@ data class InstrumentConfig(
     val macros: List<MacroBinding> = emptyList(),
     val recordQ: MidiQuantize = MidiQuantize(240, 0.75f),
     val recordQEnabled: Boolean = false,
-    val inputChord: Boolean = false,
+    val sampleChordMode: SampleChordMode = SampleChordMode.SINGLE,
     val zones: List<InstrumentSampleBinding> = emptyList(),
     val lockedPads: Set<Int> = emptySet(),
 ) {
@@ -613,7 +625,9 @@ internal fun InstrumentConfig.toJson() = JSONObject().apply {
     if (zones.isNotEmpty()) put("zones", JSONArray(zones.map { it.toJson() }))
     put("recordQ", recordQ.json())
     put("recordQEnabled", recordQEnabled)
-    put("inputChord", inputChord)
+    // Older builds understand the legacy mode only. Never substitute it for Power.
+    put("inputChord", sampleChordMode == SampleChordMode.NOS)
+    put("sampleChordMode", sampleChordMode.name)
     put("lockedPads", JSONArray(lockedPads.toList()))
     put("patchId", patchId)
     put("params", JSONArray(params.map { it.toDouble() }))
@@ -701,7 +715,8 @@ internal fun instrumentConfigFromJson(o: JSONObject?): InstrumentConfig? {
         zones = o.optJSONArray("zones")?.let { a -> List(minOf(a.length(),32)) { sampleBindingFromJson(a.getJSONObject(it)) } }.orEmpty(),
         recordQ = o.optJSONObject("recordQ")?.timing() ?: MidiQuantize(240, 0.75f),
         recordQEnabled = o.optBoolean("recordQEnabled"),
-        inputChord = o.optBoolean("inputChord"),
+        sampleChordMode = SampleChordMode.entries.firstOrNull { it.name == o.optString("sampleChordMode") }
+            ?: if (o.optBoolean("inputChord")) SampleChordMode.NOS else SampleChordMode.SINGLE,
         lockedPads = o.optJSONArray("lockedPads")?.let { a -> (0 until a.length()).map { a.optInt(it) }.toSet() }.orEmpty(),
         chromaticSample = o.optJSONObject("chromaticSample")?.let { sampleBindingFromJson(it) },
         padSamples = pads,

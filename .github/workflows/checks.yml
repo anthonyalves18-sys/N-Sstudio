@@ -2,7 +2,7 @@ name: Studio checks
 
 on:
   push:
-    branches: [studio-signing, studio-0.10.0, studio-0.11.0, studio-0.12.0, studio-0.13.0, studio-0.14.0, studio-0.15.0, studio-0.16.0]
+    branches: [studio-signing, studio-0.10.0, studio-0.11.0, studio-0.12.0, studio-0.13.0, studio-0.14.0, studio-0.15.0, studio-0.16.0, studio-0.16.1]
 
 permissions:
   contents: read
@@ -77,7 +77,7 @@ jobs:
         if: hashFiles('build/guitar-compare/nos-0.15.0-guitar-comparison.wav') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: Studio-0.16.0-guitar-comparison
+          name: Studio-0.16.1-guitar-comparison
           path: build/guitar-compare/
           if-no-files-found: warn
 
@@ -118,7 +118,7 @@ jobs:
           path: app/snapshots/*.png
 
   kit-device:
-    if: github.ref == 'refs/heads/studio-0.16.0'
+    if: github.ref == 'refs/heads/studio-0.16.1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

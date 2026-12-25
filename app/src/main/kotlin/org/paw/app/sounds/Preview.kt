@@ -9,24 +9,32 @@ import kotlin.math.*
 /** An output-only audition bus. No engine track, transport, project or retrospective writes. */
 internal class Preview(private val project: File, private val scope: CoroutineScope, private val error: (String) -> Unit) {
     @Volatile var volume = 0.42f
-    private val voices = linkedMapOf<Int, Job>()
+    private val voices = linkedMapOf<Int, List<Job>>()
     private var cached: Pair<String,FloatArray>? = null
     private var generation = 0
     fun stop() {
         ++generation
-        voices.values.forEach { it.cancel() }
+        voices.values.forEach { group -> group.forEach { it.cancel() } }
         voices.clear()
     }
-    fun release(key: Int) { voices.remove(key)?.cancel() }
+    fun release(key: Int) { voices.remove(key)?.forEach { it.cancel() } }
     fun play(b: InstrumentSampleBinding, key: Int = -1, velocity: Float = 1f, transpose: Boolean = false) {
-        if (key < 0) stop() else release(key)
-        if (voices.size >= 8) release(voices.keys.first())
+        playKeys(b, key, listOf(if (transpose) key else b.rootNote), velocity)
+    }
+    // Group by the physical key, so releasing one chord cannot silence another's fifth.
+    fun playKeys(b: InstrumentSampleBinding, owner: Int, pitches: List<Int>, velocity: Float) {
+        if (owner < 0) stop() else release(owner)
+        val notes = pitches.take(8)
+        while (voices.values.sumOf { it.size } + notes.size > 8) release(voices.keys.first())
+        voices[owner] = notes.map { startVoice(b, it, velocity / sqrt(notes.size.toFloat())) }
+    }
+    private fun startVoice(b: InstrumentSampleBinding, key: Int, velocity: Float): Job {
         val token = generation
         val path = File(project,b.take)
         val cacheKey = "${b.take}:${b.srcStart}:${b.length}"
         val previous = cached?.takeIf { it.first == cacheKey }?.second
-        val step = 2.0.pow(((if (transpose) key - b.rootNote else 0) + b.fineTuneCents / 100.0) / 12)
-        voices[key] = scope.launch {
+        val step = 2.0.pow(((key - b.rootNote) + b.fineTuneCents / 100.0) / 12)
+        return scope.launch {
             try {
                 val wav = withContext(Dispatchers.IO) { KitWave(path) }
                 val length = b.length.toInt()

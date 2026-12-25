@@ -1072,6 +1072,27 @@ private fun MidiSecondaryInspector(
         ) {
             when (activeTab) {
                 MidiInspectorTab.Sound -> {
+                    if (cfg.patchId == PATCH_VOCAL_HAZE && (cfg.chromaticSample != null || cfg.zones.isNotEmpty())) {
+                        Text("ONE-KEY CHORD", style = MonoStyle.copy(fontSize = 8.5.sp, color = Colors.muted))
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SampleChordMode.entries.forEach { mode ->
+                                EditorPill(mode.label, mode == cfg.sampleChordMode, Colors.accent, "One-key " + mode.label) {
+                                    if (!cfg.frozen && mode != cfg.sampleChordMode) {
+                                        controller.updateTrack(track.id) { t ->
+                                            t.copy(instrument = t.instrument?.copy(sampleChordMode = mode))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(when {
+                            cfg.frozen -> "Unfreeze to change chords."
+                            cfg.sampleChordMode == SampleChordMode.POWER -> "Power plays 1 + 8. Turn off MPK Chords."
+                            cfg.sampleChordMode == SampleChordMode.NOS -> "Turn off MPK Chords to avoid stacking chords."
+                            else -> "One note per key. Existing clips keep their notes."
+                        }, style = DimStyle)
+                    }
                     if (isGuitar) {
                         // True bypass + level-matched audition
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

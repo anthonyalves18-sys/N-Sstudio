@@ -79,7 +79,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
     var level by remember { mutableFloatStateOf(.42f) }
     var keyText by remember { mutableStateOf("") }
     var bpm by remember { mutableStateOf("") }
-    var chord by remember { mutableStateOf(false) }
+    var chord by remember { mutableStateOf(SampleChordMode.SINGLE) }
     var attack by remember { mutableFloatStateOf(2f) }
     var release by remember { mutableFloatStateOf(120f) }
     var sliceCount by remember { mutableIntStateOf(16) }
@@ -111,6 +111,11 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
     }
 
     fun stop() { player.stop(); trying=false; waiting=false }
+    fun tryKey(key: Int, velocity: Float) {
+        val pitches = chord.pitches(key, edit.high, cfg.paramValue(INST_CHORD_SHAPE).toInt(),
+            cfg.paramValue(INST_CHORD_INVERSION).toInt())
+        player.playKeys(edit, key, pitches, velocity)
+    }
     fun back() {
         when {
             waiting -> waiting=false
@@ -130,7 +135,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
             (SAMPLE_RATE*60.0*c.song.beatsPerBar.coerceAtLeast(1))).roundToInt().coerceIn(1,64)
         val suggestion = (0..15).firstOrNull { it !in cfg.padSamples && it !in cfg.lockedPads }
         pad=if (s.trigger) suggestion ?: 0 else -1
-        chord=false
+        chord=if (cfg.patchId == PATCH_VOCAL_HAZE) cfg.sampleChordMode else SampleChordMode.SINGLE
         recent=(listOf(s.take)+recent).distinct().take(32)
         prefs.edit().putString("recent",recent.joinToString("|")).apply()
         if (!busy) player.play(edit)
@@ -162,7 +167,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                 else cfg.withPatch(PATCH_VOCAL_HAZE).withParam(INST_DRIVE,0f).withParam(INST_WASH_BLEND,0f)
                     .withParam(INST_CHORUS_WET,0f).withParam(INST_DELAY_WET,0f).withParam(INST_REVERB_WET,0f)
             commit(base.copy(chromaticSample=if(zones.isEmpty()) edit else null,zones=zones,
-                inputChord=chord,keyRangeLow=if(zones.isEmpty()) edit.low else 0,keyRangeHigh=if(zones.isEmpty()) edit.high else 127)
+                sampleChordMode=chord,keyRangeLow=if(zones.isEmpty()) edit.low else 0,keyRangeHigh=if(zones.isEmpty()) edit.high else 127)
                 .withParam(INST_SAMPLE_ROOT,edit.rootNote.toFloat()).withParam(INST_SAMPLE_LOOP,0f)
                 .withParam(INST_SAMPLE_REVERSE,0f).withParam(INST_ATTACK_MS,attack).withParam(INST_RELEASE_MS,release))
         }
@@ -242,7 +247,8 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                         waiting=false; confirm=""; mapping=true
                         notice="Assigned · choose Load to commit"
                     }
-                } else player.play(edit,e.data1,e.data2/127f,e.channel!=9 && pad<0)
+                } else if (e.channel!=9 && pad<0) tryKey(e.data1,e.data2/127f)
+                else player.play(edit,e.data1,e.data2/127f,false)
                 true
             } else {
                 if (e.type==MIDI_EV_NOTE_OFF && edit.gated) player.release(e.data1)
@@ -323,7 +329,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                     Strip {
                         SoundButton(if (confirm=="sfz$i") "Confirm keys" else "Load SFZ",enabled=!blocked && map.zones.isNotEmpty()) {
                             if (confirm=="sfz$i") {
-                                edit=map.zones.first(); chord=false; waiting=false
+                                edit=map.zones.first(); chord=SampleChordMode.SINGLE; waiting=false
                                 confirm="keys"; load(map.zones)
                             } else {
                                 confirm="sfz$i"; notice="Replace key map · ${map.zones.size} regions · pads unchanged"
@@ -378,9 +384,20 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                         trying=false; player.stop(); waiting=!waiting
                     }
                     SoundButton("All keys",pad<0) { pad=-1; edit=edit.copy(low=0,high=127,gated=true); confirm=""; waiting=false }
-                    SoundButton("NôS chords",chord,pad<0) { chord=!chord }
                 }
-                if (chord && pad<0) Text("Turn off MPK Chords to avoid stacking chords.",style=DimStyle)
+                if (pad<0) {
+                    Strip {
+                        SampleChordMode.entries.forEach { mode ->
+                            SoundButton(mode.label, chord == mode) {
+                                player.stop()
+                                chord=mode
+                            }
+                        }
+                    }
+                    if (chord != SampleChordMode.SINGLE)
+                        Text(if (chord == SampleChordMode.POWER) "Power plays 1 + 8. Turn off MPK Chords."
+                             else "Turn off MPK Chords to avoid stacking chords.", style=DimStyle)
+                }
                 if (waiting) Text("Press a key or pad…",color=Colors.accent)
                 for (bank in 0..1) Strip {
                     repeat(8) { i ->
@@ -502,7 +519,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
             if (trying && !busy) Strip {
                 if (pad<0) {
                     for (key in edit.rootNote..minOf(127,edit.rootNote+12)) {
-                        SoundButton(noteName(key),key==edit.rootNote) { player.play(edit,key,.8f,true) }
+                        SoundButton(noteName(key),key==edit.rootNote) { tryKey(key,.8f) }
                     }
                 } else for (vel in listOf(32,64,96,127)) {
                     SoundButton("Hit $vel") { player.play(edit,velocity=vel/127f) }

@@ -66,6 +66,56 @@ class StudioSixteenTest {
         assertEquals(raw.effectiveNotes().map { it.startTick }.sorted(),back.tracks.first().clip.notes.map { it.startTick }.sorted())
     }
 
+    @Test fun sampleChordModesSurviveSaveAndKeepLegacyInput() {
+        val cfg = InstrumentConfig().withPatch(PATCH_VOCAL_HAZE)
+        for (mode in SampleChordMode.entries) {
+            val saved = cfg.copy(sampleChordMode = mode).toJson()
+            assertEquals(mode, instrumentConfigFromJson(saved)!!.sampleChordMode)
+        }
+        val old = cfg.toJson().apply { remove("sampleChordMode") }
+        assertEquals(SampleChordMode.SINGLE, instrumentConfigFromJson(old)!!.sampleChordMode)
+        old.put("inputChord", true)
+        assertEquals(SampleChordMode.NOS, instrumentConfigFromJson(old)!!.sampleChordMode)
+        assertEquals(expandOneKeyChord(48, 0, 0), SampleChordMode.NOS.pitches(48))
+        for (root in 0..127) {
+            val expected = if (root <= 120) listOf(root, root + 7) else listOf(root)
+            assertEquals(expected, SampleChordMode.POWER.pitches(root))
+        }
+        assertEquals(listOf(48), SampleChordMode.POWER.pitches(48, 54))
+        assertEquals(listOf(48, 55), SampleChordMode.POWER.pitches(48, 55))
+    }
+
+    @Test fun oneKeyPowerRecordsTwoNotesAndReleaseFollowsOriginalPress() {
+        ShadowEngine.reset()
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val folder = File(ctx.cacheDir, "power-" + System.nanoTime()).apply { mkdirs() }
+        val store = ProjectStore(ctx)
+        val cfg = InstrumentConfig().withPatch(PATCH_VOCAL_HAZE).copy(sampleChordMode = SampleChordMode.POWER)
+        val song = Song(name = "Power", tracks = listOf(Track(id = 1, name = "Keys",
+            kind = TRACK_INSTRUMENT, armed = true, instrument = cfg)), nextTrackId = 2, nextClipId = 1)
+        store.save(folder, song)
+        val c = SongController(ctx, store, folder, song)
+        c.start()
+        try {
+            c.handleMidiOutcome(RoutedMidiOutcome.TransportTriggered(TransportAction.RECORD))
+            c.sendLiveMidi(1, MIDI_EV_NOTE_ON, 0, 48, 96, .75f)
+            assertEquals(setOf(48, 55), c.liveKeys.keys)
+            c.updateTrack(1) { it.copy(instrument = cfg.copy(sampleChordMode = SampleChordMode.SINGLE)) }
+            c.sendLiveMidi(1, MIDI_EV_NOTE_OFF, 0, 48, 0, 0f)
+            assertTrue(c.liveKeys.isEmpty())
+            c.sendLiveMidi(1, MIDI_EV_NOTE_ON, 0, 52, 96, .75f)
+            assertEquals(setOf(52), c.liveKeys.keys)
+            c.sendLiveMidi(1, MIDI_EV_NOTE_OFF, 0, 52, 0, 0f)
+            c.updateTrack(1) { it.copy(instrument = cfg) }
+            c.sendLiveMidi(1, MIDI_EV_NOTE_ON, 9, 36, 96, .75f)
+            c.sendLiveMidi(1, MIDI_EV_NOTE_OFF, 9, 36, 0, 0f)
+            c.finishMidiRecordingPass()
+            val notes = c.song.track(1)!!.midiClips.flatMap { it.notes }
+            assertEquals(listOf(36, 48, 52, 55), notes.map { it.pitch }.sorted())
+            assertTrue(notes.all { it.velocity == 96 && it.lengthTicks > 0 })
+        } finally { c.stop() }
+    }
+
     @Test fun hardwareChordHasFourNotesAndRecordQNeverTouchesLastClip() {
         ShadowEngine.reset()
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()

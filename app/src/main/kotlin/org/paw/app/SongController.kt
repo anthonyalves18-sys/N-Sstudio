@@ -3482,8 +3482,9 @@ class SongController(
         val pitches = when {
             type == MIDI_EV_NOTE_ON && data2 > 0 -> {
                 if (channel != 9 && data1 !in cfg.keyRangeLow..cfg.keyRangeHigh) return
-                val voices = if (cfg.inputChord && channel != 9 && cfg.patchId == PATCH_VOCAL_HAZE)
-                    expandOneKeyChord(data1, cfg.paramValue(INST_CHORD_SHAPE).toInt(), cfg.paramValue(INST_CHORD_INVERSION).toInt())
+                val voices = if (channel != 9 && cfg.patchId == PATCH_VOCAL_HAZE)
+                    cfg.sampleChordMode.pitches(data1, cfg.keyRangeHigh,
+                        cfg.paramValue(INST_CHORD_SHAPE).toInt(), cfg.paramValue(INST_CHORD_INVERSION).toInt())
                 else listOf(data1)
                 touchRoutes.getOrPut(key) { ArrayDeque() }.addLast(voices)
                 voices
