@@ -2976,6 +2976,12 @@ class SongController(
         )
     }
 
+    internal fun refreshKitSamples() {
+        song.tracks.filter { track ->
+            track.instrument?.referencedTakes()?.any { it.startsWith("kits/") } == true
+        }.forEach(::syncInstrumentSamplesAsync)
+    }
+
     private fun syncInstrumentSamplesAsync(track: Track) {
         if (track.kind != TRACK_INSTRUMENT) return
         val cfg = track.instrument ?: return
@@ -2983,11 +2989,15 @@ class SongController(
         val sc = scope
         if (sc != null) {
             sc.launch(samplerIo) {
-                Engine.setTrackInstrumentSamples(
+                val loaded = Engine.setTrackInstrumentSamples(
                     gen, track.id, packed.slots, packed.paths, packed.srcStarts, packed.lengths,
                     packed.roots, packed.fineTunes, packed.gains, packed.reverses, packed.loops,
                     packed.gateds, packed.chokes, packed.layout,
                 )
+                if (loaded < packed.paths.size) withContext(Dispatchers.Main.immediate) {
+                    if (song.track(track.id)?.instrument == cfg)
+                        message = "${track.name} · missing sound. Reimport the kit in Sounds to relink."
+                }
             }
         } else {
             Engine.setTrackInstrumentSamples(
@@ -3197,6 +3207,7 @@ class SongController(
         }
         val target = (trackId?.let { song.track(it) } ?: activeInstrumentTrack()) ?: return
         if (target.kind != TRACK_INSTRUMENT) return
+        if (target.instrument?.frozen == true) { message="Unfreeze this instrument first"; return }
         if (!target.armed) {
             commit(song.withTrack(target.copy(armed = true)), target.copy(armed = true))
         }
@@ -3219,10 +3230,11 @@ class SongController(
         midiStartOnFirstNote = false
         val target = (trackId?.let { song.track(it) } ?: activeInstrumentTrack()) ?: return
         if (target.kind != TRACK_INSTRUMENT) return
+        if (target.instrument?.frozen == true) { message="Unfreeze this instrument first"; return }
         if (!target.armed) {
             commit(song.withTrack(target.copy(armed = true)), target.copy(armed = true))
         }
-        val armedInst = song.tracks.filter { it.kind == TRACK_INSTRUMENT && it.armed }.map { it.id }.toSet()
+        val armedInst = song.tracks.filter { it.kind == TRACK_INSTRUMENT && it.armed && it.instrument?.frozen != true }.map { it.id }.toSet()
         startMidiRecordingPass(if (armedInst.isNotEmpty()) armedInst else setOf(target.id), midiOverdub)
         if (status.transport == TRANSPORT_STOPPED) {
             val tr = Engine.transportPlayPause()
@@ -3489,7 +3501,7 @@ class SongController(
         // with zero lost attack and zero extra silent bar (never arms mic!).
         if (midiStartOnFirstNote && type == MIDI_EV_NOTE_ON && data2 > 0) {
             midiStartOnFirstNote = false
-            val armedInst = song.tracks.filter { it.kind == TRACK_INSTRUMENT && it.armed }.map { it.id }.toSet()
+            val armedInst = song.tracks.filter { it.kind == TRACK_INSTRUMENT && it.armed && it.instrument?.frozen != true }.map { it.id }.toSet()
             val targets = armedInst.ifEmpty { setOf(trackId) }
             startMidiRecordingPass(targets, midiOverdub)
             if (status.transport == TRANSPORT_STOPPED) {
@@ -3750,7 +3762,7 @@ class SongController(
     ): Int {
         val t = song.track(trackId) ?: return -1
         val clip = t.midiClips.find { it.id == clipId } ?: return -1
-        val newId = (clip.notes.maxOfOrNull { it.id } ?: 0) + 1
+        val newId = (t.midiClips.maxOfOrNull { c -> c.notes.maxOfOrNull { it.id } ?: 0 } ?: 0) + 1
         val note = MidiNote(
             id = newId,
             pitch = pitch.coerceIn(0, 127),
@@ -3839,8 +3851,8 @@ class SongController(
 
     fun toggleRecordQ(trackId: Int) {
         val cfg = song.track(trackId)?.instrument ?: return
-        val q = cfg.recordQ
-        updateTrack(trackId, false) { it.copy(instrument = cfg.copy(recordQEnabled = !cfg.recordQEnabled)) }
+        val q = cfg.recordQ.let { if (it.strength <= 0f) it.copy(strength=.75f) else it }
+        updateTrack(trackId, false) { it.copy(instrument = cfg.copy(recordQ=q,recordQEnabled = !cfg.recordQEnabled)) }
         message = if (cfg.recordQEnabled) "Record Q off" else "Record Q · ${q.gridTicks} ticks · ${(q.strength * 100).toInt()}%"
     }
 

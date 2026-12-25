@@ -80,8 +80,10 @@ class KitDeviceTest {
             val first=importKit(ctx,project,uri(source),false) {}
             assertEquals(1,first.count)
             assertTrue(importKit(ctx,project,uri(source),false) {}.duplicate)
-            assertTrue(source.delete())
             val sound=loadSounds(project).single()
+            assertTrue(File(project,sound.take).delete())
+            assertTrue(importKit(ctx,project,uri(source),false) {}.duplicate)
+            assertTrue(source.delete())
             val wav=KitWave(File(project,sound.take))
             assertEquals(4,wav.frames)
             assertArrayEquals(floatArrayOf(0f,.25f,-.25f,0f),wav.pcm(0,4),.00001f)

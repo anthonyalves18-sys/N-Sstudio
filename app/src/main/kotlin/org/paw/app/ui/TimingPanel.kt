@@ -30,7 +30,7 @@ internal fun TimingPanel(c: SongController, track: Track, ids: Set<Int>, close: 
     var q by remember { mutableStateOf(cfg.recordQ) }
     val clips = track.midiClips
     var target by remember { mutableStateOf(c.selectedMidiClip?.takeIf { it.first==track.id }?.second) }
-    val clip = if (ids.isEmpty()) clips.find { it.id == target } else clips.firstOrNull { it.notes.any { n -> n.id in ids } }
+    val clip = clips.find { it.id == target && (ids.isEmpty() || it.notes.any { n -> n.id in ids }) }
     Dialog(onDismissRequest=close) {
         Column(Modifier.background(Colors.panel).padding(14.dp).verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(6.dp)) {
             Text("Timing · "+track.name,style=NameStyle.copy(color=Colors.text))
@@ -43,7 +43,7 @@ internal fun TimingPanel(c: SongController, track: Track, ids: Set<Int>, close: 
                 c.updateTrack(track.id,false) { it.copy(instrument=cfg.copy(recordQ=q,recordQEnabled=q.strength>0)) }
                 close()
             },Modifier.fillMaxWidth(),accent=Colors.accent,filled=true)
-            Text(if (ids.isEmpty()) "Choose clip" else "${ids.size} selected notes",style=DimStyle)
+            Text(if (ids.isEmpty()) "Choose clip" else "${ids.size} selected notes · clip #$target",style=DimStyle)
             if (ids.isEmpty()) ToolStrip {
                 for (item in clips) KeyCap("${item.name} #${item.id}",item==clip) { target=item.id }
             }

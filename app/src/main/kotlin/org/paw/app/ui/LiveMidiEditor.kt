@@ -650,7 +650,7 @@ private fun LiveRollCanvas(
                             // Empty cell tap -> draw new note directly (auto-creating clip if needed!)
                             val clipId = currentTrack.midiClips.firstOrNull { tick in it.startTick..it.endTick }?.id
                                 ?: currentTrack.midiClips.firstOrNull()?.id
-                                ?: controller.ensureMidiClip(currentTrack.id)
+                                ?: controller.ensureMidiClip(currentTrack.id)?.id
                             val clip = controller.song.track(currentTrack.id)?.midiClips?.find { it.id == clipId }
                                 ?: return@detectTapGestures
                             val snapped = snapTick(tick)
@@ -698,6 +698,7 @@ private fun LiveRollCanvas(
                                         n.pitch == pitch && (n.channel == 9) == (ch == 9) && tick in (absS - 40L)..(absE + 40L)
                                     }
                                     if (hit != null) {
+                                        controller.selectedMidiClip = currentTrack.id to clip.id
                                         dragClipId = clip.id
                                         dragNoteId = hit.id
                                         dragOrigStart = hit.startTick
@@ -862,7 +863,7 @@ private fun LiveRollCanvas(
                     val absS = clip.startTick + n.startTick
                     val absE = clip.startTick + n.endTick
                     val isDrum = n.channel == 9
-                    val sel = n.id in selectedNoteIds
+                    val sel = n.id in selectedNoteIds && controller.selectedMidiClip == (track.id to clip.id)
                     val echoing = isRolling && playheadTick in absS..absE
                     val fill = when {
                         sel -> Color(0xFFE0B46A)
@@ -1258,6 +1259,7 @@ private fun duplicateSelectedNotes(
     offsetTicks: Long,
 ) {
     for (clip in track.midiClips) {
+        if (controller.selectedMidiClip != (track.id to clip.id)) continue
         val matches = clip.notes.filter { it.id in ids }
         for (n in matches) {
             controller.addMidiNote(track.id, clip.id, n.pitch, n.startTick + offsetTicks, n.lengthTicks, n.velocity, n.channel)
@@ -1271,6 +1273,7 @@ private fun deleteSelectedNotes(
     ids: Set<Int>,
 ) {
     for (clip in track.midiClips) {
+        if (controller.selectedMidiClip != (track.id to clip.id)) continue
         val matches = clip.notes.filter { it.id in ids }
         for (n in matches) {
             controller.deleteMidiNote(track.id, clip.id, n.id)

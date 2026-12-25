@@ -82,6 +82,14 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
     var chord by remember { mutableStateOf(false) }
     var attack by remember { mutableFloatStateOf(2f) }
     var release by remember { mutableFloatStateOf(120f) }
+    var sliceCount by remember { mutableIntStateOf(16) }
+    var sliceIndex by remember { mutableIntStateOf(1) }
+    var sliceEditor by remember { mutableStateOf(false) }
+    var bars by remember { mutableIntStateOf(1) }
+    val cuts=remember(selected,edit.srcStart,edit.length,sliceCount) {
+        mutableStateListOf<Long>().apply { for (i in 0..sliceCount) add(edit.length*i/sliceCount) }
+    }
+    fun slice(i:Int)=edit.copy(srcStart=edit.srcStart+cuts[i],length=cuts[i+1]-cuts[i],gated=false,loop=false)
     var origin by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf("") }
     val list = rememberLazyListState()
@@ -117,6 +125,9 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
         edit=s.bind()
         keyText=prefs.getString(s.take+"key",s.key).orEmpty()
         bpm=prefs.getString(s.take+"tempo",s.bpm?.toString().orEmpty()).orEmpty()
+        sliceEditor=false; sliceCount=16; sliceIndex=1
+        bars=(edit.length.toDouble()*(bpm.toIntOrNull()?.coerceIn(30,300) ?: 120) /
+            (SAMPLE_RATE*60.0*c.song.beatsPerBar.coerceAtLeast(1))).roundToInt().coerceIn(1,64)
         val suggestion = (0..15).firstOrNull { it !in cfg.padSamples && it !in cfg.lockedPads }
         pad=if (s.trigger) suggestion ?: 0 else -1
         chord=false
@@ -171,13 +182,14 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
         maps=layouts
     }
     fun beginImport(uri: Uri, folder: Boolean) {
-        if (activeJob!=null) return
+        if (activeJob!=null || busy) return
         stop(); skipped=emptyList(); notice="Opening…"; retry=uri to folder
         activeJob=scope.launch {
             try {
                 val result=importKit(context,c.projectDir,uri,folder) { notice=it }
                 refresh()
                 category="All"; source=""; directory=""; search=""; filters=false
+                if (result.duplicate) c.refreshKitSamples()
                 skipped=result.skipped
                 notice="${result.count} sounds · ${if (result.duplicate) "already imported" else "ready"} · ${skipped.size} skipped"
                 retry=null
@@ -279,7 +291,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 Field(search,"Search files and folders",Modifier.fillMaxWidth()) { search=it }
                 Strip {
-                    SoundButton("Open folder",enabled=activeJob==null) { tree.launch(null) }
+                    SoundButton("Open folder",enabled=activeJob==null && !busy) { tree.launch(null) }
                     SoundButton("Import MIDI",enabled=!busy) { midi.launch(arrayOf("*/*")) }
                     SoundButton("Show ${filtered.size} results",true) { filters=false }
                 }
@@ -335,7 +347,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
             if (filtered.isEmpty()) {
                 Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
                     Text(if(sounds.isEmpty()) "Bring in a RAR, ZIP or audio file" else "No matches",style=NameStyle.copy(color=Colors.text))
-                    if (sounds.isEmpty()) SoundButton("Choose folder") { tree.launch(null) }
+                    if (sounds.isEmpty()) SoundButton("Choose folder",enabled=!busy) { tree.launch(null) }
                 }
             } else LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list) {
                 items(filtered) { item ->
@@ -391,11 +403,32 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                             else if (confirm=="kit") commit(cfg.copy(padSamples=cfg.padSamples+proposed))
                             else { confirm="kit"; notice=proposed.entries.sortedBy { it.key }.joinToString(" · ") { padLabel(it.key)+" "+it.value.label } }
                         }
-                        SoundButton("Slice to 16 pads",enabled=!blocked && edit.length>=1600) {
-                            val size=edit.length/16
-                            if (confirm=="slice") commit(cfg.copy(padSamples=cfg.padSamples+(0..15).filterNot { it in cfg.lockedPads }
-                                .associateWith { edit.copy(srcStart=edit.srcStart+size*it,length=if (it==15) edit.length-size*it else size,gated=false,loop=false) }))
-                            else { confirm="slice"; notice="Tap Slice again to replace unlocked pads" }
+                        SoundButton("Chop",sliceEditor,!blocked && edit.length>=1600) {
+                            sliceEditor=!sliceEditor; confirm=""
+                        }
+                    }
+                    if (sliceEditor && edit.length>=1600) {
+                        Strip {
+                            for (n in listOf(2,4,8,16)) SoundButton("$n pads",sliceCount==n) {
+                                sliceCount=n; sliceIndex=1; confirm=""
+                            }
+                            SoundButton(if (confirm=="slice") "Confirm slices" else "Load slices",enabled=!blocked) {
+                                if (confirm=="slice") commit(cfg.copy(padSamples=cfg.padSamples+(0 until sliceCount)
+                                    .filterNot { it in cfg.lockedPads }.associateWith { slice(it) }))
+                                else { confirm="slice"; notice="Replace unlocked pads from A1 · original speed" }
+                            }
+                        }
+                        Strip {
+                            for (i in 1 until sliceCount) SoundButton("Cut $i",sliceIndex==i) { sliceIndex=i }
+                        }
+                        val index=sliceIndex.coerceIn(1,sliceCount-1)
+                        val left=cuts[index-1]+32L
+                        val right=cuts[index+1]-32L
+                        if (right>left) SoundControl("Cut $index · ${cuts[index]/48} ms",cuts[index].toFloat(),left.toFloat()..right.toFloat()) {
+                            cuts[index]=it.toLong().coerceIn(left,right)
+                        }
+                        Strip {
+                            for (i in 0 until sliceCount) SoundButton("▶ "+padLabel(i),enabled=!busy) { player.play(slice(i)) }
                         }
                     }
                 } else {
@@ -431,7 +464,7 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                     val start=it.toLong().coerceAtMost(end-2)
                     edit=edit.copy(srcStart=start,length=end-start)
                 }
-                SoundControl("End ${end/48} ms",end.toFloat(),0f..s.frames.toFloat()) { edit=edit.copy(length=(it.toLong()-edit.srcStart).coerceAtLeast(2)) }
+                SoundControl("End ${end/48} ms",end.toFloat(),0f..s.frames.toFloat()) { edit=edit.copy(length=(it.toLong()-edit.srcStart).coerceIn(2L,s.frames-edit.srcStart)) }
                 SoundControl("Fade ${edit.fadeFrames/48} ms",edit.fadeFrames.toFloat(),0f..4800f) { edit=edit.copy(fadeFrames=it.toInt()) }
                 if (edit.loop) SoundControl("Blend ${edit.crossfade/48} ms",edit.crossfade.toFloat(),0f..4800f) { edit=edit.copy(crossfade=it.toInt()) }
                 if (pad<0) {
@@ -441,6 +474,16 @@ internal fun SoundsDrawer(c: SongController, track: Track, close: () -> Unit) {
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     Field(keyText,"Key / mode",Modifier.weight(1f)) { keyText=it; prefs.edit().putString(s.take+"key",it).apply() }
                     Field(bpm,"BPM",Modifier.weight(1f)) { bpm=it; prefs.edit().putString(s.take+"tempo",it).apply() }
+                }
+                if (s.category=="Loops") {
+                    SoundControl("$bars bars",bars.toFloat(),1f..64f) { bars=it.roundToInt() }
+                    val measured=(bars*60.0*SAMPLE_RATE*c.song.beatsPerBar/edit.length).roundToInt()
+                    Strip {
+                        SoundButton("Use trim · $measured BPM",enabled=measured in 30..300) {
+                            bpm=measured.toString(); prefs.edit().putString(s.take+"tempo",bpm).apply()
+                        }
+                        Text("Set song BPM to follow this loop",style=DimStyle)
+                    }
                 }
                 Strip {
                     SoundButton("Set song BPM",enabled=!busy && (bpm.toIntOrNull() ?: 0) in 30..300) { c.setTempo(bpm.toFloat()) }
