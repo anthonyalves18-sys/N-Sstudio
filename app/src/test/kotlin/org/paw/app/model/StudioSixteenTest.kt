@@ -1,0 +1,116 @@
+package org.paw.app.model
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.paw.app.midi.*
+import org.paw.app.sounds.*
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.paw.app.snap.ShadowEngine
+import org.paw.app.SongController
+import androidx.test.core.app.ApplicationProvider
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], shadows = [ShadowEngine::class])
+class StudioSixteenTest {
+    private val router = MpkControlRouter()
+    private var tick = 0L
+    private fun event(n: Int, cc: Boolean = false, release: Boolean = false, port: String = "DAW"): RoutedMidiOutcome {
+        tick += 10000000L
+        val type = if (cc) MIDI_EV_CC else if (release) MIDI_EV_NOTE_OFF else MIDI_EV_NOTE_ON
+        return router.route(port,port,4,ParsedMidiMessage(type,if (cc) 176 else if (release) 128 else 144,
+            0,n,if (release) 0 else 127,if (release) 0f else 1f,tick,byteArrayOf()))
+    }
+
+    @Test fun shiftedButtonsAndPerformanceKeys() {
+        event(119,true)
+        for ((n,act) in mapOf(91 to TransportAction.REDO,94 to TransportAction.CONTINUE,
+            95 to TransportAction.QUANTIZE,93 to TransportAction.AUTOMATION)) {
+            assertEquals(RoutedMidiOutcome.TransportTriggered(act),event(n))
+            assertTrue(event(n,release=true) is RoutedMidiOutcome.Ignored)
+        }
+        assertTrue(event(86) is RoutedMidiOutcome.Ignored)
+        listOf(86,91,93,94,95).forEach { assertTrue(event(it,port="Unnamed") is RoutedMidiOutcome.MusicalEvent) }
+        event(119,true,true)
+        assertEquals(RoutedMidiOutcome.TransportTriggered(TransportAction.RECORD),event(95))
+    }
+
+    @Test fun releasesMirrorsAndMigration() {
+        repeat(2) { assertTrue(event(94) is RoutedMidiOutcome.TransportTriggered) }
+        router.profile = router.profile.copy(sendsNoteOff=true)
+        assertTrue(event(94) is RoutedMidiOutcome.TransportTriggered)
+        assertTrue(event(94) is RoutedMidiOutcome.Ignored)
+        event(94,release=true)
+        assertTrue(event(94) is RoutedMidiOutcome.TransportTriggered)
+        router.learnTarget = MidiLearnTarget.Transport(TransportAction.METRONOME)
+        assertTrue(event(99) is RoutedMidiOutcome.Learned)
+        val old = router.profile.toJson().apply { remove("mappingVersion") }
+        router.profile = MidiMappingProfile.fromJson(old)
+        assertEquals(RoutedMidiOutcome.TransportTriggered(TransportAction.METRONOME),event(99))
+        router.resetInput()
+        assertFalse(router.shiftHeld)
+    }
+
+    @Test fun timingCannotFlattenStrumOrFlam() {
+        val raw = MidiClip(1, notes=listOf(48,52,55,59,59).mapIndexed { i,n -> MidiNote(i,n,40L+i*8,220) },
+            quantize=MidiQuantize(240,.75f))
+        assertEquals(listOf(10L,18L,26L,34L,18L),raw.effectiveNotes().map { it.startTick })
+        assertEquals(raw.effectiveNotes(),midiClipFromJson(raw.toJson()).effectiveNotes())
+        assertEquals(raw.notes,raw.copy(quantize=MidiQuantize(240,0f)).effectiveNotes())
+        assertEquals(0L,raw.copy(quantize=MidiQuantize(240,1f)).effectiveNotes().first().startTick)
+        val drums=raw.copy(notes=raw.notes.map { it.copy(channel=9) })
+        assertEquals(12L,drums.effectiveNotes()[1].startTick)
+        val back=SmfCodec.importSmf(SmfCodec.exportSongToSmf(listOf("Chords" to listOf(raw)),120f))
+        assertEquals(raw.effectiveNotes().map { it.startTick }.sorted(),back.tracks.first().clip.notes.map { it.startTick }.sorted())
+    }
+
+    @Test fun hardwareChordHasFourNotesAndRecordQNeverTouchesLastClip() {
+        ShadowEngine.reset()
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val folder=File(ctx.cacheDir,"q-test-"+System.nanoTime()).apply { mkdirs() }
+        val store=ProjectStore(ctx)
+        val cfg=InstrumentConfig().withPatch(PATCH_VOCAL_HAZE)
+        val original=MidiClip(21,startTick=20000,notes=listOf(MidiNote(1,71,42,120)))
+        val song=Song(name="timing",tracks=listOf(Track(id=1,name="guitar",kind=TRACK_INSTRUMENT,armed=true,
+            instrument=cfg,midiClips=listOf(original)),Track(id=2,name="voice",kind=TRACK_AUDIO,armed=true)),nextTrackId=3,nextClipId=22)
+        store.save(folder,song)
+        val c=SongController(ctx,store,folder,song)
+        c.start()
+        try {
+            c.handleMidiOutcome(RoutedMidiOutcome.TransportTriggered(TransportAction.QUANTIZE))
+            assertTrue(c.song.track(1)!!.instrument!!.recordQEnabled)
+            assertEquals(original,c.song.track(1)!!.midiClips.single())
+            c.handleMidiOutcome(RoutedMidiOutcome.TransportTriggered(TransportAction.RECORD))
+            assertTrue(c.midiRecording)
+            assertFalse(c.status.recording)
+            val chord=listOf(48,52,55,59)
+            for (p in chord) c.sendLiveMidi(1,MIDI_EV_NOTE_ON,0,p,100,.78f)
+            assertEquals(chord.toSet(),c.liveKeys.keys)
+            c.sendLiveMidi(1,MIDI_EV_CC,0,64,127,1f)
+            for (p in chord) c.sendLiveMidi(1,MIDI_EV_NOTE_OFF,0,p,0,0f)
+            assertTrue(c.liveKeys.values.all { it.pedalHeld })
+            c.sendLiveMidi(1,MIDI_EV_CC,0,64,0,0f)
+            assertTrue(c.liveKeys.isEmpty())
+            c.finishMidiRecordingPass()
+            val notes=c.song.track(1)!!.midiClips.flatMap { it.notes }.filter { it.pitch != 71 }
+            assertEquals(chord,notes.map { it.pitch }.sorted())
+            assertTrue(notes.all { it.timing == cfg.recordQ && it.lengthTicks > 0L })
+            c.undo()
+            assertEquals(listOf(original),c.song.track(1)!!.midiClips)
+        } finally { c.stop() }
+    }
+
+    @Test fun kitPathsAndLabels() {
+        listOf("../outside","/abs","C:/abs","dir/../a","a\\..\\b").forEach {
+            assertTrue(runCatching { safeKitPath(it) }.isFailure)
+        }
+        assertEquals("Bass",categoryOf("Guitar/Bass (3).wav"))
+        assertNull(namedRoot("C#m 121.wav"))
+        assertNull(namedRoot("strike (6).wav"))
+        assertEquals(48,namedRoot("recorded C3.wav"))
+        assertEquals(121,tempoOf("C#m 121.wav"))
+        assertEquals(75,tempoOf("C#m 75bpm.wav"))
+    }
+}

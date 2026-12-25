@@ -193,6 +193,8 @@ class ProjectStore(
                 val copy=file.copyTo(File(to,file.name))
                 check(copy.length()==file.length())
             }
+            val kits = File(source, "kits")
+            if (kits.isDirectory) check(kits.copyRecursively(File(temp, "kits")))
             save(temp,song.copy(name=name.trim()))
             check(load(temp)!=null && !target.exists() && temp.renameTo(target))
             return target

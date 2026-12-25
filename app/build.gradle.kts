@@ -77,7 +77,7 @@ android {
 }
 
 dependencies {
-    implementation("me.zhanghai.android.libarchive:library:1.1.7")
+    implementation("me.zhanghai.android.libarchive:library:1.1.6")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.compose.ui:ui")

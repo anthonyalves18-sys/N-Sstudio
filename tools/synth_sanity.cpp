@@ -345,6 +345,10 @@ void testVoicePairingAndLoopLiveChordPreservation() {
     assert(sy.activeVoiceCount() >= 1); // Live held note survived loop wrap!
     MidiEvent liveOff{}; liveOff.type = kMidiNoteOff; liveOff.channel = 0; liveOff.data1 = 52;
     sy.handleEvent(liveOff);
+    // The wrapped sequence started its own 52 at frame 240. A live key-up must leave it sounding.
+    for (int i = 0; i < 80; ++i) sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() == 1);
+    sy.renderScheduled(&seq, kRate, 512, buf.data(), false, -1, -1, true);
     for (int i = 0; i < 80; ++i) sy.render(buf.data(), 512, false);
     assert(sy.activeVoiceCount() == 0);
     std::printf("OK: source-key voice pairing, octave remap release & live loop-wrap chord preservation passed\n");
