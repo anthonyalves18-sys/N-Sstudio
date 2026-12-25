@@ -66,7 +66,15 @@ enum InstParam : int {
     kInstSampleReverse = 25,   // 0 or 1
     kInstSampleLoop = 26,      // 0 or 1 crossfaded sustain loop
     kInstQualityMode = 27,     // 0=Low-Latency, 1=High-Quality
-    kInstParamCount = 28,
+    kInstGuitarEngine = 28,    // 0=Sampled Electric Guitar (v0.15.0 default), 1=Legacy Waveguide (v0.14.0 compat)
+    kInstAmpBypass = 29,       // 0=Amp+Cab IR active, 1=Dry recorded guitar pickup bypass
+    kInstAmbienceBypass = 30,  // 0=Chorus/Delay/Bloom/Galactic active, 1=Ambience bypass
+    kInstCabIr = 31,           // 0=Orange PPC212V Dark, 1=4x12 Grit, 2=2x12 Tower, 3=4x12 Shine
+    kInstArticulation = 32,    // 0=Picked Sustain, 1=Palm Muted / Staccato, 2=Sustained Chord
+    kInstChordShape = 33,      // 0=Auto, 1=Sus2, 2=Maj9, 3=Min9, 4=Power5th, 5=Sus4
+    kInstChordInversion = 34,  // 0=Root, 1=1st Inv, 2=2nd Inv
+    kInstLevelMatch = 35,      // 0=Off, 1=Loudness-matched bypass/audition compensation
+    kInstParamCount = 36,
 };
 
 struct MidiEvent {
@@ -212,71 +220,93 @@ struct InstrumentPatchParams {
         p.v[kInstSampleReverse] = 0.0f;
         p.v[kInstSampleLoop] = 1.0f;
         p.v[kInstQualityMode] = 1.0f;
+        p.v[kInstGuitarEngine] = 0.0f;  // 0 = Sampled Electric Guitar default
+        p.v[kInstAmpBypass] = 0.0f;
+        p.v[kInstAmbienceBypass] = 0.0f;
+        p.v[kInstCabIr] = 0.0f;
+        p.v[kInstArticulation] = 0.0f;
+        p.v[kInstChordShape] = 0.0f;
+        p.v[kInstChordInversion] = 0.0f;
+        p.v[kInstLevelMatch] = 0.0f;
 
         switch (patchId) {
             case kPatchGlassStrum:
-                p.v[kInstPickBrightness] = 0.78f;
-                p.v[kInstStrumSpreadMs] = 22.0f;
-                p.v[kInstDrive] = 0.08f;
-                p.v[kInstCabTone] = 0.76f;
-                p.v[kInstChorusDepth] = 0.42f;
-                p.v[kInstChorusWet] = 0.36f;
-                p.v[kInstDelayFeedback] = 0.28f;
-                p.v[kInstDelayWet] = 0.22f;
-                p.v[kInstReverbDecay] = 0.42f;
-                p.v[kInstReverbWet] = 0.26f;
-                p.v[kInstWashBlend] = 0.18f;
+                // Dark clean electric guitar (Shinyguitar Pickup + Orange PPC212V Dark Matter IR)
+                p.v[kInstPickBrightness] = 0.62f;
+                p.v[kInstStrumSpreadMs] = 18.0f;
+                p.v[kInstDrive] = 0.10f;
+                p.v[kInstCabTone] = 0.64f;
+                p.v[kInstCabIr] = 0.0f;          // Orange PPC212V Dark Matter
+                p.v[kInstChorusDepth] = 0.24f;
+                p.v[kInstChorusWet] = 0.20f;
+                p.v[kInstDelayFeedback] = 0.16f;
+                p.v[kInstDelayWet] = 0.06f;
+                p.v[kInstReverbDecay] = 0.34f;
+                p.v[kInstReverbWet] = 0.22f;
+                p.v[kInstWashBlend] = 0.16f;
                 p.v[kInstReverbPreDrive] = 0.0f;
+                p.v[kInstVocalSpace] = 0.25f;
                 p.v[kInstBendRangeCents] = 50.0f;
+                p.v[kInstReleaseMs] = 320.0f;
                 break;
             case kPatchGlideGuitar:
-                p.v[kInstPickBrightness] = 0.62f;
-                p.v[kInstStrumSpreadMs] = 28.0f;
-                p.v[kInstDrive] = 0.48f;
-                p.v[kInstCabTone] = 0.56f;
-                p.v[kInstChorusDepth] = 0.52f;
-                p.v[kInstChorusWet] = 0.44f;
-                p.v[kInstDelayFeedback] = 0.42f;
-                p.v[kInstDelayWet] = 0.28f;
-                p.v[kInstReverbDecay] = 0.72f;
-                p.v[kInstReverbWet] = 0.46f;
-                p.v[kInstWashBlend] = 0.44f;
-                p.v[kInstReverbPreDrive] = 1.0f;
-                p.v[kInstBendRangeCents] = 50.0f;
-                p.v[kInstReleaseMs] = 480.0f;
+                // Warm hanging chord, gentle pitch-wheel glide, mod wheel opens filtered Galactic wash
+                p.v[kInstPickBrightness] = 0.56f;
+                p.v[kInstStrumSpreadMs] = 24.0f;
+                p.v[kInstDrive] = 0.32f;
+                p.v[kInstCabTone] = 0.58f;
+                p.v[kInstCabIr] = 0.0f;          // Orange PPC212V Dark Matter
+                p.v[kInstChorusDepth] = 0.28f;
+                p.v[kInstChorusWet] = 0.24f;
+                p.v[kInstDelayFeedback] = 0.22f;
+                p.v[kInstDelayWet] = 0.08f;
+                p.v[kInstReverbDecay] = 0.58f;
+                p.v[kInstReverbWet] = 0.34f;
+                p.v[kInstWashBlend] = 0.32f;
+                p.v[kInstReverbPreDrive] = 0.35f; // smooth continuous pre/post blend
+                p.v[kInstVocalSpace] = 0.32f;
+                p.v[kInstBendRangeCents] = 100.0f;
+                p.v[kInstReleaseMs] = 520.0f;
                 break;
             case kPatchReverseBloom:
-                p.v[kInstPickBrightness] = 0.55f;
-                p.v[kInstStrumSpreadMs] = 34.0f;
-                p.v[kInstDrive] = 0.68f;
-                p.v[kInstCabTone] = 0.48f;
-                p.v[kInstChorusDepth] = 0.45f;
-                p.v[kInstChorusWet] = 0.35f;
-                p.v[kInstDelayFeedback] = 0.48f;
-                p.v[kInstDelayWet] = 0.32f;
-                p.v[kInstReverbDecay] = 0.80f;
-                p.v[kInstReverbWet] = 0.62f;
-                p.v[kInstWashBlend] = 0.62f;
-                p.v[kInstReverbPreDrive] = 1.0f;
-                p.v[kInstReverseMode] = 1.0f;
+                // Smooth rising bloom behind clear dry onset; zero-lookahead default (buffered 180ms optional)
+                p.v[kInstPickBrightness] = 0.54f;
+                p.v[kInstStrumSpreadMs] = 26.0f;
+                p.v[kInstDrive] = 0.36f;
+                p.v[kInstCabTone] = 0.52f;
+                p.v[kInstCabIr] = 1.0f;          // 4x12 Grit
+                p.v[kInstChorusDepth] = 0.22f;
+                p.v[kInstChorusWet] = 0.20f;
+                p.v[kInstDelayFeedback] = 0.24f;
+                p.v[kInstDelayWet] = 0.10f;
+                p.v[kInstReverbDecay] = 0.72f;
+                p.v[kInstReverbWet] = 0.44f;
+                p.v[kInstWashBlend] = 0.48f;
+                p.v[kInstReverbPreDrive] = 0.50f;
+                p.v[kInstReverseMode] = 0.0f;    // Playable zero-lookahead swell by default
+                p.v[kInstVocalSpace] = 0.34f;
                 p.v[kInstBendRangeCents] = 50.0f;
-                p.v[kInstReleaseMs] = 620.0f;
+                p.v[kInstReleaseMs] = 640.0f;
                 break;
             case kPatchWallOfGuitars:
-                p.v[kInstPickBrightness] = 0.72f;
-                p.v[kInstStrumSpreadMs] = 16.0f;
-                p.v[kInstDrive] = 0.78f;
-                p.v[kInstCabTone] = 0.54f;
-                p.v[kInstChorusDepth] = 0.38f;
-                p.v[kInstChorusWet] = 0.28f;
-                p.v[kInstDelayFeedback] = 0.34f;
-                p.v[kInstDelayWet] = 0.20f;
-                p.v[kInstReverbDecay] = 0.66f;
-                p.v[kInstReverbWet] = 0.40f;
-                p.v[kInstWashBlend] = 0.56f;
-                p.v[kInstReverbPreDrive] = 1.0f;
+                // Heavy, wide alt-rock rhythm: Green Gretsch (L, 4x12 Grit) + Black Hofner (R, 2x12 Tower)
+                p.v[kInstPickBrightness] = 0.66f;
+                p.v[kInstStrumSpreadMs] = 12.0f;
+                p.v[kInstDrive] = 0.66f;
+                p.v[kInstCabTone] = 0.56f;
+                p.v[kInstCabIr] = 1.0f;          // Left: 4x12 Grit, Right: 2x12 Tower
+                p.v[kInstChorusDepth] = 0.12f;
+                p.v[kInstChorusWet] = 0.10f;
+                p.v[kInstDelayFeedback] = 0.14f;
+                p.v[kInstDelayWet] = 0.04f;
+                p.v[kInstReverbDecay] = 0.38f;
+                p.v[kInstReverbWet] = 0.18f;
+                p.v[kInstWashBlend] = 0.24f;
+                p.v[kInstReverbPreDrive] = 0.20f;
                 p.v[kInstWallWidth] = 0.85f;
+                p.v[kInstVocalSpace] = 0.42f;    // Leaves room for vocals and bass
                 p.v[kInstBendRangeCents] = 50.0f;
+                p.v[kInstReleaseMs] = 240.0f;
                 break;
             case kPatchVocalHaze:
                 p.v[kInstPickBrightness] = 0.52f;

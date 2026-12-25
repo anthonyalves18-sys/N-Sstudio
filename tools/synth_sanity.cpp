@@ -295,12 +295,75 @@ void testLoopBoundarySeekChaseAndQueueFlood() {
     std::printf("OK: queue flood protection, loop wrap, chase, and dense stress passed\n");
 }
 
+void testVoicePairingAndLoopLiveChordPreservation() {
+    ShoegazeSynth sy;
+    sy.prepare(kRate, 120.0f);
+    auto p = InstrumentPatchParams::forPatch(kPatchGlassStrum);
+    p.v[kInstGuitarVoicing] = 2.0f; // One-key chord mode (4 generated voices per key)
+    sy.setParams(p);
+
+    // Press note 48 on channel 0 and note 55 on channel 1 (which share tones like E3/B3/G3)
+    MidiEvent onA{}; onA.type = kMidiNoteOn; onA.channel = 0; onA.data1 = 48; onA.data2 = 100; onA.value = 100.f / 127.f;
+    MidiEvent onB{}; onB.type = kMidiNoteOn; onB.channel = 1; onB.data1 = 55; onB.data2 = 100; onB.value = 100.f / 127.f;
+    sy.handleEvent(onA);
+    sy.handleEvent(onB);
+    std::vector<float> buf(512 * 2, 0.0f);
+    sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() >= 8);
+
+    // Releasing channel 0 note 48 must NOT release channel 1 note 55 (no ch 0 wildcard bug!)
+    MidiEvent offA{}; offA.type = kMidiNoteOff; offA.channel = 0; offA.data1 = 48;
+    sy.handleEvent(offA);
+    for (int i = 0; i < 60; ++i) sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() >= 4); // Channel 1 voices still held!
+
+    // Releasing channel 1 note 55 must clear every remaining voice cleanly
+    MidiEvent offB{}; offB.type = kMidiNoteOff; offB.channel = 1; offB.data1 = 55;
+    sy.handleEvent(offB);
+    for (int i = 0; i < 80; ++i) sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() == 0);
+
+    // Octave-remapped low note (MIDI 28 -> remapped to 40) must release cleanly by original key 28!
+    p.v[kInstGuitarVoicing] = 1.0f;
+    sy.setParams(p);
+    MidiEvent lowOn{}; lowOn.type = kMidiNoteOn; lowOn.channel = 0; lowOn.data1 = 28; lowOn.data2 = 100; lowOn.value = 100.f / 127.f;
+    MidiEvent lowOff{}; lowOff.type = kMidiNoteOff; lowOff.channel = 0; lowOff.data1 = 28;
+    sy.handleEvent(lowOn);
+    sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() >= 1);
+    sy.handleEvent(lowOff);
+    for (int i = 0; i < 80; ++i) sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() == 0);
+
+    // Loop wrap must preserve live held chord without killing it!
+    MidiSequence seq = buildDemoSequence();
+    sy.panic();
+    MidiEvent liveHold{}; liveHold.type = kMidiNoteOn; liveHold.channel = 0; liveHold.data1 = 52; liveHold.data2 = 96; liveHold.value = 96.f / 127.f;
+    sy.handleEvent(liveHold);
+    sy.renderScheduled(&seq, kRate * 2 - 256, 512, buf.data(), false, 0, kRate * 2, false);
+    for (int i = 0; i < 40; ++i) sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() >= 1); // Live held note survived loop wrap!
+    MidiEvent liveOff{}; liveOff.type = kMidiNoteOff; liveOff.channel = 0; liveOff.data1 = 52;
+    sy.handleEvent(liveOff);
+    for (int i = 0; i < 80; ++i) sy.render(buf.data(), 512, false);
+    assert(sy.activeVoiceCount() == 0);
+    std::printf("OK: source-key voice pairing, octave remap release & live loop-wrap chord preservation passed\n");
+}
+
 }  // namespace
 
 int main() {
+    std::string err;
+    const bool loaded = GuitarBank::loadSharedFromFile("app/src/main/assets/guitars/nos_guitars.nsgb", err);
+    if (!loaded) {
+        std::fprintf(stderr, "Failed to load bundled guitar pack: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("OK: loaded %s\n", GuitarBank::sharedStatus().c_str());
     testAllSevenPatchesAndStability();
     testChromaticAndReversedVocalSlicePad();
     testLiveVsOfflineParityAndDeterminism();
     testLoopBoundarySeekChaseAndQueueFlood();
+    testVoicePairingAndLoopLiveChordPreservation();
     return 0;
 }

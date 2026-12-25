@@ -1,0 +1,49 @@
+{
+  "format": "NSGB",
+  "version": 1,
+  "file": "nos_guitars.nsgb",
+  "bytes": 18786514,
+  "sha256": "d427f16dfebc74c735d17a2d29a3756476db97225db650e770ea0c1b28379c49",
+  "crc32": "8196a589",
+  "sampleRate": 32000,
+  "irSampleRate": 48000,
+  "regionCount": 193,
+  "banks": {
+    "0": "Karoryfer Shinyguitar Pickup (Archtop Direct Magnetic Pickup)",
+    "1": "Karoryfer Green Gretsch Anniversary (Hollowbody Electric, Sustain + Muted + Release)",
+    "2": "Karoryfer Black Hofner Club (Hollowbody Electric, Sustain + Muted + Release)"
+  },
+  "cabinetIrs": [
+    "Orange PPC212V Dark Matter",
+    "4x12 Grit (Rock)",
+    "2x12 Tower (Rock)",
+    "4x12 Shine (Rock)"
+  ],
+  "sources": [
+    {
+      "name": "Karoryfer Shinyguitar v1.002 (Direct Pickup)",
+      "license": "CC0-1.0",
+      "url": "https://github.com/sfzinstruments/karoryfer.shinyguitar/releases/download/v1.002/Karoryfer.Shinyguitar.v1.002.zip",
+      "sha256": "23cf4030cbf9ce9e2c84d7cbb1c022fbca124bfff0ad118a14eda7cf6c921d7b"
+    },
+    {
+      "name": "Karoryfer Black and Green Guitars v1.000 (Green Gretsch & Black Hofner)",
+      "license": "CC0-1.0",
+      "url": "https://github.com/sfzinstruments/karoryfer.black-and-green-guitars/releases/download/v1.000/Karoryfer_Black_And_Green_Guitars_1000.zip",
+      "sha256": "ba95221d32fb6386c5d0a0799b93904fd55520aca017c5f121da290075c140c0"
+    },
+    {
+      "name": "Darwin's Cat Orange PPC212V & Rock Guitar Cabinet IRs",
+      "license": "CC-BY-4.0",
+      "credit": "IR: Darwin's Cat, darwinscat.com",
+      "urls": [
+        "https://darwinscat.com/felitronics/ir/orange-ppc212v",
+        "https://darwinscat.com/audio-tools/guitar-cab-builder"
+      ],
+      "sha256": {
+        "orange_ppc212v": "8727dc5a4c2c449eb0248f58f7c4bbe1482a87277febbf17ca02f1f0559fdffd",
+        "rock_v1.1": "447585fea846e0883de2feaa95092d18764fd5f84e6fe0e38ee08dbac1bd6a61"
+      }
+    }
+  ]
+}

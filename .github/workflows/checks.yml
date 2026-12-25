@@ -2,7 +2,7 @@ name: Studio checks
 
 on:
   push:
-    branches: [studio-signing, studio-0.10.0, studio-0.11.0, studio-0.12.0, studio-0.13.0, studio-0.14.0]
+    branches: [studio-signing, studio-0.10.0, studio-0.11.0, studio-0.12.0, studio-0.13.0, studio-0.14.0, studio-0.15.0]
 
 permissions:
   contents: read
@@ -63,6 +63,13 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Iapp/src/main/cpp tools/pitch_benchmark.cpp app/src/main/cpp/WavFile.cpp -o /tmp/pitch-benchmark
           /tmp/pitch-benchmark
+      - name: Upload guitar comparison WAV artifact
+        if: hashFiles('build/guitar-compare/nos-0.15.0-guitar-comparison.wav') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Studio-0.15.0-guitar-comparison
+          path: build/guitar-compare/
+          if-no-files-found: warn
 
   previews:
     runs-on: ubuntu-latest

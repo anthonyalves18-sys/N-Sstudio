@@ -1,0 +1,31 @@
+NôS Studio 0.15.0 — Sampled Electric Guitars & Cabinet Impulse Responses
+
+1. Karoryfer Shinyguitar v1.002 (Direct Magnetic Pickup & String Release Noises)
+   Author: Karoryfer Samples (sfzinstruments)
+   License: CC0-1.0 (Public Domain Dedication)
+   Source: https://github.com/sfzinstruments/karoryfer.shinyguitar/releases/download/v1.002/Karoryfer.Shinyguitar.v1.002.zip
+   Archive SHA-256: 23cf4030cbf9ce9e2c84d7cbb1c022fbca124bfff0ad118a14eda7cf6c921d7b
+   Modifications: Extracted direct pickup & release regions, resampled to 32 kHz 16-bit PCM,
+   and packed into nos_guitars.nsgb via tools/build_guitar_pack.py.
+
+2. Karoryfer Black and Green Guitars v1.000 (Green Gretsch Anniversary & Black Hofner Club)
+   Author: Karoryfer Samples (sfzinstruments)
+   License: CC0-1.0 (Public Domain Dedication)
+   Source: https://github.com/sfzinstruments/karoryfer.black-and-green-guitars/releases/download/v1.000/Karoryfer_Black_And_Green_Guitars_1000.zip
+   Archive SHA-256: ba95221d32fb6386c5d0a0799b93904fd55520aca017c5f121da290075c140c0
+   Modifications: Extracted sustained (ord), muted/staccato (stac), and release (rel) regions
+   for both hollowbody electric guitars, resampled to 32 kHz 16-bit PCM, and packed into
+   nos_guitars.nsgb via tools/build_guitar_pack.py.
+
+3. Darwin's Cat Guitar Cabinet Impulse Responses (Orange PPC212V & Rock Cabinet IRs)
+   Credit: IR: Darwin's Cat, darwinscat.com
+   License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+   License URL: https://creativecommons.org/licenses/by/4.0/
+   Sources:
+   - https://darwinscat.com/felitronics/ir/orange-ppc212v
+     SHA-256: 8727dc5a4c2c449eb0248f58f7c4bbe1482a87277febbf17ca02f1f0559fdffd
+   - https://darwinscat.com/audio-tools/guitar-cab-builder
+     SHA-256: 447585fea846e0883de2feaa95092d18764fd5f84e6fe0e38ee08dbac1bd6a61
+   Modifications: Trimmed/windowed to 1024-tap 48 kHz mono IRs (Orange PPC212V Dark Matter,
+   4x12 Grit, 2x12 Tower, 4x12 Shine) and packed into nos_guitars.nsgb for zero-latency
+   partitioned FFT convolution.

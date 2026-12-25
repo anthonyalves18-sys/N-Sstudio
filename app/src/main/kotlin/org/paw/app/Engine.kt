@@ -353,6 +353,15 @@ object Engine {
 
     external fun panicInstruments()
 
+    /** Loads the bundled or external NSGB sampled electric guitar & cabinet IR bank. Returns "" on success. */
+    external fun loadGuitarBankBytes(data: ByteArray): String
+
+    /** Loads an external NSGB sampled guitar bank file from disk. Returns "" on success. */
+    external fun loadGuitarBankFile(path: String): String
+
+    /** Returns the status string of the currently loaded guitar bank (pack name, region count, or error). */
+    external fun guitarBankStatus(): String
+
     external fun mixdownSetTrackInstrument(
         params: FloatArray,
         seed: Int,

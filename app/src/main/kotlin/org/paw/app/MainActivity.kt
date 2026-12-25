@@ -94,6 +94,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 LaunchedEffect(Unit) {
+                    launch(Dispatchers.IO) {
+                        runCatching {
+                            assets.open("guitars/nos_guitars.nsgb").use { it.readBytes() }
+                        }.onSuccess { bytes ->
+                            Engine.loadGuitarBankBytes(bytes)
+                        }
+                    }
                     val failed = withContext(Dispatchers.IO) { store.migrate() }
                     entries = store.list()
                     songsReady = true

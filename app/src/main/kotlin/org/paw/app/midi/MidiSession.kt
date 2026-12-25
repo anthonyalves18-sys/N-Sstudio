@@ -16,15 +16,80 @@ import org.paw.app.model.Song
 import org.paw.app.model.TICKS_PER_QUARTER
 import org.paw.app.model.TRACK_INSTRUMENT
 
+/** One currently held note in an active MIDI recording pass (grows live to playhead). */
+data class LiveActiveNote(
+    val trackId: Int,
+    val pitch: Int,
+    val channel: Int,
+    val startTick: Long,
+    val velocity: Int,
+)
+
+/** Live visual state of a sounding key on the miniature MPK and Piano Roll. */
+data class LiveNoteVisual(
+    val pitch: Int,
+    val sourceNote: Int,
+    val velocity: Int,
+    val channel: Int,
+    val isTrigger: Boolean = true,
+    val isGeneratedChord: Boolean = false,
+    val pedalHeld: Boolean = false,
+    val startedMs: Long = 0L,
+)
+
+/** Live visual state of an MPK mini IV pad (Bank A 0..7, Bank B 8..15). */
+data class LivePadVisual(
+    val padIndex: Int,
+    val bankB: Boolean,
+    val velocity: Int,
+    val pressure: Float = 0f,
+    val active: Boolean = false,
+    val lastHitMs: Long = 0L,
+)
+
+/** Transient knob/encoder HUD showing assigned parameter name, value, and pickup target. */
+data class LiveKnobHud(
+    val slot: Int,
+    val name: String,
+    val valueText: String,
+    val norm: Float,
+    val hardwareNorm: Float,
+    val caught: Boolean,
+    val timestampMs: Long,
+)
+
+/** Short local timing preview when auditioning while stopped. */
+data class StoppedPreviewNote(
+    val pitch: Int,
+    val channel: Int,
+    val velocity: Int,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+/** Bounded, read-only view of an ongoing recording pass for live Piano Roll rendering. */
+data class LivePassSnapshot(
+    val trackId: Int,
+    val activeNotes: List<LiveActiveNote>,
+    val completedNotes: List<MidiNote>,
+    val regionStartTick: Long,
+    val regionEndTick: Long,
+)
+
 /**
  * Captures live MIDI performances into tick-based [MidiClip]s during recording
- * (Linear, Punch-in, Loop Record, Overdub, Replace) and commits each pass as a
- * single undoable edit without ever touching vocal/audio tracks.
+ * (Linear, Punch-in, Loop Record, Overdub, Replace, Start-on-First-Note):
+ * - Exposes a live read-only [LivePassSnapshot] so held notes grow in real time
+ *   and released notes remain visible immediately before Stop.
+ * - Atomically commits each loop pass on wrap (audible on the next lap and
+ *   independently undoable) while preserving held keys across the wrap cleanly.
+ * - Preserves overlapping same pitches via per-(channel, pitch) FIFO queues.
+ * - Never touches vocal/audio tracks.
  */
 class MidiCaptureRecorder {
     private data class OpenNote(val pitch: Int, val channel: Int, val startTick: Long, val velocity: Int)
     private data class TrackBuf(
-        val openNotes: MutableMap<Int, OpenNote> = HashMap(),
+        val openNotes: MutableMap<Int, ArrayDeque<OpenNote>> = HashMap(),
         val notes: MutableList<MidiNote> = mutableListOf(),
         val cc: MutableList<MidiCc> = mutableListOf(),
         val bends: MutableList<MidiBend> = mutableListOf(),
@@ -41,27 +106,87 @@ class MidiCaptureRecorder {
         private set
     private var nextNoteId: Int = 1000
     private var lastTickObserved: Long = 0L
+    private var passStartTick: Long = 0L
     private val buffers = HashMap<Int, TrackBuf>()
 
+    @Synchronized
     fun start(trackIds: Set<Int>, isOverdub: Boolean, startTick: Long, initialNoteId: Int) {
         buffers.clear()
         targetTracks = trackIds
         overdub = isOverdub
         active = trackIds.isNotEmpty()
-        lastTickObserved = startTick.coerceAtLeast(0L)
+        passStartTick = startTick.coerceAtLeast(0L)
+        lastTickObserved = passStartTick
         nextNoteId = initialNoteId.coerceAtLeast(1)
         for (id in trackIds) buffers[id] = TrackBuf()
     }
 
+    @Synchronized
+    fun cancel() {
+        active = false
+        buffers.clear()
+        targetTracks = emptySet()
+    }
+
+    @Synchronized
     fun onTickAdvance(currentTick: Long, loopEnabled: Boolean, loopStartTick: Long, loopEndTick: Long) {
         if (!active) return
-        // Detect loop wrap: close notes held across loopEndTick cleanly so they never stretch backward.
         if (loopEnabled && loopEndTick > loopStartTick && currentTick < lastTickObserved && lastTickObserved >= loopStartTick) {
             closeAllOpenNotesAt(loopEndTick)
         }
         lastTickObserved = currentTick.coerceAtLeast(0L)
     }
 
+    /**
+     * Detects a loop wrap during MIDI recording, atomically commits the finished lap
+     * to [song] (so the user hears Lap 1 on Lap 2 and can undo each lap separately),
+     * and carries any currently held keys seamlessly into the new lap without retriggering.
+     */
+    @Synchronized
+    fun commitLoopPassIfWrapped(
+        song: Song,
+        currentTick: Long,
+        loopEnabled: Boolean,
+        loopStartTick: Long,
+        loopEndTick: Long,
+    ): Pair<Song, Boolean> {
+        if (!active) return song to false
+        val wrapped = loopEnabled && loopEndTick > loopStartTick &&
+            currentTick < lastTickObserved && lastTickObserved >= loopStartTick
+        lastTickObserved = currentTick.coerceAtLeast(0L)
+        if (!wrapped) return song to false
+
+        // Snapshot held keys so we can carry them into the new lap cleanly.
+        val carried = HashMap<Int, List<OpenNote>>()
+        for ((trackId, buf) in buffers) {
+            val held = buf.openNotes.values.flatten()
+            if (held.isNotEmpty()) carried[trackId] = held
+            closeAllOpenNotesInBuf(buf, loopEndTick)
+        }
+
+        val (updated, changed) = applyBuffersToSong(song)
+
+        // Reset pass buffers for the next lap while keeping held keys open from loopStartTick.
+        for ((trackId, buf) in buffers) {
+            buf.notes.clear()
+            buf.cc.clear()
+            buf.bends.clear()
+            buf.pressures.clear()
+            buf.openNotes.clear()
+            buf.minTick = Long.MAX_VALUE
+            buf.maxTick = 0L
+            for (h in carried[trackId].orEmpty()) {
+                val key = (h.channel shl 8) or (h.pitch and 0x7F)
+                buf.openNotes.getOrPut(key) { ArrayDeque() }.addLast(h.copy(startTick = loopStartTick))
+                buf.minTick = minOf(buf.minTick, loopStartTick)
+                buf.maxTick = maxOf(buf.maxTick, loopStartTick)
+            }
+        }
+        passStartTick = loopStartTick
+        return updated to changed
+    }
+
+    @Synchronized
     fun recordEvent(trackId: Int, type: Int, channel: Int, data1: Int, data2: Int, value: Float, tick: Long) {
         if (!active || trackId !in targetTracks) return
         val buf = buffers[trackId] ?: return
@@ -75,24 +200,65 @@ class MidiCaptureRecorder {
                 if (data2 <= 0) {
                     closeNote(buf, key, t)
                 } else {
-                    // Close any existing same-pitch note on same channel first to prevent overlap stickiness
-                    closeNote(buf, key, t)
-                    buf.openNotes[key] = OpenNote(data1 and 0x7F, channel and 0x0F, t, data2.coerceIn(1, 127))
+                    val queue = buf.openNotes.getOrPut(key) { ArrayDeque() }
+                    // Cap overlapping identical pitch stack to prevent runaway memory
+                    if (queue.size >= 8) closeNote(buf, key, t)
+                    queue.addLast(OpenNote(data1 and 0x7F, channel and 0x0F, t, data2.coerceIn(1, 127)))
                 }
             }
             MIDI_EV_NOTE_OFF -> closeNote(buf, key, t)
-            MIDI_EV_CC -> buf.cc += MidiCc(t, data1 and 0x7F, data2 and 0x7F, channel and 0x0F)
-            MIDI_EV_PITCH_BEND -> buf.bends += MidiBend(t, value.coerceIn(-1f, 1f), channel and 0x0F)
-            MIDI_EV_CHANNEL_PRESSURE -> buf.pressures += MidiPressure(t, value.coerceIn(0f, 1f), -1, channel and 0x0F)
-            MIDI_EV_POLY_AFTERTOUCH -> buf.pressures += MidiPressure(t, value.coerceIn(0f, 1f), data1 and 0x7F, channel and 0x0F)
+            MIDI_EV_CC -> {
+                if (buf.cc.size < 4096) buf.cc += MidiCc(t, data1 and 0x7F, data2 and 0x7F, channel and 0x0F)
+            }
+            MIDI_EV_PITCH_BEND -> {
+                if (buf.bends.size < 4096) buf.bends += MidiBend(t, value.coerceIn(-1f, 1f), channel and 0x0F)
+            }
+            MIDI_EV_CHANNEL_PRESSURE -> {
+                if (buf.pressures.size < 4096) buf.pressures += MidiPressure(t, value.coerceIn(0f, 1f), -1, channel and 0x0F)
+            }
+            MIDI_EV_POLY_AFTERTOUCH -> {
+                if (buf.pressures.size < 4096) buf.pressures += MidiPressure(t, value.coerceIn(0f, 1f), data1 and 0x7F, channel and 0x0F)
+            }
         }
     }
 
+    /** Bounded read-only snapshot for drawing live growing bars in the Piano Roll. */
+    @Synchronized
+    fun liveSnapshot(trackId: Int, nowTick: Long, beatsPerBar: Int): LivePassSnapshot? {
+        if (!active || trackId !in targetTracks) return null
+        val buf = buffers[trackId] ?: return null
+        val activeList = ArrayList<LiveActiveNote>(16)
+        for (q in buf.openNotes.values) {
+            for (o in q) {
+                activeList += LiveActiveNote(trackId, o.pitch, o.channel, o.startTick, o.velocity)
+            }
+        }
+        val completed = if (buf.notes.size <= 512) buf.notes.toList() else buf.notes.takeLast(512)
+        val barTicks = TICKS_PER_QUARTER * beatsPerBar.coerceAtLeast(1).toLong()
+        val rawStart = if (buf.minTick < Long.MAX_VALUE) buf.minTick else passStartTick
+        val regionStart = (rawStart / barTicks) * barTicks
+        val rawEnd = maxOf(nowTick, buf.maxTick, regionStart + barTicks)
+        val regionEnd = (((rawEnd + barTicks - 1L) / barTicks) * barTicks).coerceAtLeast(regionStart + barTicks)
+        return LivePassSnapshot(
+            trackId = trackId,
+            activeNotes = activeList,
+            completedNotes = completed,
+            regionStartTick = regionStart,
+            regionEndTick = regionEnd,
+        )
+    }
+
+    @Synchronized
     fun finishAndApply(song: Song, endTick: Long): Pair<Song, Boolean> {
         if (!active) return song to false
         active = false
         closeAllOpenNotesAt(endTick.coerceAtLeast(lastTickObserved + 120L))
+        val result = applyBuffersToSong(song)
+        buffers.clear()
+        return result
+    }
 
+    private fun applyBuffersToSong(song: Song): Pair<Song, Boolean> {
         var updated = song
         var changed = false
         val barTicks = TICKS_PER_QUARTER * song.beatsPerBar.toLong()
@@ -156,22 +322,29 @@ class MidiCaptureRecorder {
             updated = updated.withTrack(track.copy(midiClips = nextClips))
             changed = true
         }
-        buffers.clear()
         return updated to changed
     }
 
     private fun closeNote(buf: TrackBuf, key: Int, endTick: Long) {
-        val open = buf.openNotes.remove(key) ?: return
+        val queue = buf.openNotes[key] ?: return
+        val open = queue.removeFirstOrNull() ?: return
+        if (queue.isEmpty()) buf.openNotes.remove(key)
         val len = (endTick - open.startTick).coerceAtLeast(45L)
         buf.notes += MidiNote(nextNoteId++, open.pitch, open.startTick, len, open.velocity, open.channel)
         buf.maxTick = maxOf(buf.maxTick, open.startTick + len)
     }
 
-    private fun closeAllOpenNotesAt(endTick: Long) {
-        for (buf in buffers.values) {
-            val keys = buf.openNotes.keys.toList()
-            for (k in keys) closeNote(buf, k, endTick)
+    private fun closeAllOpenNotesInBuf(buf: TrackBuf, endTick: Long) {
+        val keys = buf.openNotes.keys.toList()
+        for (k in keys) {
+            while (buf.openNotes.containsKey(k)) {
+                closeNote(buf, k, endTick)
+            }
         }
+    }
+
+    private fun closeAllOpenNotesAt(endTick: Long) {
+        for (buf in buffers.values) closeAllOpenNotesInBuf(buf, endTick)
     }
 }
 

@@ -59,7 +59,48 @@ const val INST_SAMPLE_ROOT = 24
 const val INST_SAMPLE_REVERSE = 25
 const val INST_SAMPLE_LOOP = 26
 const val INST_QUALITY_MODE = 27
-const val INST_PARAM_COUNT = 28
+const val INST_GUITAR_ENGINE = 28    // 0 = Sampled Electric Guitar (default), 1 = Legacy Waveguide (v0.14.0 compat)
+const val INST_AMP_BYPASS = 29       // 0 = Amp + Cab IR active, 1 = Dry recorded guitar pickup
+const val INST_AMBIENCE_BYPASS = 30  // 0 = Chorus/Delay/Bloom/Galactic active, 1 = Ambience bypassed
+const val INST_CAB_IR = 31           // 0 = Orange PPC212V Dark, 1 = 4x12 Grit, 2 = 2x12 Tower, 3 = 4x12 Shine
+const val INST_ARTICULATION = 32     // 0 = Picked Sustain, 1 = Palm Muted / Staccato, 2 = Sustained Chord
+const val INST_CHORD_SHAPE = 33      // 0 = Auto, 1 = Sus2, 2 = Maj9, 3 = Min9, 4 = Power 5th, 5 = Sus4
+const val INST_CHORD_INVERSION = 34  // 0 = Root, 1 = 1st Inv, 2 = 2nd Inv
+const val INST_LEVEL_MATCH = 35      // 0 = Off, 1 = Loudness-matched audition
+const val INST_PARAM_COUNT = 36
+
+val CAB_IR_NAMES: List<String> = listOf(
+    "Orange PPC212V Dark",
+    "4×12 Grit (Rock)",
+    "2×12 Tower (Rock)",
+    "4×12 Shine (Rock)",
+)
+
+val ARTICULATION_NAMES: List<String> = listOf("Picked", "Muted", "Sustained")
+val CHORD_SHAPE_NAMES: List<String> = listOf("Auto", "Sus2", "Maj9", "Min9", "5th", "Sus4")
+val CHORD_INVERSION_NAMES: List<String> = listOf("Root", "1st Inv", "2nd Inv")
+
+private val CHORD_INTERVALS = arrayOf(
+    intArrayOf(0, 7, 12, 14), // Sus2 / add9
+    intArrayOf(0, 7, 11, 14), // Maj9
+    intArrayOf(0, 3, 7, 14),  // Min9
+    intArrayOf(0, 7, 12, 19), // Power 5th + oct
+    intArrayOf(0, 5, 7, 12),  // Sus4
+)
+
+/** Matches ShoegazeSynth.cpp one-key chord expansion so live UI & editable clips agree identically. */
+fun expandOneKeyChord(rootNote: Int, shapeParam: Int, inversion: Int): List<Int> {
+    val shapeIdx = if (shapeParam in 1..5) shapeParam - 1 else (rootNote.coerceIn(0, 127) % 4)
+    val inv = inversion.coerceIn(0, 2)
+    val base = rootNote.coerceIn(38, 64)
+    val out = IntArray(4) { s ->
+        var p = base + CHORD_INTERVALS[shapeIdx][s]
+        if (s < inv) p += 12
+        p.coerceIn(36, 86)
+    }
+    out.sort()
+    return out.toList()
+}
 
 data class InstParamDef(
     val index: Int,
@@ -72,6 +113,10 @@ data class InstParamDef(
     val isInt: Boolean = false,
 ) {
     fun formatValue(v: Float): String = when {
+        index == INST_CAB_IR -> CAB_IR_NAMES.getOrElse(v.roundToInt()) { "Cab" }
+        index == INST_ARTICULATION -> ARTICULATION_NAMES.getOrElse(v.roundToInt()) { "Picked" }
+        index == INST_CHORD_SHAPE -> CHORD_SHAPE_NAMES.getOrElse(v.roundToInt()) { "Auto" }
+        index == INST_CHORD_INVERSION -> CHORD_INVERSION_NAMES.getOrElse(v.roundToInt()) { "Root" }
         isToggle -> if (v >= 0.5f) "On" else "Off"
         isInt -> v.roundToInt().toString()
         unit == "ms" -> "${v.roundToInt()} ms"
@@ -83,33 +128,41 @@ data class InstParamDef(
 
 val INST_PARAM_DEFS: List<InstParamDef> = listOf(
     InstParamDef(INST_PATCH, "Patch", "Patch", 0f, 7f, "", isInt = true),
-    InstParamDef(INST_PICK_BRIGHTNESS, "Pick Brightness", "Pick", 0f, 1f, "%"),
+    InstParamDef(INST_PICK_BRIGHTNESS, "Pickup Tone", "Tone", 0f, 1f, "%"),
     InstParamDef(INST_STRUM_SPREAD_MS, "Strum Spread", "Strum", 0f, 90f, "ms"),
-    InstParamDef(INST_DRIVE, "Drive / Fuzz", "Drive", 0f, 1f, "%"),
-    InstParamDef(INST_CAB_TONE, "Cabinet Tone", "Cab", 0f, 1f, "%"),
+    InstParamDef(INST_DRIVE, "Amp Drive", "Drive", 0f, 1f, "%"),
+    InstParamDef(INST_CAB_TONE, "Cab Presence", "Cab", 0f, 1f, "%"),
     InstParamDef(INST_CHORUS_DEPTH, "Chorus Depth", "Chorus", 0f, 1f, "%"),
-    InstParamDef(INST_DELAY_FEEDBACK, "Delay Feedback", "Dly FB", 0f, 0.88f, "%"),
-    InstParamDef(INST_REVERB_DECAY, "Reverb Decay", "Rev Dec", 0f, 1f, "%"),
-    InstParamDef(INST_WASH_BLEND, "Clean-to-Wash Blend", "Wash", 0f, 1f, "%"),
+    InstParamDef(INST_DELAY_FEEDBACK, "Delay Feedback", "Dly FB", 0f, 0.85f, "%"),
+    InstParamDef(INST_REVERB_DECAY, "Galactic Decay", "Rev Dec", 0f, 1f, "%"),
+    InstParamDef(INST_WASH_BLEND, "Ambience Blend", "Wash", 0f, 1f, "%"),
     InstParamDef(INST_VOCAL_SPACE, "Vocal-Space Carve", "VocSpc", 0f, 1f, "%"),
-    InstParamDef(INST_REVERB_PRE_DRIVE, "Reverb Before Drive", "Rev>Drv", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_REVERB_PRE_DRIVE, "Pre-Amp Wash", "Rev>Amp", 0f, 1f, "%"),
     InstParamDef(INST_GUITAR_VOICING, "Guitar Voicing", "Voice", 0f, 2f, "", isInt = true),
     InstParamDef(INST_STRUM_DIR, "Strum Direction", "Dir", 0f, 2f, "", isInt = true),
     InstParamDef(INST_MUTE_ATTACK, "Palm Mute", "Mute", 0f, 1f, "%"),
     InstParamDef(INST_BEND_RANGE_CENTS, "Tremolo Bend Range", "Bend", 25f, 1200f, "ct"),
     InstParamDef(INST_DELAY_WET, "Delay Wet", "Dly Wet", 0f, 1f, "%"),
-    InstParamDef(INST_REVERB_WET, "Reverb Wet", "Rev Wet", 0f, 1f, "%"),
+    InstParamDef(INST_REVERB_WET, "Reverb Return", "Rev Wet", 0f, 1f, "%"),
     InstParamDef(INST_CHORUS_WET, "Chorus Wet", "Chr Wet", 0f, 1f, "%"),
     InstParamDef(INST_ATTACK_MS, "Attack", "Atk", 1f, 2000f, "ms"),
     InstParamDef(INST_DECAY_MS, "Decay", "Dec", 20f, 4000f, "ms"),
     InstParamDef(INST_SUSTAIN, "Sustain", "Sus", 0.05f, 1f, "%"),
     InstParamDef(INST_RELEASE_MS, "Release", "Rel", 15f, 4000f, "ms"),
-    InstParamDef(INST_REVERSE_MODE, "Buffered Reverse Bloom", "RevBuf", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_REVERSE_MODE, "Buffered Reverse (180ms)", "RevBuf", 0f, 1f, "", isToggle = true),
     InstParamDef(INST_WALL_WIDTH, "Wall Stereo Width", "Width", 0f, 1f, "%"),
     InstParamDef(INST_SAMPLE_ROOT, "Sample Root Note", "Root", 0f, 127f, "", isInt = true),
     InstParamDef(INST_SAMPLE_REVERSE, "Sample Reverse", "Rev", 0f, 1f, "", isToggle = true),
     InstParamDef(INST_SAMPLE_LOOP, "Sustain Loop", "Loop", 0f, 1f, "", isToggle = true),
     InstParamDef(INST_QUALITY_MODE, "High-Quality Mode", "HQ", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_GUITAR_ENGINE, "Guitar Engine", "Eng", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_AMP_BYPASS, "Bypass Amp + Cab", "DrySrc", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_AMBIENCE_BYPASS, "Bypass Ambience", "DryAmb", 0f, 1f, "", isToggle = true),
+    InstParamDef(INST_CAB_IR, "Cabinet IR", "Cab IR", 0f, 3f, "", isInt = true),
+    InstParamDef(INST_ARTICULATION, "Articulation", "Artic", 0f, 2f, "", isInt = true),
+    InstParamDef(INST_CHORD_SHAPE, "One-Key Chord Shape", "Chord", 0f, 5f, "", isInt = true),
+    InstParamDef(INST_CHORD_INVERSION, "Chord Inversion", "Inv", 0f, 2f, "", isInt = true),
+    InstParamDef(INST_LEVEL_MATCH, "Level-Matched Audition", "Match", 0f, 1f, "", isToggle = true),
 )
 
 /** Hardware Knob Page 1 (Shoegaze): K1..K8 map to these instrument parameter indices. */
@@ -138,10 +191,10 @@ data class ShoegazePatchDef(
 )
 
 val SHOEGAZE_PATCHES: List<ShoegazePatchDef> = listOf(
-    ShoegazePatchDef(PATCH_GLASS_STRUM, "Glass Strum", "Guitar", "Clean plucked guitar, slow chorus, filtered delay, short room"),
-    ShoegazePatchDef(PATCH_GLIDE_GUITAR, "Glide Guitar", "Guitar", "Sustained strum, ±50 ct tremolo glide, reverb into drive"),
-    ShoegazePatchDef(PATCH_REVERSE_BLOOM, "Reverse Bloom", "Guitar", "Buffered reverse bloom feeding fuzz + cab with parallel clean"),
-    ShoegazePatchDef(PATCH_WALL_OF_GUITARS, "Wall of Guitars", "Guitar", "Dual-articulated wide shoegaze wall with mono-safe center"),
+    ShoegazePatchDef(PATCH_GLASS_STRUM, "Glass Strum", "Guitar", "Sampled archtop pickup · Orange PPC212V IR · light chorus & room"),
+    ShoegazePatchDef(PATCH_GLIDE_GUITAR, "Glide Guitar", "Guitar", "Sampled electric sustain · pitch-wheel glide · mod-controlled Galactic wash"),
+    ShoegazePatchDef(PATCH_REVERSE_BLOOM, "Reverse Bloom", "Guitar", "Sampled electric guitar · 4×12 Grit IR · smooth zero-stutter bloom"),
+    ShoegazePatchDef(PATCH_WALL_OF_GUITARS, "Wall of Guitars", "Guitar", "Dual recorded guitars (Gretsch L + Hofner R) · dual rock cabs · mono-safe"),
     ShoegazePatchDef(PATCH_VOCAL_HAZE, "Vocal Haze", "Sampler", "Chromatic user vocal/vowel slice with crossfaded sustain loop"),
     ShoegazePatchDef(PATCH_QUIET_BRIDGE, "Quiet Bridge", "Keys/Pad", "Soft electric piano + low slow pad leaving vocal space open"),
     ShoegazePatchDef(PATCH_ANCHOR_BASS, "Anchor Bass", "Bass", "Warm plucked & sub-reinforced bass for grounding the mix"),
@@ -178,34 +231,51 @@ fun defaultInstrumentParams(patchId: Int): List<Float> {
     p[INST_SAMPLE_REVERSE] = 0f
     p[INST_SAMPLE_LOOP] = 1f
     p[INST_QUALITY_MODE] = 1f
+    p[INST_GUITAR_ENGINE] = 0f
+    p[INST_AMP_BYPASS] = 0f
+    p[INST_AMBIENCE_BYPASS] = 0f
+    p[INST_CAB_IR] = 0f
+    p[INST_ARTICULATION] = 0f
+    p[INST_CHORD_SHAPE] = 0f
+    p[INST_CHORD_INVERSION] = 0f
+    p[INST_LEVEL_MATCH] = 0f
 
     when (patchId) {
         PATCH_GLASS_STRUM -> {
-            p[INST_PICK_BRIGHTNESS] = 0.78f; p[INST_STRUM_SPREAD_MS] = 22f; p[INST_DRIVE] = 0.08f
-            p[INST_CAB_TONE] = 0.76f; p[INST_CHORUS_DEPTH] = 0.42f; p[INST_CHORUS_WET] = 0.36f
-            p[INST_DELAY_FEEDBACK] = 0.28f; p[INST_DELAY_WET] = 0.22f; p[INST_REVERB_DECAY] = 0.42f
-            p[INST_REVERB_WET] = 0.26f; p[INST_WASH_BLEND] = 0.18f; p[INST_REVERB_PRE_DRIVE] = 0f
+            p[INST_PICK_BRIGHTNESS] = 0.62f; p[INST_STRUM_SPREAD_MS] = 18f; p[INST_DRIVE] = 0.10f
+            p[INST_CAB_TONE] = 0.64f; p[INST_CAB_IR] = 0f
+            p[INST_CHORUS_DEPTH] = 0.24f; p[INST_CHORUS_WET] = 0.20f
+            p[INST_DELAY_FEEDBACK] = 0.16f; p[INST_DELAY_WET] = 0.06f
+            p[INST_REVERB_DECAY] = 0.34f; p[INST_REVERB_WET] = 0.22f
+            p[INST_WASH_BLEND] = 0.16f; p[INST_REVERB_PRE_DRIVE] = 0f
+            p[INST_VOCAL_SPACE] = 0.25f; p[INST_RELEASE_MS] = 320f
         }
         PATCH_GLIDE_GUITAR -> {
-            p[INST_PICK_BRIGHTNESS] = 0.62f; p[INST_STRUM_SPREAD_MS] = 28f; p[INST_DRIVE] = 0.48f
-            p[INST_CAB_TONE] = 0.56f; p[INST_CHORUS_DEPTH] = 0.52f; p[INST_CHORUS_WET] = 0.44f
-            p[INST_DELAY_FEEDBACK] = 0.42f; p[INST_DELAY_WET] = 0.28f; p[INST_REVERB_DECAY] = 0.72f
-            p[INST_REVERB_WET] = 0.46f; p[INST_WASH_BLEND] = 0.44f; p[INST_REVERB_PRE_DRIVE] = 1f
-            p[INST_RELEASE_MS] = 480f
+            p[INST_PICK_BRIGHTNESS] = 0.56f; p[INST_STRUM_SPREAD_MS] = 24f; p[INST_DRIVE] = 0.32f
+            p[INST_CAB_TONE] = 0.58f; p[INST_CAB_IR] = 0f
+            p[INST_CHORUS_DEPTH] = 0.28f; p[INST_CHORUS_WET] = 0.24f
+            p[INST_DELAY_FEEDBACK] = 0.22f; p[INST_DELAY_WET] = 0.08f
+            p[INST_REVERB_DECAY] = 0.58f; p[INST_REVERB_WET] = 0.34f
+            p[INST_WASH_BLEND] = 0.32f; p[INST_REVERB_PRE_DRIVE] = 0.35f
+            p[INST_VOCAL_SPACE] = 0.32f; p[INST_BEND_RANGE_CENTS] = 100f; p[INST_RELEASE_MS] = 520f
         }
         PATCH_REVERSE_BLOOM -> {
-            p[INST_PICK_BRIGHTNESS] = 0.55f; p[INST_STRUM_SPREAD_MS] = 34f; p[INST_DRIVE] = 0.68f
-            p[INST_CAB_TONE] = 0.48f; p[INST_CHORUS_DEPTH] = 0.45f; p[INST_CHORUS_WET] = 0.35f
-            p[INST_DELAY_FEEDBACK] = 0.48f; p[INST_DELAY_WET] = 0.32f; p[INST_REVERB_DECAY] = 0.80f
-            p[INST_REVERB_WET] = 0.62f; p[INST_WASH_BLEND] = 0.62f; p[INST_REVERB_PRE_DRIVE] = 1f
-            p[INST_REVERSE_MODE] = 1f; p[INST_RELEASE_MS] = 620f
+            p[INST_PICK_BRIGHTNESS] = 0.54f; p[INST_STRUM_SPREAD_MS] = 26f; p[INST_DRIVE] = 0.36f
+            p[INST_CAB_TONE] = 0.52f; p[INST_CAB_IR] = 1f
+            p[INST_CHORUS_DEPTH] = 0.22f; p[INST_CHORUS_WET] = 0.20f
+            p[INST_DELAY_FEEDBACK] = 0.24f; p[INST_DELAY_WET] = 0.10f
+            p[INST_REVERB_DECAY] = 0.72f; p[INST_REVERB_WET] = 0.44f
+            p[INST_WASH_BLEND] = 0.48f; p[INST_REVERB_PRE_DRIVE] = 0.50f
+            p[INST_REVERSE_MODE] = 0f; p[INST_VOCAL_SPACE] = 0.34f; p[INST_RELEASE_MS] = 640f
         }
         PATCH_WALL_OF_GUITARS -> {
-            p[INST_PICK_BRIGHTNESS] = 0.72f; p[INST_STRUM_SPREAD_MS] = 16f; p[INST_DRIVE] = 0.78f
-            p[INST_CAB_TONE] = 0.54f; p[INST_CHORUS_DEPTH] = 0.38f; p[INST_CHORUS_WET] = 0.28f
-            p[INST_DELAY_FEEDBACK] = 0.34f; p[INST_DELAY_WET] = 0.20f; p[INST_REVERB_DECAY] = 0.66f
-            p[INST_REVERB_WET] = 0.40f; p[INST_WASH_BLEND] = 0.56f; p[INST_REVERB_PRE_DRIVE] = 1f
-            p[INST_WALL_WIDTH] = 0.85f
+            p[INST_PICK_BRIGHTNESS] = 0.66f; p[INST_STRUM_SPREAD_MS] = 12f; p[INST_DRIVE] = 0.66f
+            p[INST_CAB_TONE] = 0.56f; p[INST_CAB_IR] = 1f
+            p[INST_CHORUS_DEPTH] = 0.12f; p[INST_CHORUS_WET] = 0.10f
+            p[INST_DELAY_FEEDBACK] = 0.14f; p[INST_DELAY_WET] = 0.04f
+            p[INST_REVERB_DECAY] = 0.38f; p[INST_REVERB_WET] = 0.18f
+            p[INST_WASH_BLEND] = 0.24f; p[INST_REVERB_PRE_DRIVE] = 0.20f
+            p[INST_WALL_WIDTH] = 0.85f; p[INST_VOCAL_SPACE] = 0.42f; p[INST_RELEASE_MS] = 240f
         }
         PATCH_VOCAL_HAZE -> {
             p[INST_PICK_BRIGHTNESS] = 0.52f; p[INST_STRUM_SPREAD_MS] = 0f; p[INST_GUITAR_VOICING] = 0f
@@ -544,9 +614,14 @@ internal fun instrumentConfigFromJson(o: JSONObject?): InstrumentConfig? {
     val patchId = o.optInt("patchId", PATCH_GLASS_STRUM).coerceIn(0, PATCH_ROOM_KIT)
     val defaults = defaultInstrumentParams(patchId)
     val rawParams = o.optJSONArray("params")
+    val isLegacy014Guitar = rawParams != null && rawParams.length() <= 28 &&
+        patchId in PATCH_GLASS_STRUM..PATCH_WALL_OF_GUITARS
     val params = List(INST_PARAM_COUNT) { i ->
-        if (rawParams != null && i < rawParams.length()) rawParams.optDouble(i, defaults[i].toDouble()).toFloat()
-        else defaults[i]
+        when {
+            rawParams != null && i < rawParams.length() -> rawParams.optDouble(i, defaults[i].toDouble()).toFloat()
+            i == INST_GUITAR_ENGINE && isLegacy014Guitar -> 1f
+            else -> defaults[i]
+        }
     }
     val padsObj = o.optJSONObject("padSamples")
     val pads = buildMap {

@@ -46,20 +46,20 @@ internal fun InstrumentRackPanel(
 
     Column(
         modifier
-            .background(Colors.surface)
-            .padding(8.dp)
-            .verticalScroll(scroll),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .background(Colors.surface),
     ) {
-        // Header row
+        // Pinned header OUTSIDE scroll: Close × is always reachable regardless of scroll/font scale!
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .background(Colors.panel)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "${track.name} · SHOEGAZE RACK",
+                    "${track.name} · Instrument",
                     style = NameStyle.copy(fontWeight = FontWeight.Bold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -68,21 +68,39 @@ internal fun InstrumentRackPanel(
                 Text(
                     patch.summary,
                     style = DimStyle.copy(fontSize = 10.sp),
-                    maxLines = 2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                KeyCap("Roll", false) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                KeyCap("Editor", false) {
                     controller.selectedTrack = trackId
-                    controller.ensureMidiClip(trackId)
-                    ui.mode = SongMode.PianoRoll
-                    ui.panel = null
+                    ui.openMidiEditor(trackId)
                 }
-                KeyCap("MIDI", false) { ui.open(SongPanel.Midi) }
-                KeyCap("Panic", false) { controller.panicInstruments() }
-                KeyCap("×", false) { ui.panel = null }
+                KeyCap("MIDI", false) { ui.togglePanel(SongPanel.Midi) }
+                Box(
+                    Modifier
+                        .size(width = 36.dp, height = 30.dp)
+                        .clip(shape)
+                        .background(Colors.raised)
+                        .border(1.dp, Colors.lineHi, shape)
+                        .clickable { ui.panel = null },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("×", style = NameStyle.copy(fontSize = 16.sp, color = Colors.text))
+                }
             }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(scroll)
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
 
         // 7 Starting Patches (+ Room Kit) strip
         Text("SHOEGAZE PATCHES (OFFLINE)", style = MonoDimStyle.copy(fontSize = 9.5.sp))
@@ -280,6 +298,7 @@ internal fun InstrumentRackPanel(
             "Voices: ${st.activeVoices} · CB: ${st.callbackUs} µs · Xruns: ${st.xruns} · MIDI drops: ${st.midiDropped}",
             style = MonoDimStyle.copy(fontSize = 9.sp),
         )
+        }
     }
 }
 

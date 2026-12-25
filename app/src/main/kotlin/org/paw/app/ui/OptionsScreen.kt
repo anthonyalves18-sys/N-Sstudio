@@ -174,6 +174,7 @@ private fun ThirdPartyLicensesSection() {
     val docIndex = docIndexState.intValue
     val docs = listOf(
         "Notice" to "licenses/NOTICE.txt",
+        "Guitars & IRs" to "licenses/Guitars-Samples-IRs.txt",
         "Airwindows MIT" to "licenses/Airwindows-MIT.txt",
         "DaisySP MIT" to "licenses/DaisySP-MIT.txt",
     )
@@ -192,7 +193,7 @@ private fun ThirdPartyLicensesSection() {
             )
         }
         Text(
-            "Includes upstream MIT DSP from Airwindows (Drive, Density3, Galactic, GalacticVibe) and DaisySP (Chorus, Decimator), plus Signalsmith, SwiftF0, and aubio.",
+            "Includes Karoryfer electric guitar samples (CC0-1.0), Darwin's Cat cabinet IRs (CC BY 4.0 — IR: Darwin's Cat, darwinscat.com), Airwindows & DaisySP MIT DSP, Signalsmith, SwiftF0, and aubio.",
             style = DimStyle,
             modifier = Modifier.padding(bottom = 6.dp),
         )

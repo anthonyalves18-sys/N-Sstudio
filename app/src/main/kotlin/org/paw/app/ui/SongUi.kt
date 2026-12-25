@@ -2,16 +2,30 @@ package org.paw.app.ui
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.paw.app.model.SnapGrid
 
-// What the song screen is showing: one mode, an optional docked panel, and
-// zero or more non-modal floating plugin windows managed by [windows].
+// What the song screen is showing: one mode, an optional docked panel, an
+// optional in-context live MIDI editor + miniature MPK mini IV, and zero or
+// more non-modal floating plugin windows managed by [windows].
 
 enum class SongMode { Tracks, Mix, Beats, PianoRoll }
 
 enum class InspectorTab { Track, Fx }
+
+enum class MidiRollMode(val label: String) {
+    Notes("Notes"),
+    Drums("Drums"),
+    Both("Both"),
+}
+
+enum class MidiInspectorTab(val label: String) {
+    Sound("Sound"),
+    Fx("FX"),
+    Mapping("Mapping"),
+}
 
 sealed interface SongPanel {
     /** A track's level, input and effects; [focusInput] scrolls to the input list. */
@@ -73,10 +87,28 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
     internal var analysisTrack by mutableStateOf<Int?>(null)
     internal var analysis by mutableStateOf<org.paw.app.Scan?>(null)
     internal var scannedSong by mutableStateOf<org.paw.app.model.Song?>(null)
-    internal var eqFocus by mutableStateOf<Pair<Int,Float>?>(null)
+    internal var eqFocus by mutableStateOf<Pair<Int, Float>?>(null)
     var laneSize by mutableStateOf(1)
     var mode: SongMode by mutableStateOf(initialMode)
     var panel: SongPanel? by mutableStateOf(null)
+
+    // ---- In-context Live MIDI Editor & Miniature MPK mini IV (v0.15.0) ----
+    /** Non-null when the lower live MIDI editor (Roll + miniature MPK) is open for an instrument track. */
+    var midiEditorTrackId: Int? by mutableStateOf(null)
+    var midiEditorHeightDp: Float by mutableFloatStateOf(380f)
+    var midiEditorMaximized: Boolean by mutableStateOf(false)
+    var midiEditorFloating: Boolean by mutableStateOf(false)
+    var midiEditorMinimized: Boolean by mutableStateOf(false)
+    var midiEditorFloatX: Float by mutableFloatStateOf(48f)
+    var midiEditorFloatY: Float by mutableFloatStateOf(36f)
+    var midiEditorFloatW: Float by mutableFloatStateOf(660f)
+    var midiEditorFloatH: Float by mutableFloatStateOf(410f)
+    var midiMpkCollapsed: Boolean by mutableStateOf(false)
+    var midiRollMode: MidiRollMode by mutableStateOf(MidiRollMode.Notes)
+    /** Optional secondary inspector (Sound / FX / Mapping) — strictly closed by default. */
+    var midiInspectorTab: MidiInspectorTab? by mutableStateOf(null)
+    /** Pending confirmation dialog for deleting a populated track. */
+    var confirmDeleteTrackId: Int? by mutableStateOf(null)
 
     /** Collapsible bottom Console Mixer dock on wide / DeX / Fold unfolded screens. */
     var showBottomMixer: Boolean by mutableStateOf(false)
@@ -121,9 +153,31 @@ class SongUi(initialMode: SongMode = SongMode.Tracks) {
         panel = p
     }
 
+    /** Clicking the same menu entry toggles the panel open/closed cleanly. */
+    fun togglePanel(p: SongPanel) {
+        if (panel == p) panel = null else open(p)
+    }
+
     fun close() {
         windows.closeAll()
         panel = null
+    }
+
+    /** Opens the in-context Live MIDI Editor directly beneath the arrangement (never hides timeline). */
+    fun openMidiEditor(trackId: Int, maximize: Boolean = false) {
+        mode = SongMode.Tracks
+        midiEditorTrackId = trackId
+        midiEditorMinimized = false
+        if (maximize) midiEditorMaximized = true
+        // Close legacy modal rack if open so the live editor is never obstructed.
+        if (panel is SongPanel.Instrument || panel is SongPanel.Midi) panel = null
+    }
+
+    fun closeMidiEditor() {
+        midiEditorTrackId = null
+        midiEditorMaximized = false
+        midiEditorMinimized = false
+        midiInspectorTab = null
     }
 
     /** Beats mode on [trackId] (or the last one shown), optionally on a pattern. */

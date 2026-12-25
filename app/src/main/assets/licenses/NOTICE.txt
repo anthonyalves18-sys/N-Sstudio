@@ -1,5 +1,5 @@
-NôS Studio 0.12.0 derives from PAW, under GNU GPL version 3.
-Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/studio-0.12.0
+NôS Studio 0.15.0 derives from PAW, under GNU GPL version 3.
+Source, modifications and build instructions: https://github.com/anthonyalves18-sys/N-Sstudio/tree/studio-0.15.0
 YIN detector adapted from aubio src/pitch/pitchyin.c (ad5cf975aed08cc4562dd008cf9f83b12b82ffb8)
 Copyright (C) 2003-2009 Paul Brossier <piem@aubio.org>, GPL-3.0-or-later.
 Signalsmith Stretch 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da and
@@ -17,4 +17,7 @@ OkHttp 4.12.0 and transitive Okio (Square, Inc.), Apache License 2.0.
 https://github.com/square/okhttp and https://github.com/square/okio
 SwiftF0 v0.3.0 (d1ba77f) pitch-detection architecture and pretrained weights,
 Copyright (c) 2025-2026 Lars Nieradzik, MIT (see SwiftF0-MIT.txt).
-
+Electric guitar multisamples: Karoryfer Shinyguitar v1.002 and Karoryfer Black and Green Guitars v1.000,
+CC0-1.0 (see Guitars-Samples-IRs.txt).
+Guitar cabinet impulse responses: IR: Darwin's Cat, darwinscat.com (Orange PPC212V & Rock Cabinet IRs),
+CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/, see Guitars-Samples-IRs.txt).

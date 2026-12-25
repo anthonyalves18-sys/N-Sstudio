@@ -166,15 +166,26 @@ fun SongScreen(
     }
 
     // Back unwinds the screen one layer at a time before it leaves the song:
-    // the panel, then the clip selection, then back to Tracks. The top bar's
-    // back button and the system back take the same steps.
+    // dialogs, floating plugin windows, side panels, MIDI inspector, floating MIDI
+    // editor, clip selection, docked MIDI editor, then back to Tracks.
     val clipSelected = controller.selectedClip != null && ui.mode == SongMode.Tracks
-    val canStepBack = ui.windows.hasVisibleWindows || ui.panel != null || clipSelected || ui.mode != SongMode.Tracks
+    val canStepBack = ui.confirmDeleteTrackId != null ||
+        ui.windows.hasVisibleWindows ||
+        ui.panel != null ||
+        ui.midiInspectorTab != null ||
+        ui.midiEditorFloating ||
+        clipSelected ||
+        ui.midiEditorTrackId != null ||
+        ui.mode != SongMode.Tracks
     val stepBack: () -> Unit = {
         when {
+            ui.confirmDeleteTrackId != null -> ui.confirmDeleteTrackId = null
             ui.windows.closeFocused() -> Unit
             ui.panel != null -> ui.close()
+            ui.midiInspectorTab != null -> ui.midiInspectorTab = null
+            ui.midiEditorFloating -> ui.closeMidiEditor()
             clipSelected -> controller.selectedClip = null
+            ui.midiEditorTrackId != null -> ui.closeMidiEditor()
             ui.mode != SongMode.Tracks -> ui.mode = SongMode.Tracks
             else -> onBack()
         }
@@ -196,6 +207,7 @@ fun SongScreen(
             SongTopBar(controller, ui, onBack, onOpenSettings, onRename, files, tl)
             TransportBar(controller, ui, tl)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val workspaceW = maxWidth.value
                 val workspaceH = maxHeight.value
                 val lyricsLayout = if (ui.showLyricsDock) {
                     computeLyricsDockLayout(
@@ -206,20 +218,54 @@ fun SongScreen(
                     )
                 } else null
                 val hideSecondary = lyricsLayout?.hideSecondaryChrome == true
+                val activeMidiEditorId = ui.midiEditorTrackId?.takeIf { id ->
+                    song.track(id)?.kind == org.paw.app.model.TRACK_INSTRUMENT
+                }
+                val midiDocked = activeMidiEditorId != null &&
+                    !ui.midiEditorFloating &&
+                    !ui.midiEditorMinimized &&
+                    ui.mode == SongMode.Tracks &&
+                    !hideSecondary &&
+                    !(ui.showLyricsDock && imeVisible)
+                val midiMaximized = midiDocked && ui.midiEditorMaximized
 
                 Column(Modifier.fillMaxSize().background(Colors.bg)) {
                     if (lyricsLayout == null || lyricsLayout.showArrangement) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             Row(Modifier.fillMaxSize()) {
                                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                                    when (ui.mode) {
-                                        SongMode.Tracks -> {
+                                    when {
+                                        midiMaximized && activeMidiEditorId != null -> {
+                                            LiveMidiEditorPanel(
+                                                controller = controller,
+                                                ui = ui,
+                                                trackId = activeMidiEditorId,
+                                                compact = compact,
+                                                floating = false,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                        ui.mode == SongMode.Tracks -> {
                                             TracksView(controller, ui, tl, peaks, compact, short)
                                             PlayheadChip(controller, tl, compact)
                                         }
-                                        SongMode.Mix -> MixerView(controller, ui, short)
-                                        SongMode.Beats -> BeatsMode(controller, ui, compact, short)
-                                        SongMode.PianoRoll -> PianoRollWorkspace(controller, ui, compact)
+                                        ui.mode == SongMode.Mix -> MixerView(controller, ui, short)
+                                        ui.mode == SongMode.Beats -> BeatsMode(controller, ui, compact, short)
+                                        ui.mode == SongMode.PianoRoll -> {
+                                            val instId = activeMidiEditorId ?: controller.activeInstrumentTrack()?.id
+                                            if (instId != null) {
+                                                LiveMidiEditorPanel(
+                                                    controller = controller,
+                                                    ui = ui,
+                                                    trackId = instId,
+                                                    compact = compact,
+                                                    floating = false,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                PianoRollWorkspace(controller, ui, compact)
+                                            }
+                                        }
                                     }
                                     if (panel != null && compact) {
                                         PanelHost(controller, ui, tl, compact, Modifier.fillMaxSize().blockTouches())
@@ -251,6 +297,44 @@ fun SongScreen(
                                     PanelHost(controller, ui, tl, compact, Modifier.width(clampedPanelW.dp).fillMaxHeight())
                                 }
                             }
+                        }
+                    }
+
+                    // In-context docked Live MIDI Editor + Miniature MPK mini IV directly below the arrangement
+                    if (midiDocked && !midiMaximized && activeMidiEditorId != null) {
+                        val dens = LocalDensity.current.density
+                        val minMidiH = when {
+                            compact -> 220f
+                            short -> 210f
+                            else -> 250f
+                        }
+                        val minArrH = if (compact) 128f else 150f
+                        val maxMidiH = (workspaceH - minArrH).coerceAtLeast(minMidiH)
+                        val clampedMidiH = ui.midiEditorHeightDp.coerceIn(minMidiH, maxMidiH)
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .background(Colors.well)
+                                .pointerInput(dens, minMidiH, maxMidiH) {
+                                    detectVerticalDragGestures { change, dy ->
+                                        change.consume()
+                                        ui.midiEditorHeightDp = (ui.midiEditorHeightDp - dy / dens).coerceIn(minMidiH, maxMidiH)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.width(38.dp).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Colors.lineHi))
+                        }
+                        Box(Modifier.fillMaxWidth().height(clampedMidiH.dp)) {
+                            LiveMidiEditorPanel(
+                                controller = controller,
+                                ui = ui,
+                                trackId = activeMidiEditorId,
+                                compact = compact,
+                                floating = false,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
 
@@ -292,7 +376,7 @@ fun SongScreen(
                     }
 
                     // Optional collapsible bottom Console Mixer dock with draggable horizontal splitter
-                    if (!hideSecondary && ui.showBottomMixer && ui.mode == SongMode.Tracks && !compact && !short) {
+                    if (!hideSecondary && ui.showBottomMixer && ui.mode == SongMode.Tracks && !compact && !short && !midiDocked) {
                         val dens = LocalDensity.current.density
                         val maxDockH = (workspaceH * 0.56f).coerceAtLeast(240f)
                         val clampedDockH = ui.bottomMixerHeightDp.coerceIn(240f, maxDockH)
@@ -315,10 +399,48 @@ fun SongScreen(
                             ConsoleMixerContent(controller = controller, ui = ui, short = false, docked = true)
                         }
                     }
-                    if (!hideSecondary && ui.showTouchController && !(ui.showLyricsDock && imeVisible)) {
+                    if (!hideSecondary && ui.showTouchController && !midiDocked && !(ui.showLyricsDock && imeVisible)) {
                         TouchControllerBar(controller = controller, ui = ui)
                     }
                 }
+
+                // Floating Live MIDI Editor (moves Roll + Miniature MPK together, strictly clamped inside workspace)
+                if (activeMidiEditorId != null && ui.midiEditorFloating && !ui.midiEditorMinimized) {
+                    val maxW = (workspaceW - 16f).coerceAtLeast(300f)
+                    val maxH = (workspaceH - 16f).coerceAtLeast(240f)
+                    val minW = 360f.coerceAtMost(maxW)
+                    val minH = 270f.coerceAtMost(maxH)
+                    val clampedW = ui.midiEditorFloatW.coerceIn(minW, maxW)
+                    val clampedH = ui.midiEditorFloatH.coerceIn(minH, maxH)
+                    val clampedX = ui.midiEditorFloatX.coerceIn(8f, (workspaceW - clampedW - 8f).coerceAtLeast(8f))
+                    val clampedY = ui.midiEditorFloatY.coerceIn(8f, (workspaceH - clampedH - 8f).coerceAtLeast(8f))
+                    Box(
+                        Modifier
+                            .padding(start = clampedX.dp, top = clampedY.dp)
+                            .width(clampedW.dp)
+                            .height(clampedH.dp)
+                            .border(1.5.dp, Colors.accent.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(4.dp)),
+                    ) {
+                        LiveMidiEditorPanel(
+                            controller = controller,
+                            ui = ui,
+                            trackId = activeMidiEditorId,
+                            compact = clampedW < 520f,
+                            floating = true,
+                            onDragFloat = { dx, dy ->
+                                ui.midiEditorFloatX = (clampedX + dx).coerceIn(8f, (workspaceW - clampedW - 8f).coerceAtLeast(8f))
+                                ui.midiEditorFloatY = (clampedY + dy).coerceIn(8f, (workspaceH - clampedH - 8f).coerceAtLeast(8f))
+                            },
+                            onResizeFloat = { dw, dh ->
+                                ui.midiEditorFloatW = (clampedW + dw).coerceIn(minW, maxW)
+                                ui.midiEditorFloatH = (clampedH + dh).coerceIn(minH, maxH)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
                 // Floating desktop plugin windows span the workspace below Transport/MenuBar.
                 // Minimized dock is anchored bottom-left and auto-hides while browsing effects.
                 PluginWindowLayer(controller, ui)
@@ -329,6 +451,54 @@ fun SongScreen(
             }
         }
         BeatAnalysisSheet(controller)
+
+        // Populated-track Delete Track confirmation dialog
+        ui.confirmDeleteTrackId?.let { targetId ->
+            val target = song.track(targetId)
+            if (target == null || target.id == MASTER_TRACK_ID) {
+                LaunchedEffect(targetId) { ui.confirmDeleteTrackId = null }
+            } else {
+                val counts = buildList {
+                    if (target.clips.isNotEmpty()) add("${target.clips.size} audio clip${if (target.clips.size == 1) "" else "s"}")
+                    if (target.midiClips.isNotEmpty()) add("${target.midiClips.size} MIDI clip${if (target.midiClips.size == 1) "" else "s"}")
+                    if (target.samples.isNotEmpty()) add("${target.samples.size} kit sample${if (target.samples.size == 1) "" else "s"}")
+                    if (target.effects.isNotEmpty()) add("${target.effects.size} FX")
+                }.joinToString(", ")
+                StudioSheet("Delete Track   /   ${target.name}", { ui.confirmDeleteTrackId = null }, 400.dp) {
+                    Text(
+                        "Delete \"${target.name}\"" + if (counts.isNotEmpty()) " ($counts)?" else "?",
+                        style = NameStyle.copy(color = Colors.text),
+                    )
+                    Text(
+                        "This removes the track from the arrangement. Undo restores the track, its clips, MIDI, automation, and FX in one step.",
+                        style = DimStyle,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        AppButton("Cancel", { ui.confirmDeleteTrackId = null }, height = 28.dp, fontSize = 11.sp, padding = 10.dp)
+                        AppButton(
+                            "Delete Track",
+                            {
+                                val removed = controller.removeTrack(target.id)
+                                if (removed) {
+                                    if (ui.midiEditorTrackId == target.id) ui.closeMidiEditor()
+                                    if ((ui.panel as? SongPanel.Inspector)?.trackId == target.id) ui.panel = null
+                                    if ((ui.panel as? SongPanel.Instrument)?.trackId == target.id) ui.panel = null
+                                }
+                                ui.confirmDeleteTrackId = null
+                            },
+                            height = 28.dp,
+                            fontSize = 11.sp,
+                            padding = 10.dp,
+                            accent = Colors.red,
+                            filled = true,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

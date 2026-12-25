@@ -18,27 +18,26 @@ inline float clampFinite(float x, float lo, float hi) {
     return std::clamp(x, lo, hi);
 }
 
-// Asymmetric warm guitar fuzz / overdrive with gentle 2x oversampled option.
+// Asymmetric warm guitar fuzz / overdrive (used with strictly separated dry midpoint history).
 inline float shapeFuzz(float x, float drive) {
-    const float g = 1.0f + drive * 18.0f;
+    const float g = 1.0f + drive * 14.0f;
     const float driven = x * g;
-    // Slight asymmetry gives even harmonics like a pedal/tube stage.
-    const float biased = driven + 0.14f * drive;
-    const float sat = std::tanh(biased) - std::tanh(0.14f * drive);
-    // Loudness compensation so sweeping Drive/Mod stays controlled.
-    const float comp = 1.0f / (1.0f + drive * 1.45f);
-    return sat * comp * 1.35f;
+    const float biased = driven + 0.12f * drive;
+    const float sat = std::tanh(biased) - std::tanh(0.12f * drive);
+    const float comp = 1.0f / (1.0f + drive * 1.35f);
+    return sat * comp * 1.25f;
 }
 
 // Standard 6-string guitar open string MIDI pitches: E2(40), A2(45), D3(50), G3(55), B3(59), E4(64).
 constexpr int kOpenStrings[6] = {40, 45, 50, 55, 59, 64};
 
-// Shoegaze one-key voicing intervals (sus2 / add9 / maj7 open chords).
-constexpr int kShoegazeChordOffsets[4][4] = {
-    {0, 7, 12, 14},  // sus2 / add9
-    {0, 7, 11, 14},  // maj9 open
-    {0, 5, 7, 12},   // sus4 wall
-    {0, 7, 12, 19},  // 5th power/octave
+// Selectable shoegaze chord shapes (0=Auto uses note%4, 1=Sus2, 2=Maj9, 3=Min9, 4=Power5th, 5=Sus4)
+constexpr int kChordShapes[5][4] = {
+    {0, 7, 12, 14},  // Sus2 / add9
+    {0, 7, 11, 14},  // Maj9 open
+    {0, 3, 7, 14},   // Min9 dark
+    {0, 7, 12, 19},  // Power 5th + octave
+    {0, 5, 7, 12},   // Sus4 wall
 };
 
 constexpr int kCombDelays48k[4] = {1687, 1933, 2179, 2411};
@@ -54,6 +53,11 @@ float ShoegazeSynth::nextRandSigned(uint32_t& s) {
     return static_cast<float>(v) * (1.0f / 8388608.0f) - 1.0f;
 }
 
+const GuitarBank* ShoegazeSynth::activeGuitarBank() const {
+    const GuitarBank* ov = mGuitarBankOverride.load(std::memory_order_acquire);
+    return ov ? ov : GuitarBank::shared();
+}
+
 ShoegazeSynth::ShoegazeSynth() {
     setParams(InstrumentPatchParams::forPatch(kPatchGlassStrum));
     prepare(48000, 120.0f);
@@ -62,6 +66,10 @@ ShoegazeSynth::ShoegazeSynth() {
 void ShoegazeSynth::prepare(int sampleRate, float bpm) {
     mSampleRate = std::clamp(sampleRate, 8000, 192000);
     mInvRate = 1.0f / static_cast<float>(mSampleRate);
+    mGalactic.setSampleRate(static_cast<double>(mSampleRate));
+    mAwDriveL.setSampleRate(static_cast<double>(mSampleRate));
+    mAwDriveR.setSampleRate(static_cast<double>(mSampleRate));
+    mAwDensityR.setSampleRate(static_cast<double>(mSampleRate));
     setTempo(bpm);
     panic();
 }
@@ -76,11 +84,12 @@ void ShoegazeSynth::setParams(const InstrumentPatchParams& p) {
     }
     mSeed.store(p.seed, std::memory_order_relaxed);
     mStrumRng = p.seed;
+    mRrCounter = p.seed;
 }
 
 void ShoegazeSynth::setParam(int index, float value) {
     if (index < 0 || index >= kInstParamCount || !std::isfinite(value)) return;
-    if (index == kInstDelayFeedback) value = std::clamp(value, 0.0f, 0.88f);
+    if (index == kInstDelayFeedback) value = std::clamp(value, 0.0f, 0.85f);
     mParams[index].store(value, std::memory_order_relaxed);
 }
 
@@ -91,6 +100,10 @@ float ShoegazeSynth::getParam(int index) const {
 
 void ShoegazeSynth::setSampleSet(const InstrumentSampleSet* samples) {
     mSamples.store(samples, std::memory_order_release);
+}
+
+void ShoegazeSynth::setGuitarBank(const GuitarBank* bank) {
+    mGuitarBankOverride.store(bank, std::memory_order_release);
 }
 
 int ShoegazeSynth::latencyFrames() const {
@@ -109,6 +122,12 @@ int ShoegazeSynth::activeVoiceCount() const {
 }
 
 void ShoegazeSynth::resetFxBuffers() {
+    mCabIrL.reset();
+    mCabIrR.reset();
+    mGalactic.reset();
+    mAwDriveL.reset();
+    mAwDriveR.reset();
+    mAwDensityR.reset();
     mWallDelayL.fill(0.0f);
     mWallDelayR.fill(0.0f);
     mWallWrite = 0;
@@ -139,18 +158,36 @@ void ShoegazeSynth::resetFxBuffers() {
     mAp2R.fill(0.0f);
     mAp1Idx = 0;
     mAp2Idx = 0;
+    mDrivePrevInL = mDrivePrevInR = 0.0f;
+    mDriveDcX1L = mDriveDcY1L = mDriveDcX1R = mDriveDcY1R = 0.0f;
+    mToneLpL = mToneLpR = 0.0f;
     mCabL1 = mCabL2 = mCabR1 = mCabR2 = 0.0f;
     mVocalHpL = mVocalHpR = 0.0f;
     mVocalBpL1 = mVocalBpL2 = mVocalBpR1 = mVocalBpR2 = 0.0f;
-    mDriveDcX1L = mDriveDcY1L = mDriveDcX1R = mDriveDcY1R = 0.0f;
     mWetRms = 0.1f;
     mDryRms = 0.1f;
+    mPreDriveMix = std::clamp(getParam(kInstReverbPreDrive), 0.0f, 1.0f);
+    mAmpBypassMix = getParam(kInstAmpBypass) >= 0.5f ? 1.0f : 0.0f;
+    mAmbBypassMix = getParam(kInstAmbienceBypass) >= 0.5f ? 1.0f : 0.0f;
+    mLevelMatchGain = 1.0f;
+    mDryMatchE = 0.0f;
+    mWetMatchE = 0.0f;
 }
 
 void ShoegazeSynth::allNotesOff() {
     mSustainDown = false;
     for (auto& v : mVoices) {
         if (v.active) {
+            v.released = true;
+            v.sustained = false;
+            v.envStage = 3.0f;
+        }
+    }
+}
+
+void ShoegazeSynth::releaseSequenceVoices() {
+    for (auto& v : mVoices) {
+        if (v.active && v.fromSequence) {
             v.released = true;
             v.sustained = false;
             v.envStage = 3.0f;
@@ -170,6 +207,7 @@ void ShoegazeSynth::panic() {
         v.released = true;
         v.sustained = false;
         v.env = 0.0f;
+        v.guitarRegion = nullptr;
     }
     resetFxBuffers();
     mLastPeak = 0.0f;
@@ -177,6 +215,10 @@ void ShoegazeSynth::panic() {
 }
 
 void ShoegazeSynth::handleEvent(const MidiEvent& ev) {
+    handleEventInternal(ev, false);
+}
+
+void ShoegazeSynth::handleEventInternal(const MidiEvent& ev, bool fromSequence) {
     switch (ev.type) {
         case kMidiNoteOn: {
             const float vel = ev.value > 0.0f ? std::clamp(ev.value, 0.01f, 1.0f)
@@ -184,7 +226,7 @@ void ShoegazeSynth::handleEvent(const MidiEvent& ev) {
             if (vel <= 0.0f) {
                 triggerNoteOff(ev.channel, ev.data1);
             } else {
-                triggerNoteOn(ev.channel, ev.data1, vel);
+                triggerNoteOn(ev.channel, ev.data1, vel, fromSequence);
             }
             break;
         }
@@ -199,7 +241,6 @@ void ShoegazeSynth::handleEvent(const MidiEvent& ev) {
                                        ? ev.value
                                        : std::clamp(ev.data2 / 127.0f, 0.0f, 1.0f);
             if (ev.data1 == 1) {
-                // Mod wheel: clean -> swelling distorted wash
                 mModWheelTarget = norm;
             } else if (ev.data1 == 64) {
                 const bool down = ev.data2 >= 64 || ev.value >= 0.5f;
@@ -209,6 +250,9 @@ void ShoegazeSynth::handleEvent(const MidiEvent& ev) {
                             v.sustained = false;
                             v.released = true;
                             v.envStage = 3.0f;
+                            if (v.source == kSrcSampledGuitar) {
+                                triggerReleaseNoise(v);
+                            }
                         }
                     }
                 }
@@ -224,7 +268,7 @@ void ShoegazeSynth::handleEvent(const MidiEvent& ev) {
         case kMidiPolyAftertouch: {
             const float p = std::clamp(ev.value > 0.0f ? ev.value : ev.data2 / 127.0f, 0.0f, 1.0f);
             for (auto& v : mVoices) {
-                if (v.active && v.note == ev.data1) v.polyPressure = p;
+                if (v.active && (v.note == ev.data1 || v.sourceNote == ev.data1)) v.polyPressure = p;
             }
             break;
         }
@@ -245,12 +289,12 @@ void ShoegazeSynth::handleEvent(const MidiEvent& ev) {
 int ShoegazeSynth::allocateVoice(uint8_t source, uint8_t stringIdx, uint8_t note, bool isGuitar) {
     const int limit = getParam(kInstQualityMode) >= 0.5f ? kMaxVoices : kLowLatencyVoices;
 
-    // Guitar string allocation: avoid duplicate voices on the exact same virtual string.
-    if (isGuitar) {
+    // Legacy 6-string guitar voice limit per string (only when NOT dual-take Wall of Guitars)
+    if (isGuitar && source == kSrcGuitar) {
         for (int i = 0; i < limit; ++i) {
             if (mVoices[i].active && mVoices[i].source == kSrcGuitar &&
                 mVoices[i].stringIdx == stringIdx) {
-                mVoices[i].stealFadeLeft = std::max(1, mSampleRate / 250);  // 4 ms de-click
+                mVoices[i].stealFadeLeft = std::max(1, mSampleRate / 250);
             }
         }
     }
@@ -260,23 +304,18 @@ int ShoegazeSynth::allocateVoice(uint8_t source, uint8_t stringIdx, uint8_t note
         if (!mVoices[i].active) return i;
     }
 
-    // Steal oldest released voice, else oldest active voice, with de-click.
+    // Prefer stealing release noises first, then oldest released voice, then oldest active voice.
     int victim = 0;
+    int bestPrio = -1;
     uint64_t bestOrder = UINT64_MAX;
-    bool foundReleased = false;
     for (int i = 0; i < limit; ++i) {
-        const bool rel = mVoices[i].released;
-        if (rel && !foundReleased) {
-            foundReleased = true;
-            bestOrder = mVoices[i].order;
-            victim = i;
-        } else if (rel == foundReleased && mVoices[i].order < bestOrder) {
+        const int prio = (mVoices[i].source == kSrcReleaseNoise) ? 2 : (mVoices[i].released ? 1 : 0);
+        if (prio > bestPrio || (prio == bestPrio && mVoices[i].order < bestOrder)) {
+            bestPrio = prio;
             bestOrder = mVoices[i].order;
             victim = i;
         }
     }
-    // Note: if stealing an identical note or drum hit, allow clean re-trigger.
-    (void)source;
     (void)note;
     return victim;
 }
@@ -293,8 +332,6 @@ void ShoegazeSynth::initGuitarString(Voice& v, float freq, float velocity, float
     v.stringBright = std::clamp(brightness * (0.55f + 0.45f * velocity) * (1.0f - 0.55f * muteAmt),
                                 0.08f, 0.96f);
 
-    // Pick-excited burst with pick-position comb notch + gentle lowpass so
-    // it sounds like a physical electric guitar string, not raw white noise.
     float prev = 0.0f;
     const float alpha = 0.12f + 0.72f * v.stringBright;
     const int pickComb = std::max(2, len / 5);
@@ -309,20 +346,26 @@ void ShoegazeSynth::initGuitarString(Voice& v, float freq, float velocity, float
     for (int i = 0; i < len; ++i) {
         const float c = v.stringBuf[i] - mean;
         const float comb = i >= pickComb ? (c - 0.42f * v.stringBuf[i - pickComb]) : c;
-        // Soft pick attack taper
         const float env = 0.35f + 0.65f * std::sin(kPi * static_cast<float>(i) / len);
         v.stringBuf[i] = comb * env * (0.45f + 0.55f * velocity);
     }
 }
 
-void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t note, float velocity,
-                                       uint8_t source, uint8_t stringIdx, int strumDelaySamples,
-                                       float panOffset, uint8_t padIdx) {
-    const int idx = allocateVoice(source, stringIdx, note, source == kSrcGuitar);
+void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t sourceNote, uint8_t soundNote,
+                                       float velocity, uint8_t source, uint8_t stringIdx,
+                                       int strumDelaySamples, float panOffset, uint8_t padIdx,
+                                       bool fromSequence, uint8_t guitarBankId, uint8_t guitarArtic) {
+    const GuitarBank* gbank = activeGuitarBank();
+    if (source == kSrcSampledGuitar) {
+        // Never silently relabel the old synthetic oscillator as a sampled guitar!
+        if (!gbank || !gbank->isLoaded()) return;
+    }
+
+    const int idx = allocateVoice(source, stringIdx, soundNote,
+                                  source == kSrcGuitar || source == kSrcSampledGuitar);
     Voice& v = mVoices[idx];
     const InstrumentSampleSet* sset = mSamples.load(std::memory_order_acquire);
 
-    // Apply choke groups for drum/pad voices (e.g., closed hi-hat chokes open hi-hat).
     uint8_t choke = 0;
     if (source == kSrcDrum && (padIdx == 2 || padIdx == 3)) choke = 1;
     if (source == kSrcUserPad && sset && padIdx < 16) choke = static_cast<uint8_t>(sset->pads[padIdx].chokeGroup);
@@ -339,17 +382,22 @@ void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t note, float velo
     v.active = true;
     v.released = false;
     v.sustained = false;
+    v.fromSequence = fromSequence;
     v.source = source;
-    v.note = note;
+    v.note = soundNote;
+    v.sourceNote = sourceNote;
     v.channel = channel;
+    v.sourceChannel = channel;
     v.stringIdx = stringIdx;
     v.padIdx = padIdx;
     v.chokeGroup = choke;
     v.velocity = std::clamp(velocity, 0.02f, 1.0f);
     v.polyPressure = 0.0f;
-    v.env = (source == kSrcGuitar || source == kSrcDrum) ? 1.0f : 0.0f;
-    v.envStage = (source == kSrcGuitar || source == kSrcDrum) ? 1.0f : 0.0f;
-    v.pan = std::clamp(panOffset, -0.85f, 0.85f);
+    v.env = (source == kSrcGuitar || source == kSrcSampledGuitar ||
+             source == kSrcReleaseNoise || source == kSrcDrum) ? 1.0f : 0.0f;
+    v.envStage = (source == kSrcGuitar || source == kSrcSampledGuitar ||
+                  source == kSrcReleaseNoise || source == kSrcDrum) ? 1.0f : 0.0f;
+    v.pan = std::clamp(panOffset, -0.88f, 0.88f);
     v.phase = 0.0f;
     v.phase2 = 0.0f;
     v.phase3 = 0.0f;
@@ -363,21 +411,56 @@ void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t note, float velo
     v.age = 0;
     v.order = mVoiceOrder++;
     v.rng = mSeed.load(std::memory_order_relaxed) ^ static_cast<uint32_t>(v.order * 2654435761u) ^
-            (static_cast<uint32_t>(note) << 16);
+            (static_cast<uint32_t>(soundNote) << 16);
+    v.guitarRegion = nullptr;
+    v.guitarBankId = guitarBankId;
+    v.guitarPos = 0.0;
+    v.guitarBaseStep = 1.0;
+    v.guitarGain = 1.0f;
+    v.guitarToneLp = 0.0f;
 
     const float bright = getParam(kInstPickBrightness);
     const float muteAmt = getParam(kInstMuteAttack);
-    v.baseFreq = midiToFreq(static_cast<float>(note));
+    v.baseFreq = midiToFreq(static_cast<float>(soundNote));
 
-    if (source == kSrcGuitar) {
+    if (source == kSrcSampledGuitar && gbank) {
+        const uint8_t midiVel = static_cast<uint8_t>(std::clamp(std::lround(v.velocity * 127.0f), 1L, 127L));
+        const uint32_t rr = mRrCounter++;
+        const GuitarRegion* reg = gbank->findRegion(guitarBankId, guitarArtic, soundNote, midiVel, rr);
+        if (!reg || reg->pcmFrames < 4) {
+            v.active = false;
+            return;
+        }
+        v.guitarRegion = reg;
+        const double semi = (static_cast<double>(soundNote) - static_cast<double>(reg->rootNote)) +
+                            static_cast<double>(reg->tuneCents) * 0.01;
+        const double srScale = static_cast<double>(gbank->sampleRate()) / static_cast<double>(mSampleRate);
+        v.guitarBaseStep = std::pow(2.0, semi / 12.0) * srScale;
+        v.guitarPos = 0.0;
+        // Musical velocity curve (expressive dynamics without burying quiet notes)
+        const float velGain = 0.30f + 0.70f * std::pow(v.velocity, 0.85f);
+        v.guitarGain = reg->gainLinear * velGain * 0.62f;
+    } else if (source == kSrcReleaseNoise && gbank) {
+        const GuitarRegion* reg = gbank->findRegion(guitarBankId, GuitarBank::kArticRelease,
+                                                    soundNote, 96, mRrCounter++);
+        if (!reg || reg->articulation != GuitarBank::kArticRelease || reg->pcmFrames < 4) {
+            v.active = false;
+            return;
+        }
+        v.guitarRegion = reg;
+        const double srScale = static_cast<double>(gbank->sampleRate()) / static_cast<double>(mSampleRate);
+        v.guitarBaseStep = srScale;
+        v.guitarPos = 0.0;
+        v.guitarGain = reg->gainLinear * v.velocity * 0.28f;
+    } else if (source == kSrcGuitar) {
         initGuitarString(v, v.baseFreq, v.velocity, bright, muteAmt);
     } else if (source == kSrcBass) {
-        initGuitarString(v, midiToFreq(static_cast<float>(std::clamp<int>(note - 12, 24, 67))),
+        initGuitarString(v, midiToFreq(static_cast<float>(std::clamp<int>(soundNote - 12, 24, 67))),
                          v.velocity, bright * 0.65f, muteAmt * 0.5f);
     } else if (source == kSrcChromaticSample && sset && sset->chromatic.frames > 0) {
         const auto& sl = sset->chromatic;
         const float root = getParam(kInstSampleRoot);
-        const float semi = (static_cast<float>(note) - root) + sl.fineTuneCents * 0.01f;
+        const float semi = (static_cast<float>(soundNote) - root) + sl.fineTuneCents * 0.01f;
         v.sampleStep = std::pow(2.0, semi / 12.0);
         v.sampleReverse = (getParam(kInstSampleReverse) >= 0.5f) || sl.reverse;
         v.sampleLoop = (getParam(kInstSampleLoop) >= 0.5f) || sl.loop;
@@ -395,19 +478,30 @@ void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t note, float velo
     } else if (source == kSrcDrum) {
         v.drumNoiseEnv = 1.0f;
         switch (padIdx) {
-            case 0: v.drumPitch = 148.0f; break; // Kick
-            case 1: v.drumPitch = 210.0f; break; // Snare
-            case 2: v.drumPitch = 520.0f; break; // Closed hat
-            case 3: v.drumPitch = 520.0f; break; // Open hat
-            case 4: v.drumPitch = 128.0f; break; // Low tom
-            case 5: v.drumPitch = 188.0f; break; // High tom
-            case 6: v.drumPitch = 390.0f; break; // Crash
-            default: v.drumPitch = 460.0f; break; // Ride
+            case 0: v.drumPitch = 148.0f; break;
+            case 1: v.drumPitch = 210.0f; break;
+            case 2: v.drumPitch = 520.0f; break;
+            case 3: v.drumPitch = 520.0f; break;
+            case 4: v.drumPitch = 128.0f; break;
+            case 5: v.drumPitch = 188.0f; break;
+            case 6: v.drumPitch = 390.0f; break;
+            default: v.drumPitch = 460.0f; break;
         }
     }
 }
 
-void ShoegazeSynth::triggerNoteOn(uint8_t channel, uint8_t note, float velocity) {
+void ShoegazeSynth::triggerReleaseNoise(const Voice& releasedVoice) {
+    if (releasedVoice.age < mSampleRate / 12) return; // skip on ultra-short staccato notes
+    const float decayAtten = std::exp(-static_cast<float>(releasedVoice.age) * mInvRate * 0.45f);
+    if (decayAtten < 0.08f) return;
+    triggerSingleVoice(releasedVoice.sourceChannel, releasedVoice.sourceNote, releasedVoice.note,
+                       releasedVoice.velocity * decayAtten, kSrcReleaseNoise,
+                       releasedVoice.stringIdx, 0, releasedVoice.pan, 0,
+                       releasedVoice.fromSequence, releasedVoice.guitarBankId,
+                       GuitarBank::kArticRelease);
+}
+
+void ShoegazeSynth::triggerNoteOn(uint8_t channel, uint8_t note, float velocity, bool fromSequence) {
     const int patch = static_cast<int>(std::lround(getParam(kInstPatch)));
     const InstrumentSampleSet* sset = mSamples.load(std::memory_order_acquire);
 
@@ -415,105 +509,148 @@ void ShoegazeSynth::triggerNoteOn(uint8_t channel, uint8_t note, float velocity)
     const bool isPadChannel = (channel == 9) || (patch == kPatchRoomKit);
     if (isPadChannel && note >= 36 && note <= 51) {
         const uint8_t padIdx = static_cast<uint8_t>(note - 36);
-        // If user bound a custom WAV slice to this pad slot, play it directly!
         if (sset && sset->pads[padIdx].frames > 0) {
-            triggerSingleVoice(channel, note, velocity, kSrcUserPad, 0, 0, 0.0f, padIdx);
+            triggerSingleVoice(channel, note, note, velocity, kSrcUserPad, 0, 0, 0.0f, padIdx, fromSequence);
             return;
         }
         if (padIdx < 8) {
             const float drumPan[8] = {0.0f, -0.08f, -0.32f, -0.30f, -0.22f, 0.22f, -0.45f, 0.42f};
-            triggerSingleVoice(channel, note, velocity, kSrcDrum, 0, 0, drumPan[padIdx], padIdx);
+            triggerSingleVoice(channel, note, note, velocity, kSrcDrum, 0, 0, drumPan[padIdx], padIdx, fromSequence);
         } else {
-            // Bank B shoegaze texture pads (8..15)
             const float texPan = (padIdx % 2 == 0) ? -0.28f : 0.28f;
-            triggerSingleVoice(channel, note, velocity, kSrcTexturePad, 0, 0, texPan, padIdx);
+            triggerSingleVoice(channel, note, note, velocity, kSrcTexturePad, 0, 0, texPan, padIdx, fromSequence);
         }
         return;
     }
 
-    // Standard keyboard patches
+    // Non-guitar instrument patches (preserved untouched!)
     if (patch == kPatchAnchorBass) {
-        triggerSingleVoice(channel, note, velocity, kSrcBass, 0, 0, 0.0f);
+        triggerSingleVoice(channel, note, note, velocity, kSrcBass, 0, 0, 0.0f, 0, fromSequence);
         return;
     }
     if (patch == kPatchQuietBridge) {
-        triggerSingleVoice(channel, note, velocity, kSrcEpiano, 0, 0, -0.10f);
-        // Subtle companion low pad leaving vocal space open
-        triggerSingleVoice(channel, static_cast<uint8_t>(std::max(36, note - 12)),
-                           velocity * 0.45f, kSrcPad, 1, 0, 0.14f);
+        triggerSingleVoice(channel, note, note, velocity, kSrcEpiano, 0, 0, -0.10f, 0, fromSequence);
+        triggerSingleVoice(channel, note, static_cast<uint8_t>(std::max(36, note - 12)),
+                           velocity * 0.45f, kSrcPad, 1, 0, 0.14f, 0, fromSequence);
         return;
     }
     if (patch == kPatchVocalHaze) {
         if (sset && sset->chromatic.frames > 0) {
-            triggerSingleVoice(channel, note, velocity, kSrcChromaticSample, 0, 0, 0.0f);
+            triggerSingleVoice(channel, note, note, velocity, kSrcChromaticSample, 0, 0, 0.0f, 0, fromSequence);
         } else {
-            // Built-in shoegaze haze pad fallback until user binds a vocal clip
-            triggerSingleVoice(channel, note, velocity, kSrcPad, 0, 0, 0.0f);
+            triggerSingleVoice(channel, note, note, velocity, kSrcPad, 0, 0, 0.0f, 0, fromSequence);
         }
         return;
     }
 
-    // Guitar patches: Glass Strum, Glide Guitar, Reverse Bloom, Wall of Guitars
+    // ---- Four Electric Guitar Presets (Sampled default; Legacy Waveguide only for old v0.14.0 tracks) ----
+    const bool useLegacyWaveguide = getParam(kInstGuitarEngine) >= 0.5f;
+    const uint8_t voiceSrc = useLegacyWaveguide ? kSrcGuitar : kSrcSampledGuitar;
+
+    const int articParam = static_cast<int>(std::lround(getParam(kInstArticulation)));
+    const bool mutedArtic = (articParam == 1) || (getParam(kInstMuteAttack) >= 0.48f);
+    const uint8_t artic = mutedArtic ? GuitarBank::kArticMuted : GuitarBank::kArticSustain;
+
+    // Choose bank per patch:
+    //   Glass Strum / Glide Guitar / Reverse Bloom -> Shinyguitar Direct Pickup (or Green Gretsch for muted)
+    //   Wall of Guitars -> Dual genuinely distinct real guitars: Green Gretsch (L) + Black Hofner (R)!
+    const bool dualTakeWall = (!useLegacyWaveguide && patch == kPatchWallOfGuitars);
+    const uint8_t primaryBank = (mutedArtic && !dualTakeWall)
+                                        ? GuitarBank::kBankGreenGretsch
+                                        : GuitarBank::kBankShinyPickup;
+
     const int voicing = static_cast<int>(std::lround(getParam(kInstGuitarVoicing)));
     const float spreadMs = std::clamp(getParam(kInstStrumSpreadMs), 0.0f, 90.0f);
     const int strumDirMode = static_cast<int>(std::lround(getParam(kInstStrumDir)));
     const bool upStrum = (strumDirMode == 1) || (strumDirMode == 2 && (mStrumToggle & 1));
     ++mStrumToggle;
 
+    auto emitGuitarPitch = [&](uint8_t soundPitch, float vel, uint8_t strIdx, int baseDelay, float basePan) {
+        if (dualTakeWall) {
+            const float width = std::clamp(getParam(kInstWallWidth), 0.15f, 1.0f);
+            const float spreadPan = 0.62f * width;
+            // Take L: Green Gretsch Anniversary
+            triggerSingleVoice(channel, note, soundPitch, vel * 0.58f, voiceSrc,
+                               strIdx, baseDelay, std::clamp(basePan - spreadPan, -0.85f, 0.85f),
+                               0, fromSequence, GuitarBank::kBankGreenGretsch, artic);
+            // Take R: Black Hofner Club (distinct guitar, distinct RR, subtle deterministic 4..7ms human take offset)
+            const int takeOffset = static_cast<int>(std::lround((0.0045f + 0.0025f * std::fabs(nextRandSigned(mStrumRng))) * mSampleRate));
+            triggerSingleVoice(channel, note, soundPitch, vel * 0.56f, voiceSrc,
+                               static_cast<uint8_t>((strIdx + 3) % 6), baseDelay + takeOffset,
+                               std::clamp(basePan + spreadPan, -0.85f, 0.85f),
+                               0, fromSequence, GuitarBank::kBankBlackHofner, artic);
+        } else {
+            triggerSingleVoice(channel, note, soundPitch, vel, voiceSrc,
+                               strIdx, baseDelay, basePan, 0, fromSequence, primaryBank, artic);
+        }
+    };
+
     if (voicing == 0) {
         // Exact Keyboard mode
-        triggerSingleVoice(channel, note, velocity, kSrcGuitar, static_cast<uint8_t>(note % 6), 0, 0.0f);
+        emitGuitarPitch(note, velocity, static_cast<uint8_t>(note % 6), 0, 0.0f);
         return;
     }
 
     if (voicing == 2) {
-        // One-key shoegaze chord shapes (sus2 / maj9 / sus4 / 5th) across virtual strings
-        const int shapeIdx = note % 4;
-        const int base = std::clamp<int>(note, 40, 64);
+        // NôS One-Key Chord mode with selectable chord shape & inversion
+        const int shapeParam = static_cast<int>(std::lround(getParam(kInstChordShape)));
+        const int shapeIdx = (shapeParam >= 1 && shapeParam <= 5) ? (shapeParam - 1) : (note % 4);
+        const int inv = std::clamp(static_cast<int>(std::lround(getParam(kInstChordInversion))), 0, 2);
+        const int base = std::clamp<int>(note, 38, 64);
         const int spreadSamples = static_cast<int>(std::lround(spreadMs * 0.001f * mSampleRate));
+        int pitches[4];
         for (int s = 0; s < 4; ++s) {
-            const int chordNote = std::clamp(base + kShoegazeChordOffsets[shapeIdx][s], 40, 84);
+            int p = base + kChordShapes[shapeIdx][s];
+            if (s < inv) p += 12;
+            pitches[s] = std::clamp(p, 36, 86);
+        }
+        std::sort(pitches, pitches + 4);
+        for (int s = 0; s < 4; ++s) {
             const int orderIdx = upStrum ? (3 - s) : s;
-            const float jitter = nextRandSigned(mStrumRng) * 0.002f * mSampleRate;
+            const float jitter = nextRandSigned(mStrumRng) * 0.0018f * mSampleRate;
             const int delay = std::max(0, static_cast<int>(orderIdx * spreadSamples / 3.0f + jitter));
-            const float velVar = std::clamp(velocity * (0.90f + 0.14f * nextRandSigned(mStrumRng)), 0.08f, 1.0f);
-            const float pan = (s - 1.5f) * 0.12f;
-            triggerSingleVoice(channel, static_cast<uint8_t>(chordNote), velVar, kSrcGuitar,
-                               static_cast<uint8_t>(s + 1), delay, pan);
+            const float velVar = std::clamp(velocity * (0.90f + 0.12f * nextRandSigned(mStrumRng)), 0.08f, 1.0f);
+            const float pan = (s - 1.5f) * 0.10f;
+            emitGuitarPitch(static_cast<uint8_t>(pitches[s]), velVar, static_cast<uint8_t>(s + 1), delay, pan);
         }
         return;
     }
 
-    // Guitar 6-String Voicing mode: map compact 25-key input onto realistic guitar strings
+    // Guitar 6-String Voicing mode: preserve usable low register (down to Drop-A / C#2 = MIDI 37)
     int gNote = static_cast<int>(note);
-    if (gNote < 40) gNote += 12 * ((40 - gNote + 11) / 12);
+    if (gNote < 36) gNote += 12 * ((36 - gNote + 11) / 12);
     if (gNote > 84) gNote -= 12 * ((gNote - 84 + 11) / 12);
 
-    // Choose best virtual string (0..5) where pitch sits comfortably above open string.
     int bestString = 0;
     for (int s = 0; s < 6; ++s) {
         if (gNote >= kOpenStrings[s]) bestString = s;
     }
     const int spreadStep = static_cast<int>(std::lround((spreadMs / 5.0f) * 0.001f * mSampleRate));
     const int strumIndex = upStrum ? (5 - bestString) : bestString;
-    const float microJitter = std::abs(nextRandSigned(mStrumRng)) * 0.0015f * mSampleRate;
+    const float microJitter = std::fabs(nextRandSigned(mStrumRng)) * 0.0012f * mSampleRate;
     const int delay = std::max(0, strumIndex * spreadStep / 2 + static_cast<int>(microJitter));
-    const float pan = (bestString - 2.5f) * 0.08f;
-    triggerSingleVoice(channel, static_cast<uint8_t>(gNote), velocity, kSrcGuitar,
-                       static_cast<uint8_t>(bestString), delay, pan);
+    const float pan = (bestString - 2.5f) * 0.06f;
+    emitGuitarPitch(static_cast<uint8_t>(gNote), velocity, static_cast<uint8_t>(bestString), delay, pan);
 }
 
 void ShoegazeSynth::triggerNoteOff(uint8_t channel, uint8_t note) {
+    // CRITICAL v0.15.0 FIX:
+    // Match against sourceNote & sourceChannel (NEVER channel==0 wildcard, NEVER transposed v.note)
+    // so shared chord tones and octave-remapped voices release cleanly and independently!
     for (auto& v : mVoices) {
-        if (!v.active) continue;
-        if (v.note == note && (v.channel == channel || channel == 0)) {
-            if (v.source == kSrcDrum) continue;  // drums are one-shot
+        if (!v.active || v.released) continue;
+        if (v.source == kSrcReleaseNoise) continue;
+        if (v.sourceNote == note && v.sourceChannel == channel) {
+            if (v.source == kSrcDrum) continue;
             if (v.source == kSrcUserPad && !v.sampleGated) continue;
             if (mSustainDown) {
                 v.sustained = true;
             } else {
                 v.released = true;
                 v.envStage = 3.0f;
+                if (v.source == kSrcSampledGuitar) {
+                    triggerReleaseNoise(v);
+                }
             }
         }
     }
@@ -530,32 +667,23 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
 
     ++v.age;
     const InstrumentSampleSet* sset = mSamples.load(std::memory_order_acquire);
+    const GuitarBank* gbank = activeGuitarBank();
     const float attackSec = std::clamp(getParam(kInstAttackMs), 1.0f, 2000.0f) * 0.001f;
     const float decaySec = std::clamp(getParam(kInstDecayMs), 20.0f, 4000.0f) * 0.001f;
     const float sustainLvl = std::clamp(getParam(kInstSustain), 0.05f, 1.0f);
     const float releaseSec = std::clamp(getParam(kInstReleaseMs), 15.0f, 4000.0f) * 0.001f;
 
-    // Envelope update
-    if (v.source != kSrcGuitar && v.source != kSrcDrum && v.source != kSrcUserPad) {
+    if (v.source != kSrcGuitar && v.source != kSrcSampledGuitar && v.source != kSrcReleaseNoise &&
+        v.source != kSrcDrum && v.source != kSrcUserPad) {
         if (v.envStage < 0.5f) {
             v.env += 1.0f / std::max(1.0f, attackSec * mSampleRate);
-            if (v.env >= 1.0f) {
-                v.env = 1.0f;
-                v.envStage = 1.0f;
-            }
+            if (v.env >= 1.0f) { v.env = 1.0f; v.envStage = 1.0f; }
         } else if (v.envStage < 1.5f) {
             v.env -= (1.0f - sustainLvl) / std::max(1.0f, decaySec * mSampleRate);
-            if (v.env <= sustainLvl) {
-                v.env = sustainLvl;
-                v.envStage = 2.0f;
-            }
+            if (v.env <= sustainLvl) { v.env = sustainLvl; v.envStage = 2.0f; }
         } else if (v.envStage > 2.5f) {
             v.env *= std::exp(-4.6f / std::max(1.0f, releaseSec * mSampleRate));
-            if (v.env < 1e-4f) {
-                v.active = false;
-                l = r = 0.0f;
-                return;
-            }
+            if (v.env < 1e-4f) { v.active = false; l = r = 0.0f; return; }
         }
     }
 
@@ -563,9 +691,90 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
     const float pressMod = std::max(v.polyPressure, mChanPressure);
 
     switch (v.source) {
+        case kSrcSampledGuitar:
+        case kSrcReleaseNoise: {
+            const GuitarRegion* reg = v.guitarRegion;
+            if (!gbank || !reg || reg->pcmFrames < 2 ||
+                static_cast<size_t>(reg->pcmOffset + reg->pcmFrames) > gbank->pcmSize()) {
+                v.active = false;
+                l = r = 0.0f;
+                return;
+            }
+            const int16_t* pcm = gbank->pcmData() + reg->pcmOffset;
+            const double N = static_cast<double>(reg->pcmFrames);
+            // Continuous pitch bend without retriggering attack!
+            const double step = (v.source == kSrcReleaseNoise)
+                                        ? v.guitarBaseStep
+                                        : (v.guitarBaseStep * static_cast<double>(pitchRatio));
+            if (v.guitarPos >= N - 1.0) {
+                if (v.source == kSrcSampledGuitar && reg->loopEnd > reg->loopStart && !v.released) {
+                    const double loopLen = static_cast<double>(reg->loopEnd - reg->loopStart);
+                    while (v.guitarPos >= static_cast<double>(reg->loopEnd)) v.guitarPos -= loopLen;
+                } else {
+                    v.active = false;
+                    l = r = 0.0f;
+                    return;
+                }
+            }
+            // Seamless sustain loop wrap while held
+            if (v.source == kSrcSampledGuitar && reg->loopEnd > reg->loopStart && !v.released &&
+                v.guitarPos >= static_cast<double>(reg->loopEnd)) {
+                const double loopLen = static_cast<double>(reg->loopEnd - reg->loopStart);
+                while (v.guitarPos >= static_cast<double>(reg->loopEnd)) v.guitarPos -= loopLen;
+            }
+
+            // 4-point Hermite interpolation for clean continuous pitch-wheel glide
+            const int64_t i1 = std::clamp<int64_t>(static_cast<int64_t>(v.guitarPos), 0, static_cast<int64_t>(reg->pcmFrames) - 2);
+            const int64_t i0 = std::max<int64_t>(0, i1 - 1);
+            const int64_t i2 = std::min<int64_t>(static_cast<int64_t>(reg->pcmFrames) - 1, i1 + 1);
+            const int64_t i3 = std::min<int64_t>(static_cast<int64_t>(reg->pcmFrames) - 1, i1 + 2);
+            const float f = static_cast<float>(v.guitarPos - static_cast<double>(i1));
+            constexpr float inv32768 = 1.0f / 32768.0f;
+            const float y0 = pcm[i0] * inv32768;
+            const float y1 = pcm[i1] * inv32768;
+            const float y2 = pcm[i2] * inv32768;
+            const float y3 = pcm[i3] * inv32768;
+            const float c0 = y1;
+            const float c1 = 0.5f * (y2 - y0);
+            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+            float sig = ((c3 * f + c2) * f + c1) * f + c0;
+
+            // Gentle tone knob shaping on magnetic pickup (zero aliasing, preserves pick transient)
+            const float toneCut = 1800.0f + std::clamp(brightness + 0.15f * pressMod, 0.0f, 1.0f) * 9000.0f;
+            const float toneA = std::clamp(kTwoPi * toneCut * mInvRate / (1.0f + kTwoPi * toneCut * mInvRate), 0.08f, 0.96f);
+            v.guitarToneLp += toneA * (sig - v.guitarToneLp);
+            sig = v.guitarToneLp;
+
+            // Natural slow string energy decay during looped sustain, smooth palm-damp on release
+            if (v.source == kSrcSampledGuitar) {
+                if (!v.released) {
+                    const float holdDecay = (reg->articulation == GuitarBank::kArticMuted)
+                                                    ? 0.99975f
+                                                    : (0.99993f + 0.000045f * sustainLvl);
+                    v.env *= holdDecay;
+                    if (muteAmt > 0.05f && reg->articulation != GuitarBank::kArticMuted) {
+                        v.env *= (1.0f - muteAmt * 0.00028f);
+                    }
+                } else {
+                    const float relTau = std::max(0.035f, releaseSec * 0.35f);
+                    v.env *= std::exp(-4.6f / std::max(32.0f, relTau * mSampleRate));
+                }
+                if (v.env < 1e-4f) {
+                    v.active = false;
+                    l = r = 0.0f;
+                    return;
+                }
+            }
+
+            // Soft 1 ms attack anti-click guard
+            const float edge = (v.age < 32) ? (static_cast<float>(v.age) / 32.0f) : 1.0f;
+            sL = sR = sig * v.guitarGain * v.env * edge;
+            v.guitarPos += step;
+            break;
+        }
         case kSrcGuitar:
         case kSrcBass: {
-            // Fractional delay lookup for smooth tremolo-arm pitch bend!
             const float targetDelay = std::clamp(mSampleRate / (v.baseFreq * pitchRatio),
                                                  4.0f, static_cast<float>(kMaxStringLen - 3));
             float readPos = static_cast<float>(v.stringPos) - targetDelay;
@@ -575,12 +784,10 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             const float frac = readPos - std::floor(readPos);
             const float delayed = v.stringBuf[i0] + frac * (v.stringBuf[i1] - v.stringBuf[i0]);
 
-            // One-pole damping filter inside waveguide feedback loop
             const float dampAlpha = std::clamp(0.18f + 0.72f * v.stringBright + 0.15f * pressMod,
                                                0.10f, 0.94f);
             v.stringLp += dampAlpha * (delayed - v.stringLp);
 
-            // Sustained decay vs released palm-damping decay
             float fb = (v.source == kSrcBass) ? 0.9965f : (0.9945f + 0.0038f * sustainLvl);
             fb -= muteAmt * 0.025f;
             if (v.released) {
@@ -593,13 +800,11 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
 
             float sig = v.stringLp * v.env;
             if (v.source == kSrcBass) {
-                // Warm fundamental anchor reinforcement for bass
                 v.phase += v.baseFreq * 0.5f * pitchRatio * mInvRate;
                 if (v.phase >= 1.0f) v.phase -= 1.0f;
                 sig = sig * 0.65f + std::sin(kTwoPi * v.phase) * v.velocity * v.env * 0.48f *
                                             std::exp(-static_cast<float>(v.age) * mInvRate * 0.9f);
             }
-            // Subtle body resonance HPF to remove DC
             const float dc = sig - v.dcX + 0.995f * v.dcY;
             v.dcX = sig;
             v.dcY = dc;
@@ -678,8 +883,6 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             const float frac = static_cast<float>(v.samplePos - static_cast<double>(i0));
             float aL = slot->stereo[2 * i0] + frac * (slot->stereo[2 * (i0 + 1)] - slot->stereo[2 * i0]);
             float aR = slot->stereo[2 * i0 + 1] + frac * (slot->stereo[2 * (i0 + 1) + 1] - slot->stereo[2 * i0 + 1]);
-
-            // Crossfaded sustain loop edge smoothing (32-ms window at loop boundaries)
             if (v.sampleLoop && N > 128) {
                 const double loopStart = N * 0.15;
                 const double loopEnd = N * 0.85;
@@ -691,18 +894,11 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                     aR = aR * (1.0f - t) + slot->stereo[2 * j0 + 1] * t;
                 }
             }
-
             if (v.source == kSrcUserPad && v.released) {
                 v.env *= std::exp(-4.6f / std::max(64.0f, releaseSec * mSampleRate));
-                if (v.env < 1e-4f) {
-                    v.active = false;
-                    l = r = 0.0f;
-                    return;
-                }
+                if (v.env < 1e-4f) { v.active = false; l = r = 0.0f; return; }
             }
-            // Edge de-click on one-shot ends
-            float edge = 1.0f;
-            if (v.age < 64) edge = static_cast<float>(v.age) / 64.0f;
+            float edge = (v.age < 64) ? (static_cast<float>(v.age) / 64.0f) : 1.0f;
             const float g = slot->gain * v.velocity * v.env * edge * (1.0f + 0.35f * pressMod);
             sL = aL * g;
             sR = aR * g;
@@ -714,7 +910,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             const float noise = nextRandSigned(v.rng);
             float sig = 0.0f;
             switch (v.padIdx) {
-                case 0: {  // Kick
+                case 0: {
                     const float pitch = 46.0f + 115.0f * std::exp(-t * 36.0f);
                     v.phase += pitch * mInvRate;
                     if (v.phase >= 1.0f) v.phase -= 1.0f;
@@ -724,7 +920,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                     if (env < 1e-4f) v.active = false;
                     break;
                 }
-                case 1: {  // Snare
+                case 1: {
                     v.phase += (185.0f + 60.0f * std::exp(-t * 45.0f)) * mInvRate;
                     if (v.phase >= 1.0f) v.phase -= 1.0f;
                     const float body = std::sin(kTwoPi * v.phase) * std::exp(-t * 16.0f) * 0.55f;
@@ -734,8 +930,8 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                     if (t > 0.45f) v.active = false;
                     break;
                 }
-                case 2:   // Closed Hat
-                case 3: { // Open Hat
+                case 2:
+                case 3: {
                     const float decay = (v.padIdx == 2) ? 46.0f : 5.2f;
                     const float env = std::exp(-t * decay);
                     v.lpState += 0.55f * (noise - v.lpState);
@@ -749,8 +945,8 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                     if (env < 1e-4f) v.active = false;
                     break;
                 }
-                case 4:   // Low Tom
-                case 5: { // High Tom
+                case 4:
+                case 5: {
                     const float f0 = (v.padIdx == 4) ? 92.0f : 142.0f;
                     v.phase += (f0 + 48.0f * std::exp(-t * 28.0f)) * mInvRate;
                     if (v.phase >= 1.0f) v.phase -= 1.0f;
@@ -759,7 +955,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                     if (env < 1e-4f) v.active = false;
                     break;
                 }
-                default: { // Crash / Ride
+                default: {
                     const float decay = (v.padIdx == 6) ? 2.1f : 3.2f;
                     const float env = std::exp(-t * decay);
                     v.lpState += 0.35f * (noise - v.lpState);
@@ -779,11 +975,10 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             break;
         }
         case kSrcTexturePad: {
-            // Bank B shoegaze texture pads (padIdx 8..15)
             const float t = static_cast<float>(v.age) * mInvRate;
             const int tex = v.padIdx - 8;
             float sigL = 0.0f, sigR = 0.0f;
-            if (tex == 0) { // Reverse swell
+            if (tex == 0) {
                 const float dur = 0.65f;
                 const float env = (t < dur) ? (t / dur) * (t / dur) : std::exp(-(t - dur) * 24.0f);
                 v.phase += 220.0f * pitchRatio * mInvRate;
@@ -793,7 +988,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                 sigL = (std::sin(kTwoPi * v.phase) + 0.5f * std::sin(kTwoPi * v.phase2)) * env * 0.5f;
                 sigR = sigL * 0.92f;
                 if (t > dur + 0.25f) v.active = false;
-            } else if (tex == 1) { // Guitar wash chord burst
+            } else if (tex == 1) {
                 const float env = std::min(1.0f, t * 14.0f) * std::exp(-t * 1.4f);
                 v.phase += 196.0f * pitchRatio * mInvRate;
                 v.phase2 += 293.66f * pitchRatio * mInvRate;
@@ -804,7 +999,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                 sigL = std::tanh((2.0f * v.phase - 1.0f + 2.0f * v.phase2 - 1.0f) * 1.4f) * env * 0.36f;
                 sigR = std::tanh((2.0f * v.phase2 - 1.0f + 2.0f * v.phase3 - 1.0f) * 1.4f) * env * 0.36f;
                 if (env < 1e-4f) v.active = false;
-            } else if (tex == 2) { // Muted pluck
+            } else if (tex == 2) {
                 const float env = std::exp(-t * 22.0f);
                 const float n = nextRandSigned(v.rng);
                 v.lpState += 0.22f * (n - v.lpState);
@@ -812,7 +1007,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                 if (v.phase >= 1.0f) v.phase -= 1.0f;
                 sigL = sigR = (v.lpState * 0.7f + std::sin(kTwoPi * v.phase) * 0.4f) * env * 0.7f;
                 if (env < 1e-4f) v.active = false;
-            } else if (tex == 3) { // Cymbal swell
+            } else if (tex == 3) {
                 const float dur = 0.85f;
                 const float env = (t < dur) ? (t / dur) * (t / dur) : std::exp(-(t - dur) * 5.0f);
                 const float n = nextRandSigned(v.rng);
@@ -820,7 +1015,7 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
                 sigL = (n - v.lpState) * env * 0.45f;
                 sigR = -sigL * 0.85f;
                 if (t > dur + 0.9f) v.active = false;
-            } else { // Ambient drone / pitched texture / fallback for unbound user slice slots
+            } else {
                 const float f = (tex == 4) ? 110.0f : (tex == 5 ? 440.0f : 261.63f);
                 v.phase += f * pitchRatio * mInvRate;
                 v.phase2 += f * 1.503f * pitchRatio * mInvRate;
@@ -838,7 +1033,6 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
             break;
     }
 
-    // De-click voice steal fade
     if (v.stealFadeLeft > 0) {
         const float fade = static_cast<float>(v.stealFadeLeft) / std::max(1, mSampleRate / 250);
         sL *= fade;
@@ -846,79 +1040,314 @@ void ShoegazeSynth::renderVoiceSample(Voice& v, float pitchRatio, float brightne
         if (--v.stealFadeLeft == 0) v.active = false;
     }
 
-    // Constant-power voice pan
     const float ang = (v.pan + 1.0f) * 0.25f * kPi;
     l = sL * std::cos(ang);
     r = sR * std::sin(ang);
 }
 
-void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& outR) {
-    const int patch = static_cast<int>(std::lround(getParam(kInstPatch)));
+void ShoegazeSynth::processSampledGuitarEffects(float dryL, float dryR, float& outL, float& outR, int patch) {
+    const GuitarBank* gbank = activeGuitarBank();
     const float mod = mModWheelSmooth;
-    const float driveParam = std::clamp(getParam(kInstDrive) + mod * 0.62f, 0.0f, 1.0f);
-    const float cabTone = std::clamp(getParam(kInstCabTone) - mod * 0.14f, 0.08f, 0.98f);
-    const float chorusDepth = std::clamp(getParam(kInstChorusDepth) + mod * 0.18f, 0.0f, 1.0f);
-    const float chorusWet = std::clamp(getParam(kInstChorusWet) + mod * 0.16f, 0.0f, 1.0f);
-    const float delayFb = std::clamp(getParam(kInstDelayFeedback), 0.0f, 0.88f);
-    const float delayWet = std::clamp(getParam(kInstDelayWet) + mod * 0.15f, 0.0f, 1.0f);
-    const float revDecay = std::clamp(getParam(kInstReverbDecay) + mod * 0.22f, 0.0f, 0.97f);
-    const float revWet = std::clamp(getParam(kInstReverbWet) + mod * 0.34f, 0.0f, 1.0f);
-    const float washBlend = std::clamp(getParam(kInstWashBlend) + mod * 0.58f, 0.0f, 1.0f);
-    const bool reverbPreDrive = (getParam(kInstReverbPreDrive) >= 0.5f) || (mod > 0.35f && patch <= kPatchWallOfGuitars);
+    const float driveParam = std::clamp(getParam(kInstDrive) + mod * 0.28f, 0.0f, 1.0f);
+    const float cabTone = std::clamp(getParam(kInstCabTone) - mod * 0.12f, 0.08f, 0.98f);
+    const float chorusDepth = std::clamp(getParam(kInstChorusDepth) + mod * 0.10f, 0.0f, 1.0f);
+    const float chorusWet = std::clamp(getParam(kInstChorusWet) + mod * 0.10f, 0.0f, 1.0f);
+    const float delayFb = std::clamp(getParam(kInstDelayFeedback), 0.0f, 0.80f);
+    const float delayWet = std::clamp(getParam(kInstDelayWet) + mod * 0.08f, 0.0f, 1.0f);
+    const float revDecay = std::clamp(getParam(kInstReverbDecay) + mod * 0.16f, 0.0f, 0.94f);
+    const float revWet = std::clamp(getParam(kInstReverbWet) + mod * 0.28f, 0.0f, 1.0f);
+    const float washBlend = std::clamp(getParam(kInstWashBlend) + mod * 0.42f, 0.0f, 1.0f);
     const float vocalSpace = std::clamp(getParam(kInstVocalSpace), 0.0f, 1.0f);
-    const float wallWidth = (patch == kPatchWallOfGuitars) ? std::clamp(getParam(kInstWallWidth), 0.0f, 1.0f) : 0.0f;
+    const bool isWall = (patch == kPatchWallOfGuitars);
 
-    float sigL = dryL;
-    float sigR = dryR;
+    // Smooth crossfade targets (eliminates clicks & hard routing flip at mod > 0.35!)
+    const float preDriveTarget = std::clamp(getParam(kInstReverbPreDrive) + mod * 0.45f, 0.0f, 1.0f);
+    const float ampBypassTarget = getParam(kInstAmpBypass) >= 0.5f ? 1.0f : 0.0f;
+    const float ambBypassTarget = getParam(kInstAmbienceBypass) >= 0.5f ? 1.0f : 0.0f;
+    const float rampA = 1.0f / std::max(1.0f, 0.015f * mSampleRate);
+    mPreDriveMix += rampA * (preDriveTarget - mPreDriveMix);
+    mAmpBypassMix += rampA * (ampBypassTarget - mAmpBypassMix);
+    mAmbBypassMix += rampA * (ambBypassTarget - mAmbBypassMix);
 
-    // 1. Wall of Guitars dual-take articulation (seeded asymmetric micro-delay, mono-compatible)
-    if (wallWidth > 0.02f) {
-        mWallDelayL[mWallWrite] = sigL;
-        mWallDelayR[mWallWrite] = sigR;
-        const int tapL = (mWallWrite - std::clamp(mSampleRate / 180, 12, 900) + 1024) & 1023;
-        const int tapR = (mWallWrite - std::clamp(mSampleRate / 115, 16, 950) + 1024) & 1023;
-        mWallWrite = (mWallWrite + 1) & 1023;
-        const float take2L = mWallDelayL[tapL];
-        const float take2R = mWallDelayR[tapR];
-        // Blend original center + wide dual-articulated sides (preserves mono center energy)
-        sigL = sigL * (1.0f - 0.35f * wallWidth) + take2L * (0.48f * wallWidth);
-        sigR = sigR * (1.0f - 0.35f * wallWidth) + take2R * (0.48f * wallWidth);
+    // Configure licensed Darwin's Cat Cabinet IRs (Wall of Guitars uses complementary L/R cabs!)
+    if (gbank && gbank->irCount() > 0) {
+        const int baseIr = std::clamp(static_cast<int>(std::lround(getParam(kInstCabIr))),
+                                      0, gbank->irCount() - 1);
+        const int irL = isWall ? GuitarBank::kIrRock4x12Grit : baseIr;
+        const int irR = isWall ? GuitarBank::kIrRock2x12Tower : baseIr;
+        mCabIrL.setIr(gbank->getIr(irL), mSampleRate);
+        mCabIrR.setIr(gbank->getIr(irR), mSampleRate);
     }
 
-    // 2. Reverse Bloom / Zero-Lookahead Swell stage (for Reverse Bloom patch or high wash)
+    // Amp + Licensed Cabinet IR helper (Airwindows Drive/Density3 + clean 2x oversampled stage +
+    // Darwin's Cat 1024-tap Cabinet IR, NO double cab lowpass filtering!)
+    auto runAmpAndCab = [&](float inL, float inR, float& aL, float& aR) {
+        float xL = inL;
+        float xR = inR;
+        if (driveParam > 0.01f) {
+            // Stage 1: Airwindows Drive (L) & complementary Density3 + Drive (R for Wall of Guitars)
+            // Gain-compensated so sweeping Drive adds harmonic saturation without blowing up headroom.
+            const float preBoost = 0.72f + driveParam * 0.55f;
+            float tmpL = xL * preBoost;
+            float tmpR = xR * preBoost;
+            float dL = tmpL, dR = tmpR;
+            const double awDrive = std::clamp(0.14 + 0.62 * static_cast<double>(driveParam), 0.0, 0.85);
+            const double awHp = isWall ? 0.24 : 0.16;
+            const double awOut = 0.58 / (1.0 + 0.85 * static_cast<double>(driveParam));
+            mAwDriveL.process(&tmpL, &tmpR, &dL, &dR, 1, awDrive, awHp, awOut, 1.0);
+            if (isWall) {
+                float densInL = 0.0f, densInR = dR;
+                float densOutL = 0.0f, densOutR = dR;
+                mAwDensityR.process(&densInL, &densInR, &densOutL, &densOutR, 1,
+                                    0.28 + 0.28 * static_cast<double>(driveParam), 0.18, 0.72, 0.55);
+                dR = densOutR;
+            }
+            // Stage 2: Clean 2x oversampled soft amp saturation with STRICTLY SEPARATED dry midpoint!
+            const float prevInL = mDrivePrevInL;
+            const float prevInR = mDrivePrevInR;
+            mDrivePrevInL = dL;
+            mDrivePrevInR = dR;
+            const float stageDrive = driveParam * 0.45f;
+            if (getParam(kInstQualityMode) >= 0.5f) {
+                const float midL = 0.5f * (dL + prevInL);
+                const float midR = 0.5f * (dR + prevInR);
+                xL = 0.5f * (shapeFuzz(midL, stageDrive) + shapeFuzz(dL, stageDrive));
+                xR = 0.5f * (shapeFuzz(midR, stageDrive) + shapeFuzz(dR, stageDrive));
+            } else {
+                xL = shapeFuzz(dL, stageDrive);
+                xR = shapeFuzz(dR, stageDrive);
+            }
+        } else {
+            mDrivePrevInL = inL;
+            mDrivePrevInR = inR;
+        }
+
+        // Real Cabinet IR Convolution (Darwin's Cat 1024-tap zero-latency FFT convolver)
+        // Normalized to leave healthy musical headroom before the safety ceiling.
+        const float cabGain = isWall ? 0.44f : 0.48f;
+        if (mCabIrL.hasIr() && mCabIrR.hasIr()) {
+            aL = mCabIrL.processSample(xL) * cabGain;
+            aR = mCabIrR.processSample(xR) * cabGain;
+        } else {
+            aL = xL * cabGain;
+            aR = xR * cabGain;
+        }
+
+        // Dedicated post-cab DC blocker (ensures zero DC from asymmetric amp/IR stages)
+        const float dcL = aL - mDriveDcX1L + 0.996f * mDriveDcY1L;
+        mDriveDcX1L = aL;
+        mDriveDcY1L = dcL;
+        const float dcR = aR - mDriveDcX1R + 0.996f * mDriveDcY1R;
+        mDriveDcX1R = aR;
+        mDriveDcY1R = dcR;
+        aL = dcL;
+        aR = dcR;
+
+        // Gentle tone presence trim (3.5 kHz .. 11 kHz — subtle darkness trim, NOT a second cab filter)
+        const float fc = 3200.0f + cabTone * cabTone * 8200.0f;
+        const float a = std::clamp(kTwoPi * fc * mInvRate / (1.0f + kTwoPi * fc * mInvRate), 0.18f, 0.96f);
+        mToneLpL += a * (aL - mToneLpL);
+        mToneLpR += a * (aR - mToneLpR);
+        aL = mToneLpL;
+        aR = mToneLpR;
+    };
+
+    // 1. Subtle Stereo Chorus (pre-amp/ambience, restrained by default)
+    float chL = dryL, chR = dryR;
+    if (chorusWet > 0.01f && chorusDepth > 0.01f) {
+        mChorusL[mChorusWrite] = dryL;
+        mChorusR[mChorusWrite] = dryR;
+        const float lfoRate = (patch == kPatchGlideGuitar) ? 0.34f : 0.48f;
+        mChorusPhase += lfoRate * mInvRate;
+        if (mChorusPhase >= 1.0f) mChorusPhase -= 1.0f;
+        const float modL = std::sin(kTwoPi * mChorusPhase);
+        const float modR = std::sin(kTwoPi * mChorusPhase + 1.570796f);
+        const float baseMs = 8.5f;
+        const float spanMs = 3.8f * chorusDepth;
+        const float dSamplesL = std::clamp((baseMs + spanMs * modL) * 0.001f * mSampleRate, 4.0f, 3800.0f);
+        const float dSamplesR = std::clamp((baseMs + spanMs * modR) * 0.001f * mSampleRate, 4.0f, 3800.0f);
+        auto readCh = [&](const std::array<float, kChorusBufLen>& buf, float d) {
+            float p = static_cast<float>(mChorusWrite) - d;
+            while (p < 0.0f) p += kChorusBufLen;
+            const int i0 = static_cast<int>(p) & (kChorusBufLen - 1);
+            const int i1 = (i0 + 1) & (kChorusBufLen - 1);
+            return buf[i0] + (p - std::floor(p)) * (buf[i1] - buf[i0]);
+        };
+        const float wL = readCh(mChorusL, dSamplesL);
+        const float wR = readCh(mChorusR, dSamplesR);
+        mChorusWrite = (mChorusWrite + 1) & (kChorusBufLen - 1);
+        const float cw = chorusWet * (1.0f - mAmbBypassMix);
+        chL = dryL * (1.0f - 0.35f * cw) + wL * (0.45f * cw);
+        chR = dryR * (1.0f - 0.35f * cw) + wR * (0.45f * cw);
+    }
+
+    // 2. Reverse Bloom / Zero-Lookahead Swell (4 overlapping Hann grains -> zero rhythmic stutter!)
     float bloomL = 0.0f, bloomR = 0.0f;
     if (patch == kPatchReverseBloom) {
         const bool bufferedRev = getParam(kInstReverseMode) >= 0.5f;
         if (bufferedRev) {
             const int G = std::min(kReverseGrainLen, static_cast<int>(std::lround(0.180 * mSampleRate)));
             const int B = G * 2;
-            mRevGrainL[mRevGrainWrite] = sigL;
-            mRevGrainR[mRevGrainWrite] = sigR;
-            // Two overlapping Hann-windowed reverse readers offset by G/2
-            const int p1 = mRevGrainWrite % G;
-            const int p2 = (mRevGrainWrite + G / 2) % G;
-            const int r1 = (mRevGrainWrite - 2 * p1 + B) % B;
-            const int r2 = (mRevGrainWrite - 2 * p2 + B) % B;
-            const float w1 = 0.5f * (1.0f - std::cos(kTwoPi * static_cast<float>(p1) / G));
-            const float w2 = 0.5f * (1.0f - std::cos(kTwoPi * static_cast<float>(p2) / G));
-            bloomL = mRevGrainL[r1] * w1 + mRevGrainL[r2] * w2;
-            bloomR = mRevGrainR[r1] * w1 + mRevGrainR[r2] * w2;
+            mRevGrainL[mRevGrainWrite] = chL;
+            mRevGrainR[mRevGrainWrite] = chR;
+            // 4 overlapping Hann-windowed reverse grains offset by G/4:
+            // Sum of 4 Hann windows shifted by 1/4 period is identically 2.0 (zero stutter!).
+            float accL = 0.0f, accR = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                const int pk = (mRevGrainWrite + (k * G) / 4) % G;
+                const int rk = (mRevGrainWrite - 2 * pk + B) % B;
+                const float wk = 0.5f * (1.0f - std::cos(kTwoPi * static_cast<float>(pk) / static_cast<float>(G)));
+                accL += mRevGrainL[rk] * wk;
+                accR += mRevGrainR[rk] * wk;
+            }
+            bloomL = accL * 0.5f;
+            bloomR = accR * 0.5f;
             mRevGrainWrite = (mRevGrainWrite + 1) % B;
         } else {
-            // Zero-lookahead swell: smooth envelope raises wet bloom behind clean pick attack
-            const float lvl = std::max(std::fabs(sigL), std::fabs(sigR));
-            const float att = 1.0f / std::max(1.0f, 0.14f * mSampleRate);
-            const float rel = 1.0f / std::max(1.0f, 0.35f * mSampleRate);
+            // Playable zero-lookahead swell behind preserved dry onset
+            const float lvl = std::max(std::fabs(chL), std::fabs(chR));
+            const float att = 1.0f / std::max(1.0f, 0.22f * mSampleRate);
+            const float rel = 1.0f / std::max(1.0f, 0.45f * mSampleRate);
             mSwellEnv += (lvl > mSwellEnv ? att : rel) * (lvl - mSwellEnv);
-            const float sw = std::clamp(mSwellEnv * 3.5f, 0.0f, 1.0f);
-            bloomL = sigL * sw;
-            bloomR = sigR * sw;
+            const float sw = std::clamp(mSwellEnv * 2.8f, 0.0f, 1.0f);
+            bloomL = chL * sw * 0.85f;
+            bloomR = chR * sw * 0.85f;
         }
     }
 
-    // Helper lambda: Reverb tank (4 parallel damped combs + 2 series allpass)
+    // 3. Restrained Tempo-Synced Filtered Delay
+    float delOutL = 0.0f, delOutR = 0.0f;
+    if (delayWet > 0.01f || delayFb > 0.01f) {
+        const float beatSec = 60.0f / std::max(30.0f, mBpm);
+        const int dLenL = std::clamp(static_cast<int>(std::lround(beatSec * 0.75f * mSampleRate)),
+                                     64, kDelayBufLen - 2);
+        const int dLenR = std::clamp(static_cast<int>(std::lround(beatSec * 0.50f * mSampleRate)),
+                                     64, kDelayBufLen - 2);
+        const int rL = (mDelayWrite - dLenL + kDelayBufLen) % kDelayBufLen;
+        const int rR = (mDelayWrite - dLenR + kDelayBufLen) % kDelayBufLen;
+        delOutL = mDelayL[rL];
+        delOutR = mDelayR[rR];
+        mDelayLpL += 0.24f * (delOutL - mDelayLpL);
+        mDelayLpR += 0.24f * (delOutR - mDelayLpR);
+        mDelayL[mDelayWrite] = clampFinite(chL + mDelayLpR * delayFb * 0.85f, -1.8f, 1.8f);
+        mDelayR[mDelayWrite] = clampFinite(chR + mDelayLpL * delayFb * 0.85f, -1.8f, 1.8f);
+        mDelayWrite = (mDelayWrite + 1) % kDelayBufLen;
+    }
+
+    // 4. Proven Airwindows Galactic Diffuse Reverb + Smooth Continuous Pre/Post Drive Blend
+    // Compute Galactic diffuse wash from chorus + bloom + light delay feed.
+    const float revInL = chL + bloomL * 0.75f + delOutL * delayWet * 0.55f;
+    const float revInR = chR + bloomR * 0.75f + delOutR * delayWet * 0.55f;
+    float galL = 0.0f, galR = 0.0f;
+    // Map revDecay [0..1] -> Galactic Replace (lower replace = longer diffuse tail, 0.28..0.82 so tail always decays cleanly!)
+    const double galReplace = std::clamp(0.84 - 0.54 * static_cast<double>(revDecay), 0.26, 0.86);
+    const double galBright = std::clamp(0.28 + 0.44 * static_cast<double>(cabTone), 0.20, 0.78);
+    const double galDetune = (patch == kPatchGlideGuitar || patch == kPatchReverseBloom) ? 0.22 : 0.14;
+    const double galBigness = std::clamp(0.25 + 0.55 * static_cast<double>(revDecay), 0.20, 0.85);
+    mGalactic.process(&revInL, &revInR, &galL, &galR, 1,
+                      galReplace, galBright, galDetune, galBigness, 1.0, 1.0);
+
+    // Smoothly blend how much diffuse wash enters BEFORE the amp+cab vs AFTER the amp+cab
+    // (zero abrupt switch when sweeping Mod Wheel!).
+    const float ambActive = 1.0f - mAmbBypassMix;
+    const float preWashAmt = mPreDriveMix * revWet * ambActive * 0.55f;
+    const float postWashAmt = (1.0f - 0.55f * mPreDriveMix) * revWet * ambActive * 0.85f;
+
+    const float ampInL = chL + galL * preWashAmt + bloomL * (0.35f * mPreDriveMix * ambActive);
+    const float ampInR = chR + galR * preWashAmt + bloomR * (0.35f * mPreDriveMix * ambActive);
+
+    float ampL = 0.0f, ampR = 0.0f;
+    runAmpAndCab(ampInL, ampInR, ampL, ampR);
+
+    // Smooth true Amp+Cab bypass (lets user hear pure recorded guitar pickup!)
+    const float coreL = ampL * (1.0f - mAmpBypassMix) + dryL * mAmpBypassMix;
+    const float coreR = ampR * (1.0f - mAmpBypassMix) + dryR * mAmpBypassMix;
+
+    // Independent clean attack, driven amp, and diffuse return levels (no mix-pumping RMS comp!)
+    const float cleanAttackAmt = std::clamp((1.0f - washBlend) * 0.18f * (1.0f - driveParam * 0.65f), 0.0f, 0.22f);
+    float mixL = coreL * (1.0f - cleanAttackAmt) + dryL * cleanAttackAmt +
+                 (galL * postWashAmt + delOutL * delayWet * ambActive * 0.45f +
+                  bloomL * (0.45f * (1.0f - mPreDriveMix) * ambActive)) *
+                         (0.45f + 0.75f * washBlend);
+    float mixR = coreR * (1.0f - cleanAttackAmt) + dryR * cleanAttackAmt +
+                 (galR * postWashAmt + delOutR * delayWet * ambActive * 0.45f +
+                  bloomR * (0.45f * (1.0f - mPreDriveMix) * ambActive)) *
+                         (0.45f + 0.75f * washBlend);
+
+    // 5. Vocal-Space EQ (only when amp/FX not bypassed; carves gentle 2.2 kHz vocal pocket + 95 Hz HPF)
+    if (vocalSpace > 0.01f && mAmpBypassMix < 0.99f) {
+        const float vs = vocalSpace * (1.0f - mAmpBypassMix);
+        const float hpA = std::clamp(kTwoPi * 95.0f * mInvRate, 0.002f, 0.08f);
+        mVocalHpL += hpA * (mixL - mVocalHpL);
+        mVocalHpR += hpA * (mixR - mVocalHpR);
+        const float hpL = mixL - mVocalHpL * vs * 0.55f;
+        const float hpR = mixR - mVocalHpR * vs * 0.55f;
+
+        const float f = std::clamp(2.0f * std::sin(kPi * 2200.0f * mInvRate), 0.05f, 0.65f);
+        const float q = 0.72f;
+        const float bpL = mVocalBpL1 + f * (hpL - mVocalBpL2 - q * mVocalBpL1);
+        mVocalBpL2 += f * bpL;
+        mVocalBpL1 = bpL;
+        const float bpR = mVocalBpR1 + f * (hpR - mVocalBpR2 - q * mVocalBpR1);
+        mVocalBpR2 += f * bpR;
+        mVocalBpR1 = bpR;
+        mixL = hpL - bpL * (0.30f * vs);
+        mixR = hpR - bpR * (0.30f * vs);
+    }
+
+    // 6. Optional Level-Matched Audition (strict silence floor, bounded +/-9 dB, smooth gain)
+    if (getParam(kInstLevelMatch) >= 0.5f) {
+        const float dE = 0.5f * (dryL * dryL + dryR * dryR);
+        const float wE = 0.5f * (mixL * mixL + mixR * mixR);
+        const float envA = 1.0f / std::max(1.0f, 0.12f * mSampleRate);
+        mDryMatchE += envA * (dE - mDryMatchE);
+        mWetMatchE += envA * (wE - mWetMatchE);
+        // Only update gain compensation when both signals exceed -50 dBFS (never boost silence!)
+        float targetGain = mLevelMatchGain;
+        if (mDryMatchE > 1e-5f && mWetMatchE > 1e-5f) {
+            targetGain = std::clamp(std::sqrt(mDryMatchE / mWetMatchE), 0.35f, 2.82f);
+        }
+        mLevelMatchGain += (1.0f / std::max(1.0f, 0.08f * mSampleRate)) * (targetGain - mLevelMatchGain);
+        mixL *= mLevelMatchGain;
+        mixR *= mLevelMatchGain;
+    } else {
+        mLevelMatchGain += (1.0f / std::max(1.0f, 0.04f * mSampleRate)) * (1.0f - mLevelMatchGain);
+        mixL *= mLevelMatchGain;
+        mixR *= mLevelMatchGain;
+    }
+
+    // Transparent soft safety ceiling (unity below 0.90, smooth saturation only near full scale)
+    auto softLimit = [](float x) -> float {
+        if (!std::isfinite(x)) return 0.0f;
+        const float ax = std::fabs(x);
+        if (ax <= 0.88f) return x;
+        const float excess = ax - 0.88f;
+        const float limited = 0.88f + 0.11f * std::tanh(excess / 0.11f);
+        return x < 0.0f ? -limited : limited;
+    };
+    outL = softLimit(mixL);
+    outR = softLimit(mixR);
+}
+
+void ShoegazeSynth::processLegacyEffects(float dryL, float dryR, float& outL, float& outR, int patch) {
+    // Used ONLY for non-guitar patches (Bass, Quiet Bridge, Vocal Haze, Room Kit)
+    // and explicit legacy v0.14.0 guitar compat tracks (with dry/DC history fixed!).
+    const float mod = mModWheelSmooth;
+    const float driveParam = std::clamp(getParam(kInstDrive) + mod * 0.50f, 0.0f, 1.0f);
+    const float cabTone = std::clamp(getParam(kInstCabTone) - mod * 0.14f, 0.08f, 0.98f);
+    const float chorusDepth = std::clamp(getParam(kInstChorusDepth) + mod * 0.16f, 0.0f, 1.0f);
+    const float chorusWet = std::clamp(getParam(kInstChorusWet) + mod * 0.14f, 0.0f, 1.0f);
+    const float delayFb = std::clamp(getParam(kInstDelayFeedback), 0.0f, 0.85f);
+    const float delayWet = std::clamp(getParam(kInstDelayWet) + mod * 0.12f, 0.0f, 1.0f);
+    const float revDecay = std::clamp(getParam(kInstReverbDecay) + mod * 0.18f, 0.0f, 0.94f);
+    const float revWet = std::clamp(getParam(kInstReverbWet) + mod * 0.28f, 0.0f, 1.0f);
+    const float washBlend = std::clamp(getParam(kInstWashBlend) + mod * 0.45f, 0.0f, 1.0f);
+    const float vocalSpace = std::clamp(getParam(kInstVocalSpace), 0.0f, 1.0f);
+
+    float sigL = dryL, sigR = dryR;
+
     auto runReverb = [&](float inL, float inR, float& rL, float& rR) {
-        const float fb = std::clamp(0.42f + 0.52f * revDecay, 0.35f, 0.945f);
+        const float fb = std::clamp(0.42f + 0.50f * revDecay, 0.35f, 0.93f);
         const float damp = 0.32f + 0.45f * (1.0f - cabTone);
         const float scale = static_cast<float>(mSampleRate) / 48000.0f;
         float accL = 0.0f, accR = 0.0f;
@@ -938,7 +1367,6 @@ void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& o
         }
         accL *= 0.25f;
         accR *= 0.25f;
-
         const int ap1Len = std::clamp(static_cast<int>(kAp1Len48k * scale), 32, 1023);
         const int ap2Len = std::clamp(static_cast<int>(kAp2Len48k * scale), 32, 1023);
         const float b1L = mAp1L[mAp1Idx], b1R = mAp1R[mAp1Idx];
@@ -947,7 +1375,6 @@ void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& o
         const float o1L = b1L - accL * 0.5f;
         const float o1R = b1R - accR * 0.5f;
         if (++mAp1Idx >= ap1Len) mAp1Idx = 0;
-
         const float b2L = mAp2L[mAp2Idx], b2R = mAp2R[mAp2Idx];
         mAp2L[mAp2Idx] = o1L + b2L * 0.5f;
         mAp2R[mAp2Idx] = o1R + b2R * 0.5f;
@@ -956,13 +1383,16 @@ void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& o
         if (++mAp2Idx >= ap2Len) mAp2Idx = 0;
     };
 
-    // Helper lambda: Fuzz/Drive + 2-pole Cabinet Tone filter + DC blocker
+    // Fixed oversampling midpoint using separated mDrivePrevInL/R!
     auto runDriveCab = [&](float inL, float inR, float& dL, float& dR) {
+        const float prevInL = mDrivePrevInL;
+        const float prevInR = mDrivePrevInR;
+        mDrivePrevInL = inL;
+        mDrivePrevInR = inR;
         if (driveParam > 0.01f) {
             if (getParam(kInstQualityMode) >= 0.5f) {
-                // Lightweight 2x oversampled fuzz to curb aliasing on high chords
-                const float midL = 0.5f * (inL + mDriveDcX1L);
-                const float midR = 0.5f * (inR + mDriveDcX1R);
+                const float midL = 0.5f * (inL + prevInL);
+                const float midR = 0.5f * (inR + prevInR);
                 dL = 0.5f * (shapeFuzz(midL, driveParam) + shapeFuzz(inL, driveParam));
                 dR = 0.5f * (shapeFuzz(midR, driveParam) + shapeFuzz(inR, driveParam));
             } else {
@@ -981,33 +1411,24 @@ void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& o
             dL = inL;
             dR = inR;
         }
-        // 2-pole guitar cabinet lowpass tone (900 Hz .. 7500 Hz)
         const float fc = 900.0f + cabTone * cabTone * 6600.0f;
         const float a = std::clamp(kTwoPi * fc * mInvRate / (1.0f + kTwoPi * fc * mInvRate), 0.03f, 0.90f);
-        // Slightly different cab resonance L vs R for Wall of Guitars width
-        const float aR = std::clamp(a * (1.0f - 0.12f * wallWidth), 0.03f, 0.90f);
         mCabL1 += a * (dL - mCabL1);
         mCabL2 += a * (mCabL1 - mCabL2);
-        mCabR1 += aR * (dR - mCabR1);
-        mCabR2 += aR * (mCabR1 - mCabR2);
+        mCabR1 += a * (dR - mCabR1);
+        mCabR2 += a * (mCabR1 - mCabR2);
         dL = mCabL2;
         dR = mCabR2;
     };
 
-    // 3. Stereo Chorus
     float chL = sigL, chR = sigR;
     if (chorusWet > 0.01f && chorusDepth > 0.01f) {
         mChorusL[mChorusWrite] = sigL;
         mChorusR[mChorusWrite] = sigR;
-        const float lfoRate = (patch == kPatchGlideGuitar) ? 0.42f : 0.65f;
-        mChorusPhase += lfoRate * mInvRate;
+        mChorusPhase += 0.60f * mInvRate;
         if (mChorusPhase >= 1.0f) mChorusPhase -= 1.0f;
-        const float modL = std::sin(kTwoPi * mChorusPhase);
-        const float modR = std::sin(kTwoPi * mChorusPhase + 1.570796f);
-        const float baseMs = 9.0f;
-        const float spanMs = 5.5f * chorusDepth;
-        const float dSamplesL = std::clamp((baseMs + spanMs * modL) * 0.001f * mSampleRate, 4.0f, 3800.0f);
-        const float dSamplesR = std::clamp((baseMs + spanMs * modR) * 0.001f * mSampleRate, 4.0f, 3800.0f);
+        const float dSamplesL = std::clamp((9.0f + 5.0f * chorusDepth * std::sin(kTwoPi * mChorusPhase)) * 0.001f * mSampleRate, 4.0f, 3800.0f);
+        const float dSamplesR = std::clamp((9.0f + 5.0f * chorusDepth * std::sin(kTwoPi * mChorusPhase + 1.570796f)) * 0.001f * mSampleRate, 4.0f, 3800.0f);
         auto readCh = [&](const std::array<float, kChorusBufLen>& buf, float d) {
             float p = static_cast<float>(mChorusWrite) - d;
             while (p < 0.0f) p += kChorusBufLen;
@@ -1022,19 +1443,13 @@ void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& o
         chR = sigR * (1.0f - 0.5f * chorusWet) + wR * (0.65f * chorusWet);
     }
 
-    // 4. Tempo-synced filtered Stereo Delay (dotted-eighth L / quarter R)
     float delOutL = 0.0f, delOutR = 0.0f;
     if (delayWet > 0.01f || delayFb > 0.01f) {
         const float beatSec = 60.0f / std::max(30.0f, mBpm);
-        const int dLenL = std::clamp(static_cast<int>(std::lround(beatSec * 0.75f * mSampleRate)),
-                                     64, kDelayBufLen - 2);
-        const int dLenR = std::clamp(static_cast<int>(std::lround(beatSec * 0.50f * mSampleRate)),
-                                     64, kDelayBufLen - 2);
-        const int rL = (mDelayWrite - dLenL + kDelayBufLen) % kDelayBufLen;
-        const int rR = (mDelayWrite - dLenR + kDelayBufLen) % kDelayBufLen;
-        delOutL = mDelayL[rL];
-        delOutR = mDelayR[rR];
-        // Lowpass feedback damping for warm tape/shoegaze echoes
+        const int dLenL = std::clamp(static_cast<int>(std::lround(beatSec * 0.75f * mSampleRate)), 64, kDelayBufLen - 2);
+        const int dLenR = std::clamp(static_cast<int>(std::lround(beatSec * 0.50f * mSampleRate)), 64, kDelayBufLen - 2);
+        delOutL = mDelayL[(mDelayWrite - dLenL + kDelayBufLen) % kDelayBufLen];
+        delOutR = mDelayR[(mDelayWrite - dLenR + kDelayBufLen) % kDelayBufLen];
         mDelayLpL += 0.28f * (delOutL - mDelayLpL);
         mDelayLpR += 0.28f * (delOutR - mDelayLpR);
         mDelayL[mDelayWrite] = clampFinite(chL + mDelayLpR * delayFb, -2.0f, 2.0f);
@@ -1042,68 +1457,39 @@ void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& o
         mDelayWrite = (mDelayWrite + 1) % kDelayBufLen;
     }
 
-    // 5. Switchable Reverb-before-Drive vs Drive-before-Reverb + Loudness-Compensated Clean/Wash Blend
-    float wetL = 0.0f, wetR = 0.0f;
-    if (reverbPreDrive) {
-        // Authentic Shoegaze path: Chorus + Bloom + Reverb -> Fuzz/Drive -> Cab Tone
-        float rL = 0.0f, rR = 0.0f;
-        runReverb(chL + bloomL * 0.75f + delOutL * delayWet,
-                  chR + bloomR * 0.75f + delOutR * delayWet, rL, rR);
-        const float preL = chL * (1.0f - 0.5f * revWet) + rL * (0.95f * revWet) + bloomL * 0.65f;
-        const float preR = chR * (1.0f - 0.5f * revWet) + rR * (0.95f * revWet) + bloomR * 0.65f;
-        runDriveCab(preL, preR, wetL, wetR);
-    } else {
-        // Classic path: Drive -> Cab -> Chorus/Delay -> Reverb
-        float dL = 0.0f, dR = 0.0f;
-        runDriveCab(chL, chR, dL, dR);
-        float rL = 0.0f, rR = 0.0f;
-        runReverb(dL + delOutL * delayWet + bloomL * 0.5f,
-                  dR + delOutR * delayWet + bloomR * 0.5f, rL, rR);
-        wetL = dL + delOutL * delayWet * 0.65f + rL * revWet * 0.85f;
-        wetR = dR + delOutR * delayWet * 0.65f + rR * revWet * 0.85f;
-    }
+    float dL = 0.0f, dR = 0.0f;
+    runDriveCab(chL, chR, dL, dR);
+    float rL = 0.0f, rR = 0.0f;
+    runReverb(dL + delOutL * delayWet, dR + delOutR * delayWet, rL, rR);
+    float wetL = dL + delOutL * delayWet * 0.60f + rL * revWet * 0.85f;
+    float wetR = dR + delOutR * delayWet * 0.60f + rR * revWet * 0.85f;
+    float mixL = dryL * (1.0f - washBlend * 0.75f) + wetL * (0.35f + 0.65f * washBlend);
+    float mixR = dryR * (1.0f - washBlend * 0.75f) + wetR * (0.35f + 0.65f * washBlend);
 
-    // Track RMS gently for loudness-compensated clean-to-wash morphing (bounded +/-6 dB).
-    const float dryE = 0.5f * (dryL * dryL + dryR * dryR);
-    const float wetE = 0.5f * (wetL * wetL + wetR * wetR);
-    mDryRms += 0.0005f * (dryE - mDryRms);
-    mWetRms += 0.0005f * (wetE - mWetRms);
-    const float ratio = std::sqrt((mDryRms + 1e-4f) / (mWetRms + 1e-4f));
-    const float comp = std::clamp(ratio, 0.55f, 1.45f);
-    const float wetGain = 0.65f + 0.35f * comp;
-
-    const float wetMix = washBlend;
-    float mixL = dryL * (1.0f - washBlend * 0.82f) + wetL * wetMix * wetGain;
-    float mixR = dryR * (1.0f - washBlend * 0.82f) + wetR * wetMix * wetGain;
-
-    // 6. Switchable Vocal-Space EQ (carves 2.2 kHz vocal presence pocket + 110 Hz HPF on instrument only)
     if (vocalSpace > 0.01f && patch != kPatchAnchorBass) {
         const float hpA = std::clamp(kTwoPi * 110.0f * mInvRate, 0.002f, 0.1f);
         mVocalHpL += hpA * (mixL - mVocalHpL);
         mVocalHpR += hpA * (mixR - mVocalHpR);
-        const float hpL = mixL - mVocalHpL * vocalSpace * 0.65f;
-        const float hpR = mixR - mVocalHpR * vocalSpace * 0.65f;
-
-        // Simple resonant state-variable bandpass around 2.2 kHz subtracted to carve vocal pocket
-        const float f = std::clamp(2.0f * std::sin(kPi * 2200.0f * mInvRate), 0.05f, 0.65f);
-        const float q = 0.65f;
-        const float bpL = mVocalBpL1 + f * (hpL - mVocalBpL2 - q * mVocalBpL1);
-        mVocalBpL2 += f * bpL;
-        mVocalBpL1 = bpL;
-        const float bpR = mVocalBpR1 + f * (hpR - mVocalBpR2 - q * mVocalBpR1);
-        mVocalBpR2 += f * bpR;
-        mVocalBpR1 = bpR;
-        mixL = hpL - bpL * (0.38f * vocalSpace);
-        mixR = hpR - bpR * (0.38f * vocalSpace);
+        mixL -= mVocalHpL * vocalSpace * 0.55f;
+        mixR -= mVocalHpR * vocalSpace * 0.55f;
     }
 
-    // Soft safety ceiling so lush stacked chords + fuzz never clip harshly or emit NaN.
     outL = clampFinite(std::tanh(mixL * 0.92f) * 0.96f, -0.99f, 0.99f);
     outR = clampFinite(std::tanh(mixR * 0.92f) * 0.96f, -0.99f, 0.99f);
 }
 
+void ShoegazeSynth::processEffects(float dryL, float dryR, float& outL, float& outR) {
+    const int patch = static_cast<int>(std::lround(getParam(kInstPatch)));
+    const bool isGuitarPatch = (patch >= kPatchGlassStrum && patch <= kPatchWallOfGuitars);
+    const bool useLegacy = getParam(kInstGuitarEngine) >= 0.5f;
+    if (isGuitarPatch && !useLegacy) {
+        processSampledGuitarEffects(dryL, dryR, outL, outR, patch);
+    } else {
+        processLegacyEffects(dryL, dryR, outL, outR, patch);
+    }
+}
+
 void ShoegazeSynth::processSingleSample(float& outL, float& outR) {
-    // Smooth controller ramps (prevents zipper noise & smoothly returns tremolo dip to center)
     mPitchBendSmooth += 0.0045f * (mPitchBendTarget - mPitchBendSmooth);
     mModWheelSmooth += 0.0025f * (mModWheelTarget - mModWheelSmooth);
 
@@ -1143,7 +1529,7 @@ void ShoegazeSynth::render(float* outStereo, int frames, bool accumulate) {
 }
 
 void ShoegazeSynth::chaseSequenceState(const MidiSequence* seq, int64_t pos) {
-    allNotesOff();
+    releaseSequenceVoices();
     mPitchBendTarget = 0.0f;
     mPitchBendSmooth = 0.0f;
     mModWheelTarget = 0.0f;
@@ -1152,12 +1538,11 @@ void ShoegazeSynth::chaseSequenceState(const MidiSequence* seq, int64_t pos) {
     mSustainDown = false;
     if (!seq || seq->events.empty()) return;
 
-    // Walk up to `pos` applying non-note state (CC, pitch bend, sustain, pressure, param).
     for (const MidiEvent& ev : seq->events) {
         if (ev.frame > pos) break;
         if (ev.type == kMidiControlChange || ev.type == kMidiPitchBend ||
             ev.type == kMidiChannelPressure || ev.type == kMidiParamSet) {
-            handleEvent(ev);
+            handleEventInternal(ev, true);
         }
     }
     mPitchBendSmooth = mPitchBendTarget;
@@ -1179,8 +1564,8 @@ void ShoegazeSynth::renderScheduled(const MidiSequence* seq, int64_t pos, int fr
     if (wrapping) {
         const int head = static_cast<int>(loopEnd - pos);
         renderScheduled(seq, pos, head, outStereo, accumulate, -1, -1, seekJustHappened);
-        // Clean loop-boundary release so notes held across loop end never stick!
-        allNotesOff();
+        // Release ONLY sequence voices across loop wrap, preserving live held chords!
+        releaseSequenceVoices();
         chaseSequenceState(seq, loopStart);
         renderScheduled(seq, loopStart, frames - head, outStereo + 2 * head, accumulate, -1, -1, false);
         return;
@@ -1190,7 +1575,6 @@ void ShoegazeSynth::renderScheduled(const MidiSequence* seq, int64_t pos, int fr
         chaseSequenceState(seq, pos);
     }
 
-    // Binary search for first event >= pos
     const auto& evs = seq->events;
     auto it = std::lower_bound(evs.begin(), evs.end(), pos,
                                [](const MidiEvent& e, int64_t f) { return e.frame < f; });
@@ -1198,7 +1582,7 @@ void ShoegazeSynth::renderScheduled(const MidiSequence* seq, int64_t pos, int fr
     while (done < frames) {
         const int64_t curFrame = pos + done;
         while (it != evs.end() && it->frame <= curFrame) {
-            handleEvent(*it);
+            handleEventInternal(*it, true);
             ++it;
         }
         int nextSplit = frames;

@@ -2,6 +2,7 @@ package org.paw.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,21 +46,60 @@ internal fun MidiSetupPanel(
 
     Column(
         modifier
-            .background(Colors.surface)
-            .padding(10.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .background(Colors.surface),
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
-                Text("MIDI & AKAI MPK MINI IV SETUP", style = NameStyle.copy(fontWeight = FontWeight.Bold))
-                Text("Optional USB MIDI · never alters audio routing", style = DimStyle.copy(fontSize = 10.sp))
+        // Pinned header OUTSIDE scrolling content: reserves Panic + Close × hit space before measuring title!
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Colors.panel)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "MIDI & MPK mini IV Setup",
+                    style = NameStyle.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Text(
+                    "Optional USB MIDI · never alters audio routing",
+                    style = DimStyle.copy(fontSize = 10.sp),
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 KeyCap("Panic") { controller.panicInstruments() }
-                KeyCap("×") { ui.panel = null }
+                Box(
+                    Modifier
+                        .size(width = 36.dp, height = 30.dp)
+                        .semantics { contentDescription = "Close MIDI Setup" }
+                        .clip(shape)
+                        .background(Colors.raised)
+                        .border(1.dp, Colors.lineHi, shape)
+                        .clickable { ui.panel = null },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("×", style = NameStyle.copy(fontSize = 16.sp, color = Colors.text))
+                }
             }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.line))
+
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
 
         // Connected USB MIDI ports & 5 Akai Port Roles
         Column(
@@ -259,6 +301,7 @@ internal fun MidiSetupPanel(
                     }
                 }
             }
+        }
         }
     }
 }

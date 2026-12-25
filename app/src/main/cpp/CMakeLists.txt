@@ -11,6 +11,7 @@ add_library(paw-engine SHARED
         Peaks.cpp
         RtCheck.cpp
         Sampler.cpp
+        GuitarBank.cpp
         ShoegazeSynth.cpp
         Timeline.cpp
         WavFile.cpp

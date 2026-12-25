@@ -5,10 +5,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -31,16 +34,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -61,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import org.paw.app.PeakData
 import org.paw.app.SongController
 import org.paw.app.TRANSPORT_STOPPED
+import org.paw.app.midi.frameToTick
 import org.paw.app.model.INPUT_CH2
 import org.paw.app.model.INPUT_NONE
 import org.paw.app.model.INPUT_STEREO
@@ -257,24 +267,54 @@ private fun MidiClipsLaneOverlay(
     modifier: Modifier,
 ) {
     val song = controller.song
+    val currentTrack by rememberUpdatedState(track)
     Canvas(
-        modifier.clickable {
-            selectTrack(controller, ui, track.id)
-            controller.ensureMidiClip(track.id)
-            ui.mode = SongMode.PianoRoll
+        modifier.pointerInput(track.id) {
+            detectTapGestures(
+                onTap = { pos ->
+                    val frame = tl.frameAt(pos.x)
+                    val tick = song.frameToTick(frame)
+                    val hit = currentTrack.midiClips.firstOrNull { tick in it.startTick..it.endTick }
+                    selectTrack(controller, ui, currentTrack.id)
+                    if (hit != null) {
+                        controller.selectedMidiClip = currentTrack.id to hit.id
+                    }
+                    ui.openMidiEditor(currentTrack.id)
+                },
+                onDoubleTap = { pos ->
+                    val frame = tl.frameAt(pos.x)
+                    val tick = song.frameToTick(frame)
+                    val hit = currentTrack.midiClips.firstOrNull { tick in it.startTick..it.endTick }
+                    selectTrack(controller, ui, currentTrack.id)
+                    if (hit != null) controller.selectedMidiClip = currentTrack.id to hit.id
+                    if (ui.midiEditorTrackId == currentTrack.id && ui.midiEditorMaximized) {
+                        ui.midiEditorMaximized = false
+                    } else {
+                        ui.openMidiEditor(currentTrack.id, maximize = true)
+                    }
+                },
+            )
         },
     ) {
         val fpt = song.framesPerTick
+        val selMidi = controller.selectedMidiClip
         for (mc in track.midiClips) {
             val x0 = tl.pxOf(Math.round(mc.startTick * fpt))
             val x1 = tl.pxOf(Math.round(mc.endTick * fpt))
             if (x1 < 0f || x0 > size.width) continue
             val left = x0.coerceAtLeast(0f)
             val width = (x1 - left).coerceAtLeast(6f).coerceAtMost(size.width - left)
-            val fill = if (track.instrument?.frozen == true) androidx.compose.ui.graphics.Color(0xFF3A4E59).copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color(0xFF4F758C).copy(alpha = 0.45f)
+            val isSel = selMidi?.first == track.id && selMidi.second == mc.id
+            val fill = if (track.instrument?.frozen == true) androidx.compose.ui.graphics.Color(0xFF3A4E59).copy(alpha = 0.55f)
+            else if (isSel) androidx.compose.ui.graphics.Color(0xFF5D89A3).copy(alpha = 0.58f)
+            else androidx.compose.ui.graphics.Color(0xFF4F758C).copy(alpha = 0.42f)
             drawRect(fill, Offset(left, 3f), androidx.compose.ui.geometry.Size(width, (size.height - 6f).coerceAtLeast(4f)))
-            drawRect(Colors.accent.copy(alpha = 0.75f), Offset(left, 3f), androidx.compose.ui.geometry.Size(width, (size.height - 6f).coerceAtLeast(4f)), style = androidx.compose.ui.graphics.drawscope.Stroke(1.2f))
-            // Miniature note bars inside the MIDI clip
+            drawRect(
+                if (isSel) Colors.accent else Colors.accent.copy(alpha = 0.70f),
+                Offset(left, 3f),
+                androidx.compose.ui.geometry.Size(width, (size.height - 6f).coerceAtLeast(4f)),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(if (isSel) 1.8f else 1.1f),
+            )
             val notes = mc.effectiveNotes()
             if (notes.isNotEmpty()) {
                 val lo = notes.minOf { it.pitch }.coerceAtMost(48)
@@ -309,8 +349,26 @@ private fun RulerBlock(controller: SongController, ui: SongUi, tl: TimelineState
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Tool(org.paw.app.R.drawable.lc_plus, "New audio track", ink = Colors.text, size = 24.dp) { controller.addTrack() }
-            Tool(org.paw.app.R.drawable.lc_maximize_2, "Fit song", ink = Colors.text, size = 24.dp) {
+            Tool(org.paw.app.R.drawable.lc_plus, "New audio track", ink = Colors.text, size = 22.dp) { controller.addTrack() }
+            // One-tap Add Guitar -> immediately opens in-context live roll + miniature MPK!
+            Box(
+                Modifier
+                    .semantics { contentDescription = "Add Guitar track" }
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Colors.accentFill)
+                    .border(1.dp, Colors.accent.copy(alpha = 0.7f), RoundedCornerShape(2.dp))
+                    .clickable {
+                        val id = controller.addInstrumentTrack(org.paw.app.model.PATCH_GLASS_STRUM)
+                        selectTrack(controller, ui, id)
+                        ui.openMidiEditor(id)
+                    }
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("+Gtr", style = MonoStyle.copy(fontSize = 9.sp, color = Colors.accent), maxLines = 1)
+            }
+            Tool(org.paw.app.R.drawable.lc_maximize_2, "Fit song", ink = Colors.text, size = 22.dp) {
                 tl.fitTo(maxOf(controller.song.endFrame, FIT_MIN_SECONDS * controller.song.sampleRate))
             }
             if (wide) {
@@ -319,14 +377,14 @@ private fun RulerBlock(controller: SongController, ui: SongUi, tl: TimelineState
                         val active = ui.laneSize == idx
                         Box(
                             Modifier
-                                .size(18.dp, 20.dp)
+                                .size(16.dp, 20.dp)
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(if (active) Colors.accentFill else Colors.raised)
                                 .border(1.dp, if (active) Colors.accent else Colors.line, RoundedCornerShape(2.dp))
                                 .clickable { ui.laneSize = idx },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(lbl, style = MonoStyle.copy(fontSize = 9.sp, color = if (active) Colors.accent else Colors.dim))
+                            Text(lbl, style = MonoStyle.copy(fontSize = 8.5.sp, color = if (active) Colors.accent else Colors.dim))
                         }
                     }
                 }
@@ -371,8 +429,21 @@ private fun SnapButton(ui: SongUi, modifier: Modifier) {
     }
 }
 
+internal fun requestDeleteTrack(controller: SongController, ui: SongUi, track: Track) {
+    if (track.id == MASTER_TRACK_ID) return
+    val itemCount = track.clips.size + track.midiClips.size + track.samples.size
+    if (itemCount > 0) {
+        ui.confirmDeleteTrackId = track.id
+    } else {
+        if (controller.removeTrack(track.id) && ui.midiEditorTrackId == track.id) {
+            ui.closeMidiEditor()
+        }
+    }
+}
+
 // -------------------------------------------------------------- track header --
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackHeader(
     track: Track,
@@ -383,16 +454,17 @@ private fun TrackHeader(
     wide: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val beat = track.kind == TRACK_BEAT
+    val inst = track.kind == org.paw.app.model.TRACK_INSTRUMENT
     val open: (Boolean) -> Unit = { focusInput ->
         selectTrack(controller, ui, track.id)
-        if (track.kind == org.paw.app.model.TRACK_INSTRUMENT && !focusInput) {
-            ui.open(SongPanel.Instrument(track.id))
+        if (inst && !focusInput) {
+            ui.openMidiEditor(track.id)
         } else {
             ui.open(SongPanel.Inspector(track.id, focusInput = focusInput))
         }
     }
-    val beat = track.kind == TRACK_BEAT
-    val inst = track.kind == org.paw.app.model.TRACK_INSTRUMENT
     val tune = track.effects.firstOrNull { it.pluginId == TUNE }
     val fx = track.effects.filterNot { it.pluginId == TUNE }
     val trackIdx = controller.song.tracks.indexOfFirst { it.id == track.id } + 1
@@ -400,7 +472,25 @@ private fun TrackHeader(
     Row(
         modifier
             .background(if (selected) Colors.raised else Colors.panel)
-            .clickable { controller.tapTrack(ui, track.id) }
+            // DeX right-click opens track context menu with Delete Track
+            .pointerInput(track.id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                            menuOpen = true
+                            ev.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+            }
+            .combinedClickable(
+                onClick = {
+                    controller.tapTrack(ui, track.id)
+                    if (inst) ui.openMidiEditor(track.id)
+                },
+                onLongClick = { menuOpen = true },
+            )
             .drawBehind {
                 drawLine(Colors.line, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
             },
@@ -413,8 +503,8 @@ private fun TrackHeader(
                 .padding(horizontal = 5.dp, vertical = 3.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top row: track index + name + input/inst badge + inspector button
-            Row(Modifier.fillMaxWidth().height(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Top row: track index + name + automation + accessible overflow menu (⋮)
+            Row(Modifier.fillMaxWidth().height(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("%02d".format(trackIdx.coerceAtLeast(1)), style = MonoDimStyle.copy(fontSize = 9.sp, color = Colors.muted), maxLines = 1)
                 Text(
                     track.name,
@@ -425,15 +515,16 @@ private fun TrackHeader(
                 )
                 AutomationSwitch(controller, ui, track)
                 if (inst && wide) {
+                    val openNow = ui.midiEditorTrackId == track.id
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(2.dp))
-                            .background(Colors.accentFill)
-                            .border(1.dp, Colors.accent.copy(alpha = 0.6f), RoundedCornerShape(2.dp))
-                            .clickable { ui.open(SongPanel.Instrument(track.id)) }
+                            .background(if (openNow) Colors.accentFill else Colors.well)
+                            .border(1.dp, if (openNow) Colors.accent else Colors.line, RoundedCornerShape(2.dp))
+                            .clickable { ui.openMidiEditor(track.id) }
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     ) {
-                        Text(if (track.instrument?.frozen == true) "FRZ" else "INST", style = MonoStyle.copy(fontSize = 8.sp, color = Colors.accent))
+                        Text(if (track.instrument?.frozen == true) "FRZ" else "MIDI", style = MonoStyle.copy(fontSize = 8.sp, color = Colors.accent))
                     }
                 } else if (!beat && wide) {
                     Box(
@@ -447,9 +538,49 @@ private fun TrackHeader(
                         Text(inputBadge(track), style = MonoDimStyle.copy(fontSize = 8.sp))
                     }
                 }
+                // Accessible Track Overflow Menu (⋮) exposing Delete Track on every non-master track!
+                Box {
+                    Box(
+                        Modifier
+                            .size(18.dp, 18.dp)
+                            .semantics { contentDescription = "Track options ${track.name}" }
+                            .clip(RoundedCornerShape(2.dp))
+                            .clickable { menuOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("⋮", style = NameStyle.copy(fontSize = 12.sp, color = Colors.dim))
+                    }
+                    DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Colors.panel) {
+                        if (inst) {
+                            DropdownMenuItem(
+                                text = { Text("Open MIDI Editor", style = BodyStyle) },
+                                onClick = {
+                                    menuOpen = false
+                                    selectTrack(controller, ui, track.id)
+                                    ui.openMidiEditor(track.id)
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Track Inspector / FX", style = BodyStyle) },
+                            onClick = {
+                                menuOpen = false
+                                selectTrack(controller, ui, track.id)
+                                ui.open(SongPanel.Inspector(track.id))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete Track", style = BodyStyle.copy(color = Colors.red)) },
+                            onClick = {
+                                menuOpen = false
+                                requestDeleteTrack(controller, ui, track)
+                            },
+                        )
+                    }
+                }
             }
 
-            // Second row: always-visible compact R/I/M/S micro-switches + Tune / Rack / Roll
+            // Second row: always-visible compact R/I/M/S micro-switches + Tune / Editor / Takes
             Row(
                 Modifier.fillMaxWidth().height(20.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -467,21 +598,13 @@ private fun TrackHeader(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (inst) {
+                        val isOpen = ui.midiEditorTrackId == track.id
                         Text(
-                            "Rack",
-                            style = MonoStyle.copy(fontSize = 9.sp, color = Colors.accent),
+                            if (isOpen) "Editing" else "Edit",
+                            style = MonoStyle.copy(fontSize = 9.sp, color = if (isOpen) Colors.accent else Colors.text),
                             modifier = Modifier.clickable {
                                 selectTrack(controller, ui, track.id)
-                                ui.open(SongPanel.Instrument(track.id))
-                            },
-                        )
-                        Text(
-                            "Roll",
-                            style = MonoStyle.copy(fontSize = 9.sp, color = Colors.text),
-                            modifier = Modifier.clickable {
-                                selectTrack(controller, ui, track.id)
-                                controller.ensureMidiClip(track.id)
-                                ui.mode = SongMode.PianoRoll
+                                ui.openMidiEditor(track.id)
                             },
                         )
                     } else if (!beat && wide) {

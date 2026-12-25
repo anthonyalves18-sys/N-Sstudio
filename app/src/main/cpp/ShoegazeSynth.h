@@ -5,9 +5,19 @@
 #include <cstdint>
 #include <memory>
 
+#include "GuitarBank.h"
 #include "MidiTypes.h"
+#include "vendor/airwindows/AirwindowsDSP.h"
 
-// Native real-time-safe Shoegaze Instrument Synth & Sequencer.
+// Native real-time-safe NôS Studio Instrument Engine & Sequencer.
+//
+// v0.15.0 replaces the four synthetic guitar presets (Glass Strum, Glide Guitar,
+// Reverse Bloom, Wall of Guitars) with licensed recorded electric guitar
+// multisamples (Karoryfer Shinyguitar Pickup + Black & Green Guitars),
+// Airwindows Drive/Density3 amp saturation, zero-latency 1024-tap Darwin's Cat
+// cabinet IR convolution, and Airwindows Galactic diffuse reverb.
+// Legacy v0.14.0 waveguide playback is preserved strictly for older projects
+// tagged with kInstGuitarEngine == 1.
 //
 // Zero heap allocations, zero mutexes, zero I/O inside handleEvent() / render().
 // Identical instance code runs in both AudioEngine (live callback) and
@@ -33,11 +43,13 @@ public:
     void setParam(int index, float value);
     float getParam(int index) const;
     void setSampleSet(const InstrumentSampleSet* samples);
+    void setGuitarBank(const GuitarBank* bank);
 
     // Real-time event handling (called at exact sub-burst sample boundaries).
     void handleEvent(const MidiEvent& ev);
     void allNotesOff();
-    void panic();  // immediate voice release + clears FX delay/reverb/reverse tails
+    void releaseSequenceVoices();  // releases scheduled sequence voices without killing live held chords
+    void panic();                  // immediate voice release + clears FX delay/reverb/reverse tails
 
     // Renders `frames` stereo interleaved samples into `outStereo` (accumulating
     // when accumulate=true, overwriting when false). Strictly RT-safe.
@@ -61,7 +73,7 @@ public:
 
 private:
     enum VoiceSource : uint8_t {
-        kSrcGuitar = 0,
+        kSrcGuitar = 0,            // Legacy v0.14.0 waveguide (compat projects only)
         kSrcBass = 1,
         kSrcEpiano = 2,
         kSrcPad = 3,
@@ -69,22 +81,27 @@ private:
         kSrcDrum = 5,
         kSrcTexturePad = 6,
         kSrcUserPad = 7,
+        kSrcSampledGuitar = 8,     // v0.15.0 licensed electric guitar multisample
+        kSrcReleaseNoise = 9,      // v0.15.0 recorded string release transient
     };
 
     struct Voice {
         bool active = false;
         bool released = false;
         bool sustained = false;
-        uint8_t source = kSrcGuitar;
-        uint8_t note = 60;
-        uint8_t channel = 0;
-        uint8_t stringIdx = 0;    // 0..5 for guitar string allocation
-        uint8_t padIdx = 0;       // 0..15 for drum/pad voices
+        bool fromSequence = false;
+        uint8_t source = kSrcSampledGuitar;
+        uint8_t note = 60;           // sounding pitch
+        uint8_t sourceNote = 60;     // triggering key pitch (for exact Note-Off pairing!)
+        uint8_t channel = 0;         // sounding channel
+        uint8_t sourceChannel = 0;   // triggering channel (no ch 0 wildcard!)
+        uint8_t stringIdx = 0;       // 0..5 for guitar string allocation
+        uint8_t padIdx = 0;          // 0..15 for drum/pad voices
         uint8_t chokeGroup = 0;
         float velocity = 0.8f;
         float polyPressure = 0.0f;
         float env = 0.0f;
-        float envStage = 0.0f;    // 0=attack, 1=decay, 2=sustain, 3=release
+        float envStage = 0.0f;       // 0=attack, 1=decay, 2=sustain, 3=release
         float pan = 0.0f;
         float phase = 0.0f;
         float phase2 = 0.0f;
@@ -94,13 +111,21 @@ private:
         float hpState = 0.0f;
         float dcX = 0.0f;
         float dcY = 0.0f;
-        int delayCountdown = 0;   // strum spread delay in samples
+        int delayCountdown = 0;      // strum / dual-take spread delay in samples
         int stealFadeLeft = 0;
         int age = 0;
         uint64_t order = 0;
         uint32_t rng = 1;
 
-        // Karplus-Strong / waveguide state (preallocated, zero heap alloc)
+        // Sampled electric guitar playback state (zero heap alloc)
+        const GuitarRegion* guitarRegion = nullptr;
+        uint8_t guitarBankId = 0;
+        double guitarPos = 0.0;
+        double guitarBaseStep = 1.0;
+        float guitarGain = 1.0f;
+        float guitarToneLp = 0.0f;
+
+        // Legacy Karplus-Strong / Bass waveguide state (preallocated, zero heap alloc)
         std::array<float, kMaxStringLen> stringBuf{};
         int stringPos = 0;
         int stringLen = 100;
@@ -120,53 +145,75 @@ private:
         float drumNoiseEnv = 0.0f;
     };
 
-    // Deterministic SplitMix32 PRNG (seeded per track / gesture for exact parity)
     static float nextRandSigned(uint32_t& s);
+    const GuitarBank* activeGuitarBank() const;
 
-    void triggerNoteOn(uint8_t channel, uint8_t note, float velocity);
+    void handleEventInternal(const MidiEvent& ev, bool fromSequence);
+    void triggerNoteOn(uint8_t channel, uint8_t note, float velocity, bool fromSequence);
     void triggerNoteOff(uint8_t channel, uint8_t note);
-    void triggerSingleVoice(uint8_t channel, uint8_t note, float velocity,
+    void triggerSingleVoice(uint8_t channel, uint8_t sourceNote, uint8_t soundNote, float velocity,
                             uint8_t source, uint8_t stringIdx, int strumDelaySamples,
-                            float panOffset, uint8_t padIdx = 0);
+                            float panOffset, uint8_t padIdx, bool fromSequence,
+                            uint8_t guitarBankId = 0, uint8_t guitarArtic = 0);
+    void triggerReleaseNoise(const Voice& releasedVoice);
     int allocateVoice(uint8_t source, uint8_t stringIdx, uint8_t note, bool isGuitar);
     void initGuitarString(Voice& v, float freq, float velocity, float brightness, float muteAmt);
     void processSingleSample(float& outL, float& outR);
     void renderVoiceSample(Voice& v, float pitchRatio, float brightness, float muteAmt,
                            float& l, float& r);
     void processEffects(float dryL, float dryR, float& outL, float& outR);
+    void processSampledGuitarEffects(float dryL, float dryR, float& outL, float& outR, int patch);
+    void processLegacyEffects(float dryL, float dryR, float& outL, float& outR, int patch);
     void resetFxBuffers();
 
     // Parameters (atomic array for lock-free updates)
     std::array<std::atomic<float>, kInstParamCount> mParams{};
     std::atomic<uint32_t> mSeed{0x5EED140u};
     std::atomic<const InstrumentSampleSet*> mSamples{nullptr};
+    std::atomic<const GuitarBank*> mGuitarBankOverride{nullptr};
 
     int mSampleRate = 48000;
     float mInvRate = 1.0f / 48000.0f;
     float mBpm = 120.0f;
     uint64_t mVoiceOrder = 1;
     uint32_t mStrumRng = 0x5EED140u;
+    uint32_t mRrCounter = 0;
     int mStrumToggle = 0;
 
     // Live controller state (callback owned)
     bool mSustainDown = false;
     float mPitchBendTarget = 0.0f;  // -1..1
     float mPitchBendSmooth = 0.0f;
-    float mModWheelTarget = 0.0f;   // 0..1 (clean -> swelling distorted wash)
+    float mModWheelTarget = 0.0f;   // 0..1 (clean -> swelling filtered wash)
     float mModWheelSmooth = 0.0f;
     float mChanPressure = 0.0f;     // 0..1
     float mLastPeak = 0.0f;
 
+    // Smooth routing / bypass / level-match state
+    float mPreDriveMix = 0.0f;
+    float mAmpBypassMix = 0.0f;
+    float mAmbBypassMix = 0.0f;
+    float mLevelMatchGain = 1.0f;
+    float mDryMatchE = 0.0f;
+    float mWetMatchE = 0.0f;
+
     // Preallocated voice pool
     std::array<Voice, kMaxVoices> mVoices{};
 
-    // FX state (all fixed-size, zero heap allocations)
-    // Wall of Guitars dual-take micro-delay
+    // Proven v0.15.0 DSP cores (fixed storage, zero alloc in render)
+    CabinetIrConvolver mCabIrL;
+    CabinetIrConvolver mCabIrR;
+    airwindows::GalacticCore mGalactic;
+    airwindows::DriveCore mAwDriveL;
+    airwindows::DriveCore mAwDriveR;
+    airwindows::Density3Core mAwDensityR;
+
+    // Legacy / shared FX buffers (all fixed-size, zero heap allocations)
     std::array<float, 1024> mWallDelayL{};
     std::array<float, 1024> mWallDelayR{};
     int mWallWrite = 0;
 
-    // Buffered Reverse Bloom (dual overlapping Hann-windowed 180ms reverse grains)
+    // Buffered Reverse Bloom (4 overlapping Hann-windowed 180ms reverse grains -> zero stutter!)
     std::array<float, kReverseGrainLen * 2> mRevGrainL{};
     std::array<float, kReverseGrainLen * 2> mRevGrainR{};
     int mRevGrainWrite = 0;
@@ -185,7 +232,7 @@ private:
     float mDelayLpL = 0.0f;
     float mDelayLpR = 0.0f;
 
-    // 4-comb + 2-allpass Dark Hall / Shoegaze Bloom Reverb
+    // Legacy 4-comb + 2-allpass reverb (used only for non-guitar / legacy compat)
     static constexpr int kCombCount = 4;
     std::array<std::array<float, kRevBufLen>, kCombCount> mCombL{};
     std::array<std::array<float, kRevBufLen>, kCombCount> mCombR{};
@@ -196,16 +243,17 @@ private:
     std::array<float, 1024> mAp1L{}, mAp1R{}, mAp2L{}, mAp2R{};
     int mAp1Idx = 0, mAp2Idx = 0;
 
-    // Cabinet tone 2-pole filter & Vocal-space mid-carve biquad state
+    // Separated dry previous input vs DC-blocker history (fixes v0.14.0 unstable midpoint feedback!)
+    float mDrivePrevInL = 0.0f, mDrivePrevInR = 0.0f;
+    float mDriveDcX1L = 0.0f, mDriveDcY1L = 0.0f;
+    float mDriveDcX1R = 0.0f, mDriveDcY1R = 0.0f;
+    float mToneLpL = 0.0f, mToneLpR = 0.0f;
     float mCabL1 = 0.0f, mCabL2 = 0.0f;
     float mCabR1 = 0.0f, mCabR2 = 0.0f;
     float mVocalHpL = 0.0f, mVocalHpR = 0.0f;
     float mVocalBpL1 = 0.0f, mVocalBpL2 = 0.0f;
     float mVocalBpR1 = 0.0f, mVocalBpR2 = 0.0f;
-    float mDriveDcX1L = 0.0f, mDriveDcY1L = 0.0f;
-    float mDriveDcX1R = 0.0f, mDriveDcY1R = 0.0f;
     float mWetRms = 0.1f, mDryRms = 0.1f;
 
-    // Sequence playback cursor bookkeeping
     int64_t mLastSeqPos = -1;
 };

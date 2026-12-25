@@ -117,8 +117,14 @@ internal fun desktopKeys(
         when {
             it.key == Key.Spacebar -> c.playPause()
             it.key == Key.Escape && ui != null -> {
-                if (!ui.windows.closeFocused()) {
-                    if (ui.panel != null) ui.close() else c.selectedClip = null
+                when {
+                    ui.confirmDeleteTrackId != null -> ui.confirmDeleteTrackId = null
+                    ui.windows.closeFocused() -> Unit
+                    ui.panel != null -> ui.panel = null
+                    ui.midiInspectorTab != null -> ui.midiInspectorTab = null
+                    ui.midiEditorFloating -> ui.closeMidiEditor()
+                    c.selectedClip != null -> c.selectedClip = null
+                    ui.midiEditorTrackId != null -> ui.closeMidiEditor()
                 }
             }
             !it.isCtrlPressed && !it.isAltPressed -> when (it.key) {
@@ -137,7 +143,10 @@ internal fun desktopKeys(
                 Key.One -> ui?.let { u -> u.mode = SongMode.Tracks }
                 Key.Two -> ui?.let { u -> u.mode = SongMode.Mix }
                 Key.Three -> ui?.let { u -> u.mode = SongMode.Beats }
-                Key.Four -> ui?.let { u -> u.mode = SongMode.PianoRoll }
+                Key.Four -> ui?.let { u ->
+                    val instId = c.activeInstrumentTrack()?.id ?: c.addInstrumentTrack()
+                    u.openMidiEditor(instId)
+                }
                 Key.Equals, Key.NumPadAdd -> tl?.zoom(1.4f, tl.laneWidthPx / 2f)
                 Key.Minus, Key.NumPadSubtract -> tl?.zoom(1 / 1.4f, tl.laneWidthPx / 2f)
                 Key.Delete, Key.Backspace -> c.selectedClip?.let { (t, id) -> c.deleteClip(t, id) }
@@ -260,23 +269,38 @@ internal fun DesktopMenu(
                             "Edit" -> {
                                 item("Undo    Ctrl+Z", c.canUndo) { c.undo() }
                                 item("Redo    Ctrl+Y", c.canRedo) { c.redo() }
-                                item("Duplicate    Ctrl+D", c.selectedClip != null) {
+                                item("Duplicate clip    Ctrl+D", c.selectedClip != null) {
                                     c.selectedClip?.let { (t, id) -> c.duplicateClip(t, id) }
                                 }
-                                item("Add audio track") { c.addTrack() }
-                                item("Add instrument track (Shoegaze)") {
-                                    val id = c.addInstrumentTrack()
+                                item("Add Guitar (Sampled)") {
+                                    val id = c.addInstrumentTrack(org.paw.app.model.PATCH_GLASS_STRUM)
                                     selectTrack(c, ui, id)
-                                    ui.open(SongPanel.Instrument(id))
+                                    ui.openMidiEditor(id)
                                 }
+                                item("Add audio track") { c.addTrack() }
                                 item("Add beat track") { selectTrack(c, ui, c.addBeatTrack()) }
-                                item("Takes") { ui.open(SongPanel.Takes) }
+                                val selTrackObj = c.selectedTrack?.let { c.song.track(it) }
+                                    ?.takeIf { it.id != org.paw.app.model.MASTER_TRACK_ID }
+                                item(
+                                    if (selTrackObj != null) "Delete track (${selTrackObj.name})" else "Delete track",
+                                    enabled = selTrackObj != null && !c.status.recording && !c.midiRecording,
+                                ) {
+                                    selTrackObj?.let { requestDeleteTrack(c, ui, it) }
+                                }
+                                item("Takes") { ui.togglePanel(SongPanel.Takes) }
                             }
                             else -> {
-                                SongMode.entries.forEach { m -> item(m.name) { ui.mode = m } }
-                                item(if (ui.showTouchController) "Hide Touch Keys & Pads" else "Show Touch Keys & Pads") {
-                                    if (!ui.showTouchController && c.activeInstrumentTrack() == null) c.addInstrumentTrack()
-                                    ui.showTouchController = !ui.showTouchController
+                                listOf(SongMode.Tracks, SongMode.Mix, SongMode.Beats).forEach { m ->
+                                    item(m.name) { ui.mode = m }
+                                }
+                                item(if (ui.midiEditorTrackId != null) "Hide Live MIDI Editor" else "Show Live MIDI Editor") {
+                                    if (ui.midiEditorTrackId != null) {
+                                        ui.closeMidiEditor()
+                                    } else {
+                                        val id = c.activeInstrumentTrack()?.id ?: c.addInstrumentTrack()
+                                        selectTrack(c, ui, id)
+                                        ui.openMidiEditor(id)
+                                    }
                                 }
                                 item(if (ui.showLyricsDock) "Hide Lyrics & Notes" else "Show Lyrics & Notes") {
                                     ui.showLyricsDock = !ui.showLyricsDock
@@ -303,8 +327,8 @@ internal fun DesktopMenu(
                                 item("Mix Analysis   Ctrl+M") { ui.analyzing = true }
                                 item("Compare / snapshots   Ctrl+B") { ui.comparing = true }
                                 if (prefs.aiEnabled) item("AI Producer") { engineer = true }
-                                item("MIDI & MPK mini IV Setup") { ui.open(SongPanel.Midi) }
-                                item("Audio I/O") { ui.open(SongPanel.Io) }
+                                item("MIDI & MPK mini IV Setup") { ui.togglePanel(SongPanel.Midi) }
+                                item("Audio I/O") { ui.togglePanel(SongPanel.Io) }
                                 item("Settings", run = settings)
                                 HorizontalDivider(color = Colors.line)
                                 listOf(75, 85, 90, 100, 110, 125, 150).forEach { n ->

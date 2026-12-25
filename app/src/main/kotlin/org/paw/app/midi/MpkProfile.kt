@@ -83,6 +83,7 @@ data class TransportBinding(
     val number: Int,     // MIDI note or CC number
     val channel: Int = -1, // -1 = any
     val requiresShift: Boolean = false,
+    val learned: Boolean = false,
 )
 
 data class MidiMappingProfile(
@@ -166,7 +167,8 @@ data class MidiMappingProfile(
                     val t = a.getJSONObject(i)
                     val act = runCatching { TransportAction.valueOf(t.getString("action")) }.getOrNull() ?: return@mapNotNull null
                     TransportBinding(act, t.optBoolean("isNote", false), t.optInt("num", 0).coerceIn(0, 127),
-                        t.optInt("ch", -1).coerceIn(-1, 15), t.optBoolean("shift", false))
+                        t.optInt("ch", -1).coerceIn(-1, 15), t.optBoolean("shift", false),
+                        t.optBoolean("learned", false))
                 }
             } ?: defaultTransport()
             return MidiMappingProfile(
@@ -223,6 +225,7 @@ data class MidiMappingProfile(
             JSONObject().apply {
                 put("action", t.action.name); put("isNote", t.isNote)
                 put("num", t.number); put("ch", t.channel); put("shift", t.requiresShift)
+                if (t.learned) put("learned", true)
             }
         }))
     }
@@ -360,7 +363,10 @@ class MpkControlRouter(
             "software" in lower || "ctrl" in lower || "control" in lower -> AkaiPortRole.SOFTWARE_CONTROL
             "daw" in lower -> AkaiPortRole.DAW
             "din" in lower -> AkaiPortRole.DIN_OUT
-            portIndex == 0 -> AkaiPortRole.COMBINED // Single/first USB port works out of the box!
+            // CRITICAL v0.15.0 FIX: Default musical port (port 0) to performance-only MIDI!
+            // Never default port 0 to COMBINED where notes 86/91/93/94/95 swallow octave-shifted keys.
+            portIndex == 0 -> AkaiPortRole.MIDI
+            portIndex == 1 -> AkaiPortRole.DAW
             portIndex == 2 -> AkaiPortRole.PLUGIN
             portIndex == 3 -> AkaiPortRole.SOFTWARE_CONTROL
             portIndex == 4 -> AkaiPortRole.DIN_OUT
@@ -408,48 +414,47 @@ class MpkControlRouter(
             return RoutedMidiOutcome.Ignored("Suppressed while learning")
         }
 
-        // Shift key tracking
-        if ((profile.shiftIsNote && (msg.type == MIDI_EV_NOTE_ON || msg.type == MIDI_EV_NOTE_OFF) && msg.data1 == profile.shiftCcOrNote) ||
-            (!profile.shiftIsNote && msg.type == MIDI_EV_CC && msg.data1 == profile.shiftCcOrNote)
+        // Shift key tracking (only on control ports or CC bindings, never stealing musical notes)
+        val allowControl = role == AkaiPortRole.SOFTWARE_CONTROL || role == AkaiPortRole.DAW || role == AkaiPortRole.COMBINED
+        if ((allowControl || !profile.shiftIsNote) &&
+            ((profile.shiftIsNote && (msg.type == MIDI_EV_NOTE_ON || msg.type == MIDI_EV_NOTE_OFF) && msg.data1 == profile.shiftCcOrNote) ||
+                (!profile.shiftIsNote && msg.type == MIDI_EV_CC && msg.data1 == profile.shiftCcOrNote))
         ) {
             shiftHeld = if (profile.shiftIsNote) msg.type == MIDI_EV_NOTE_ON else msg.data2 >= 64
             recordMonitor(msg, portId, "Shift=${if (shiftHeld) "ON" else "OFF"}")
             return RoutedMidiOutcome.Ignored("Shift modifier")
         }
 
-        // Transport bindings (allowed on SOFTWARE_CONTROL, DAW, or COMBINED ports — NEVER enters musical recording!)
-        val allowControl = role == AkaiPortRole.SOFTWARE_CONTROL || role == AkaiPortRole.DAW || role == AkaiPortRole.COMBINED
-        if (allowControl) {
-            val isNote = msg.type == MIDI_EV_NOTE_ON || msg.type == MIDI_EV_NOTE_OFF
-            val isCc = msg.type == MIDI_EV_CC
-            if (isNote || isCc) {
-                val match = profile.transport.firstOrNull { b ->
-                    b.isNote == isNote && b.number == msg.data1 &&
-                        (b.channel < 0 || b.channel == msg.channel) &&
-                        b.requiresShift == shiftHeld
-                } ?: if (role == AkaiPortRole.SOFTWARE_CONTROL) {
-                    profile.transport.firstOrNull { b ->
-                        b.isNote == isNote && b.number == msg.data1 && (b.channel < 0 || b.channel == msg.channel)
-                    }
-                } else null
-
-                if (match != null) {
-                    val key = isNote to msg.data1
-                    // Handle BOTH Trnspt nOff (single Note On) AND wOff (Note On + Note Off) firing strictly ONCE per press.
-                    val isRelease = (isNote && msg.type == MIDI_EV_NOTE_OFF) || (isCc && msg.data2 < 64)
-                    if (isRelease) {
-                        transportPressed.remove(key)
-                        recordMonitor(msg, portId, "Transport release (${match.action.name})")
-                        return RoutedMidiOutcome.Ignored("Transport button release")
-                    }
-                    // For nOff single-shot Note On (no release ever arrives), we allow consecutive presses;
-                    // for wOff or held CC, deduplicate bounces only if identical press is already latched on CC.
-                    if (isCc && !transportPressed.add(key)) {
-                        return RoutedMidiOutcome.Ignored("Transport CC held")
-                    }
-                    recordMonitor(msg, portId, "Transport: ${match.action.label}")
-                    return RoutedMidiOutcome.TransportTriggered(match.action)
+        // Transport bindings:
+        // - Confirmed control ports (SOFTWARE_CONTROL, DAW, or user-selected COMBINED) match all bindings.
+        // - Performance MIDI port ONLY matches explicitly learned non-conflicting CC bindings (never swallows musical notes!).
+        val isNote = msg.type == MIDI_EV_NOTE_ON || msg.type == MIDI_EV_NOTE_OFF
+        val isCc = msg.type == MIDI_EV_CC
+        if ((allowControl && (isNote || isCc)) || (role == AkaiPortRole.MIDI && isCc)) {
+            val candidates = if (allowControl) profile.transport else profile.transport.filter { it.learned && !it.isNote }
+            val match = candidates.firstOrNull { b ->
+                b.isNote == isNote && b.number == msg.data1 &&
+                    (b.channel < 0 || b.channel == msg.channel) &&
+                    b.requiresShift == shiftHeld
+            } ?: if (role == AkaiPortRole.SOFTWARE_CONTROL) {
+                candidates.firstOrNull { b ->
+                    b.isNote == isNote && b.number == msg.data1 && (b.channel < 0 || b.channel == msg.channel)
                 }
+            } else null
+
+            if (match != null) {
+                val key = isNote to msg.data1
+                val isRelease = (isNote && msg.type == MIDI_EV_NOTE_OFF) || (isCc && msg.data2 < 64)
+                if (isRelease) {
+                    transportPressed.remove(key)
+                    recordMonitor(msg, portId, "Transport release (${match.action.name})")
+                    return RoutedMidiOutcome.Ignored("Transport button release")
+                }
+                if (isCc && !transportPressed.add(key)) {
+                    return RoutedMidiOutcome.Ignored("Transport CC held")
+                }
+                recordMonitor(msg, portId, "Transport: ${match.action.label}")
+                return RoutedMidiOutcome.TransportTriggered(match.action)
             }
         }
 
@@ -572,7 +577,7 @@ class MpkControlRouter(
             val isNote = msg.type == MIDI_EV_NOTE_ON
             val kept = profile.transport.filterNot { it.action == target.action && it.requiresShift == target.requiresShift }
             profile = profile.copy(
-                transport = kept + TransportBinding(target.action, isNote, msg.data1, msg.channel, target.requiresShift),
+                transport = kept + TransportBinding(target.action, isNote, msg.data1, msg.channel, target.requiresShift, learned = true),
             )
             "${target.action.label} <- ${if (isNote) "Note" else "CC"} ${msg.data1} (ch ${msg.channel + 1})"
         }

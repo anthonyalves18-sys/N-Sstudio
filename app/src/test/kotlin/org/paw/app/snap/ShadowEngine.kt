@@ -425,6 +425,15 @@ class ShadowEngine {
     }
 
     @Implementation
+    fun loadGuitarBankBytes(data: ByteArray): String = ""
+
+    @Implementation
+    fun loadGuitarBankFile(path: String): String = ""
+
+    @Implementation
+    fun guitarBankStatus(): String = "loaded NoS Sampled Guitars v1 (193 regions, 4 IRs)"
+
+    @Implementation
     fun mixdownSetTrackInstrument(
         params: FloatArray, seed: Int, bpm: Float, frozen: Boolean,
         frames: LongArray, types: IntArray, channels: IntArray, data1: IntArray, data2: IntArray,

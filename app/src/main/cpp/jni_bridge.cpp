@@ -697,6 +697,34 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetTrackInstrument(
     t.instSamples = std::shared_ptr<InstrumentSampleSet>(std::move(samples));
 }
 
+JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_loadGuitarBankBytes(
+        JNIEnv* env, jobject, jbyteArray data) {
+    if (!data) return env->NewStringUTF("Empty guitar bank byte array");
+    const jsize n = env->GetArrayLength(data);
+    if (n <= 0) return env->NewStringUTF("Empty guitar bank byte array");
+    std::vector<uint8_t> buf(static_cast<size_t>(n));
+    env->GetByteArrayRegion(data, 0, n, reinterpret_cast<jbyte*>(buf.data()));
+    std::string err;
+    if (GuitarBank::loadSharedFromMemory(buf.data(), buf.size(), err)) {
+        return env->NewStringUTF("");
+    }
+    return env->NewStringUTF(err.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_loadGuitarBankFile(
+        JNIEnv* env, jobject, jstring path) {
+    std::string err;
+    if (GuitarBank::loadSharedFromFile(toStdString(env, path), err)) {
+        return env->NewStringUTF("");
+    }
+    return env->NewStringUTF(err.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_guitarBankStatus(
+        JNIEnv* env, jobject) {
+    return env->NewStringUTF(GuitarBank::sharedStatus().c_str());
+}
+
 }  // extern "C"
 
 extern "C" JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_tuneTake(
