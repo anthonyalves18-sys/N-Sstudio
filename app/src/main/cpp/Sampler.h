@@ -20,6 +20,7 @@ struct Sample {
     int trackId = 0;            // the sample track whose chain it plays through
     std::vector<float> stereo;  // interleaved stereo float, the whole slice
     int64_t frames = 0;
+    int sampleRate = 0;
 };
 
 struct SampleBank {

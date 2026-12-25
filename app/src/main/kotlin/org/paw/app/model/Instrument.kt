@@ -351,6 +351,10 @@ data class InstrumentConfig(
     val frozen: Boolean = false,
     val freezeTake: String? = null,
     val macros: List<MacroBinding> = emptyList(),
+    val recordQ: MidiQuantize = MidiQuantize(240, 0.75f),
+    val recordQEnabled: Boolean = false,
+    val inputChord: Boolean = false,
+    val lockedPads: Set<Int> = emptySet(),
 ) {
     fun paramValue(index: Int): Float =
         params.getOrElse(index) { defaultInstrumentParams(patchId).getOrElse(index) { 0f } }
@@ -389,6 +393,8 @@ data class MidiNote(
     val lengthTicks: Long,   // >= 1
     val velocity: Int = 100, // 1..127
     val channel: Int = 0,    // 0..15
+    val timing: MidiQuantize? = null, // null inherits clip timing, explicit Off survives overdubs
+    val pass: Int = 0,
 ) {
     val endTick: Long get() = startTick + lengthTicks
 }
@@ -420,6 +426,8 @@ data class MidiQuantize(
     val humanizeTicks: Int = 0,      // 0..60
     val preserveStrums: Boolean = true,
     val seed: Int = 140,
+    val groupTicks: Int = 48,
+    val lengths: Boolean = false,
 )
 
 data class MidiClip(
@@ -437,44 +445,40 @@ data class MidiClip(
 
     /** Nondestructively computes playback notes with quantize, swing, strum-preservation, and seeded humanize. */
     fun effectiveNotes(): List<MidiNote> {
-        val q = quantize
-        if ((q.gridTicks <= 0 || q.strength <= 0f) && q.humanizeTicks <= 0) return notes
-        val sorted = notes.sortedBy { it.startTick }
-        val strumClusterTicks = 110L // ~45ms at 120 BPM
-        val shifts = HashMap<Int, Long>()
-        var clusterAnchor = -10_000L
-        var clusterDelta = 0L
-
-        for (n in sorted) {
-            var delta = 0L
-            if (q.gridTicks > 0 && q.strength > 0f) {
-                if (q.preserveStrums && abs(n.startTick - clusterAnchor) <= strumClusterTicks) {
-                    delta = clusterDelta
-                } else {
-                    val grid = q.gridTicks.toDouble()
-                    val step = (n.startTick / grid).roundToLong()
-                    var target = (step * grid).roundToLong()
-                    // Apply swing on odd grid steps
-                    if (q.swing > 0f && (step and 1L) == 1L) {
-                        target += (grid * q.swing * 0.5).roundToLong()
-                    }
-                    delta = ((target - n.startTick) * q.strength).roundToLong()
-                    clusterAnchor = n.startTick
-                    clusterDelta = delta
+        if (notes.none { (it.timing ?: quantize).let { q -> q.strength > 0 || q.humanizeTicks > 0 } }) return notes
+        // Group only within a single pass/channel. A repeated pitch begins a new attack.
+        val result = notes.toMutableList()
+        data class Cluster(val anchor: Long, val delta: Long, val pitches: MutableSet<Int>)
+        val clusters = mutableMapOf<Triple<Int, Int, MidiQuantize>, Cluster>()
+        for (i in notes.indices.sortedBy { notes[it].startTick }) {
+            val n = notes[i]
+            val q = n.timing ?: quantize
+            val grid = q.gridTicks.coerceAtLeast(1).toLong()
+            val key = Triple(n.channel, n.pass, q)
+            val group = clusters[key]
+            val pos = startTick + n.startTick
+            val strength = if (q.gridTicks > 0) q.strength.coerceIn(0f, 1f) else 0f
+            val delta = if (group != null && q.preserveStrums && n.channel != 9 &&
+                pos - group.anchor <= q.groupTicks && group.pitches.add(n.pitch)) group.delta
+            else {
+                val nearest = (pos / grid - 1..pos / grid + 1).map { step ->
+                    grid * step + if (step and 1L != 0L) (grid * q.swing * 0.5).roundToLong() else 0L
+                }.minBy { abs(it - pos) }
+                var d = ((nearest - pos) * strength).roundToLong()
+                if (q.humanizeTicks > 0) {
+                    var h = (q.seed * 1664525) xor (n.id * 1013904223) xor (n.pitch * 374761393)
+                    h = h xor (h ushr 16)
+                    d += (((h and 65535) / 32768f - 1f) * q.humanizeTicks).roundToLong()
                 }
+                clusters[key] = Cluster(pos, d, mutableSetOf(n.pitch))
+                d
             }
-            if (q.humanizeTicks > 0) {
-                var h = (q.seed * 1664525) xor (n.id * 1013904223) xor (n.pitch * 374761393)
-                h = h xor (h ushr 16)
-                val norm = ((h and 0xFFFF) / 32768f) - 1f
-                delta += (norm * q.humanizeTicks).roundToLong()
-            }
-            shifts[n.id] = delta
+            val targetLength = (n.lengthTicks.toDouble() / grid).roundToLong().coerceAtLeast(1) * grid
+            val length = if (q.lengths) n.lengthTicks + ((targetLength - n.lengthTicks) * strength).roundToLong() else n.lengthTicks
+            val start = (n.startTick + delta).coerceIn(0, (lengthTicks - 1).coerceAtLeast(0))
+            result[i] = n.copy(startTick = start, lengthTicks = length.coerceAtLeast(1))
         }
-        return notes.map { n ->
-            val d = shifts[n.id] ?: 0L
-            n.copy(startTick = (n.startTick + d).coerceAtLeast(0L))
-        }
+        return result
     }
 }
 
@@ -578,7 +582,23 @@ private fun sampleBindingFromJson(o: JSONObject) = InstrumentSampleBinding(
     label = o.optString("label", ""),
 )
 
+private fun MidiQuantize.json() = JSONObject()
+    .put("grid", gridTicks).put("strength", strength.toDouble()).put("swing", swing.toDouble())
+    .put("humanize", humanizeTicks).put("preserveStrums", preserveStrums).put("seed", seed)
+    .put("group", groupTicks).put("lengths", lengths)
+
+private fun JSONObject.timing() = MidiQuantize(
+    optInt("grid").coerceIn(0, 3840), optDouble("strength", 0.0).toFloat().coerceIn(0f, 1f),
+    optDouble("swing", 0.0).toFloat().coerceIn(0f, 0.5f), optInt("humanize").coerceIn(0, 120),
+    optBoolean("preserveStrums", true), optInt("seed", 140), optInt("group", 48).coerceIn(0, 150),
+    optBoolean("lengths")
+)
+
 internal fun InstrumentConfig.toJson() = JSONObject().apply {
+    put("recordQ", recordQ.json())
+    put("recordQEnabled", recordQEnabled)
+    put("inputChord", inputChord)
+    put("lockedPads", JSONArray(lockedPads.toList()))
     put("patchId", patchId)
     put("params", JSONArray(params.map { it.toDouble() }))
     put("seed", seed)
@@ -662,6 +682,10 @@ internal fun instrumentConfigFromJson(o: JSONObject?): InstrumentConfig? {
         patchId = patchId,
         params = params,
         seed = o.optInt("seed", 0x5EED140),
+        recordQ = o.optJSONObject("recordQ")?.timing() ?: MidiQuantize(240, 0.75f),
+        recordQEnabled = o.optBoolean("recordQEnabled"),
+        inputChord = o.optBoolean("inputChord"),
+        lockedPads = o.optJSONArray("lockedPads")?.let { a -> (0 until a.length()).map { a.optInt(it) }.toSet() }.orEmpty(),
         chromaticSample = o.optJSONObject("chromaticSample")?.let { sampleBindingFromJson(it) },
         padSamples = pads,
         midiPortFilter = o.optString("midiPortFilter", ""),
@@ -681,6 +705,7 @@ internal fun MidiClip.toJson() = JSONObject().apply {
     put("lengthTicks", lengthTicks)
     put("notes", JSONArray(notes.map { n ->
         JSONArray().put(n.id).put(n.pitch).put(n.startTick).put(n.lengthTicks).put(n.velocity).put(n.channel)
+            .apply { if (n.timing != null || n.pass != 0) put(n.timing?.json() ?: JSONObject.NULL).put(n.pass) }
     }))
     if (cc.isNotEmpty()) put("cc", JSONArray(cc.map { c ->
         JSONArray().put(c.tick).put(c.cc).put(c.value).put(c.channel)
@@ -692,14 +717,7 @@ internal fun MidiClip.toJson() = JSONObject().apply {
         JSONArray().put(p.tick).put(p.value.toDouble()).put(p.note).put(p.channel)
     }))
     if (quantize != MidiQuantize()) {
-        put("quantize", JSONObject().apply {
-            put("grid", quantize.gridTicks)
-            put("strength", quantize.strength.toDouble())
-            put("swing", quantize.swing.toDouble())
-            put("humanize", quantize.humanizeTicks)
-            put("preserveStrums", quantize.preserveStrums)
-            put("seed", quantize.seed)
-        })
+        put("quantize", quantize.json())
     }
 }
 
@@ -714,6 +732,8 @@ internal fun midiClipFromJson(o: JSONObject): MidiClip {
                 lengthTicks = r.optLong(3, 240L).coerceAtLeast(1L),
                 velocity = r.optInt(4, 100).coerceIn(1, 127),
                 channel = r.optInt(5, 0).coerceIn(0, 15),
+                timing = r.optJSONObject(6)?.timing(),
+                pass = r.optInt(7, 0),
             )
         }
     }.orEmpty()
@@ -739,14 +759,7 @@ internal fun midiClipFromJson(o: JSONObject): MidiClip {
         }
     }.orEmpty()
     val qObj = o.optJSONObject("quantize")
-    val q = if (qObj != null) MidiQuantize(
-        gridTicks = qObj.optInt("grid", 0).coerceAtLeast(0),
-        strength = qObj.optDouble("strength", 0.0).toFloat().coerceIn(0f, 1f),
-        swing = qObj.optDouble("swing", 0.0).toFloat().coerceIn(0f, 0.5f),
-        humanizeTicks = qObj.optInt("humanize", 0).coerceIn(0, 120),
-        preserveStrums = qObj.optBoolean("preserveStrums", true),
-        seed = qObj.optInt("seed", 140),
-    ) else MidiQuantize()
+    val q = qObj?.timing() ?: MidiQuantize()
     return MidiClip(
         id = o.getInt("id"),
         name = o.optString("name", "MIDI"),

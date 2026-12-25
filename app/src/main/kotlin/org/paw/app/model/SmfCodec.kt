@@ -298,9 +298,10 @@ object SmfCodec {
         for (clip in clips) {
             val base = clip.startTick
             for (n in clip.effectiveNotes()) {
+                if (n.startTick >= clip.lengthTicks) continue
                 val ch = n.channel and 0x0F
                 evs += Ev(base + n.startTick, 5, byteArrayOf((0x90 or ch).toByte(), (n.pitch and 0x7F).toByte(), n.velocity.coerceIn(1, 127).toByte()))
-                evs += Ev(base + n.endTick, 3, byteArrayOf((0x80 or ch).toByte(), (n.pitch and 0x7F).toByte(), 0))
+                evs += Ev(base + n.endTick.coerceAtMost(clip.lengthTicks), 3, byteArrayOf((0x80 or ch).toByte(), (n.pitch and 0x7F).toByte(), 0))
             }
             for (c in clip.cc) {
                 val ch = c.channel and 0x0F

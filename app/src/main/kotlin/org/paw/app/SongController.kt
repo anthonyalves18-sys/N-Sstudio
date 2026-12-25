@@ -220,7 +220,20 @@ class SongController(
         private set
     val midiRecorder = MidiCaptureRecorder()
     val retrospective = RetrospectiveMidiBuffer()
-    private val liveSourceVoices = HashMap<Pair<Int, Int>, List<LiveNoteVisual>>() // (channel, sourceNote) -> sounding visuals
+    private data class Input(val port: String, val channel: Int, val pitch: Int)
+    private data class Destination(val track: Int, val channel: Int, val pitch: Int)
+    private val routes = mutableMapOf<Input, ArrayDeque<List<Destination>>>()
+    private val touchRoutes = mutableMapOf<Destination, ArrayDeque<List<Int>>>()
+    private val liveSourceVoices = linkedMapOf<Long, List<LiveNoteVisual>>()
+    private val visualKeys = mutableMapOf<Destination, ArrayDeque<Long>>()
+    private val pedals = mutableSetOf<Pair<Int, Int>>()
+    private val visualOwner = mutableMapOf<Long, Pair<Int, Int>>()
+    private var visualId = 0L
+    internal var soundInput: ((RoutedMidiOutcome.MusicalEvent) -> Boolean)? = null
+    internal var soundControl: ((TransportAction) -> Unit)? = null
+    internal var stopSoundPreview: (() -> Unit)? = null
+    private var lastTap = 0L
+    private var lastSync = 0L
     private var lastEnginePollNs: Long = 0L
     val midiHost: AndroidMidiHost = AndroidMidiHost(
         context = context,
@@ -228,6 +241,25 @@ class SongController(
             val sc = scope
             if (sc != null) sc.launch(Dispatchers.Main.immediate) { handleMidiOutcome(outcome) }
             else handleMidiOutcome(outcome)
+        },
+        onSync = { bpm, kind ->
+            scope?.launch(Dispatchers.Main.immediate) {
+                if (status.recording || status.recPending) return@launch
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (bpm != null && now - lastSync >= 800 && kotlin.math.abs(song.tempoBpm - bpm) > 0.5f) {
+                    lastSync = now
+                    setTempo(kotlin.math.round(bpm), fromClock = true)
+                }
+                when (kind) {
+                    MidiRealTimeKind.STOP -> if (status.transport != TRANSPORT_STOPPED) playPause()
+                    MidiRealTimeKind.START, MidiRealTimeKind.CONTINUE -> {
+                        if (kind == MidiRealTimeKind.START) seek(0L)
+                        if (status.transport == TRANSPORT_STOPPED) playPause()
+                    }
+                    null -> if (bpm == null) message = "Clock lost · continuing at current tempo"
+                    else -> Unit
+                }
+            }
         },
         onDevicesChanged = { list ->
             val sc = scope
@@ -238,6 +270,9 @@ class SongController(
             Engine.panicInstruments()
             val sc = scope
             if (sc != null) sc.launch(Dispatchers.Main.immediate) {
+                if (midiRecording) finishMidiRecordingPass()
+                midiStartOnFirstNote = false
+                stopSoundPreview?.invoke()
                 clearLiveMidiVisuals()
                 message = "$name disconnected — notes released"
             }
@@ -377,11 +412,11 @@ class SongController(
     val followSmooth: Boolean get() = prefs.followSmooth
 
     /** Tempo in quarter notes per minute. Undoable, one step per call. */
-    fun setTempo(bpm: Float, beatsPerBar: Int = song.beatsPerBar) {
+    fun setTempo(bpm: Float, beatsPerBar: Int = song.beatsPerBar, fromClock: Boolean = false) {
         val tempo = bpm.coerceIn(30f, 300f)
         val bpb = beatsPerBar.coerceIn(1, 12)
         if (tempo == song.tempoBpm && bpb == song.beatsPerBar) return
-        pushUndo()
+        if (!fromClock) pushUndo()
         // Pattern clips live in musical time: their frames scale with the
         // tempo so they keep their bars. Audio clips stay where they are.
         val ratio = song.tempoBpm / tempo
@@ -3113,6 +3148,10 @@ class SongController(
     }
 
     fun panicInstruments() {
+        stopSoundPreview?.invoke()
+        midiHost.router.resetInput()
+        if (midiRecording) finishMidiRecordingPass()
+        midiStartOnFirstNote = false
         Engine.panicInstruments()
         clearLiveMidiVisuals()
         message = "All notes off (Panic)"
@@ -3120,6 +3159,11 @@ class SongController(
 
     fun clearLiveMidiVisuals() {
         liveSourceVoices.clear()
+        routes.clear()
+        touchRoutes.clear()
+        visualKeys.clear()
+        visualOwner.clear()
+        pedals.clear()
         liveKeys = emptyMap()
         livePads = emptyMap()
         liveSustainDown = false
@@ -3324,7 +3368,10 @@ class SongController(
                     } else {
                         listOf(LiveNoteVisual(data1, data1, data2, channel, isTrigger = true, isGeneratedChord = false, startedMs = nowMs))
                     }
-                    liveSourceVoices[channel to data1] = visuals
+                    val id = ++visualId
+                    visualKeys.getOrPut(Destination(trackId, channel, data1)) { ArrayDeque() }.addLast(id)
+                    visualOwner[id] = trackId to channel
+                    liveSourceVoices[id] = visuals
                     rebuildLiveKeysMap()
                 }
             }
@@ -3336,13 +3383,14 @@ class SongController(
                         livePads = livePads + (padIdx to prev.copy(active = false, pressure = 0f))
                     }
                 } else {
-                    val key = channel to data1
+                    val key = visualKeys[Destination(trackId, channel, data1)]?.removeFirstOrNull() ?: return
                     val existing = liveSourceVoices[key]
                     if (existing != null) {
-                        if (liveSustainDown) {
+                        if ((trackId to channel) in pedals) {
                             liveSourceVoices[key] = existing.map { it.copy(pedalHeld = true) }
                         } else {
                             liveSourceVoices.remove(key)
+                            visualOwner.remove(key)
                             if (status.transport == TRANSPORT_STOPPED) {
                                 val cutoff = nowMs - 4000L
                                 val added = existing.map {
@@ -3360,12 +3408,18 @@ class SongController(
                 if (data1 == 1) liveModWheel = (if (data2 > 0) data2 / 127f else value).coerceIn(0f, 1f)
                 else if (data1 == 64) {
                     val down = data2 >= 64 || value >= 0.5f
-                    if (liveSustainDown && !down) {
-                        val toRemove = liveSourceVoices.entries.filter { e -> e.value.all { it.pedalHeld } }.map { it.key }
-                        for (k in toRemove) liveSourceVoices.remove(k)
+                    val owner = trackId to channel
+                    if (down) pedals.add(owner) else {
+                        pedals.remove(owner)
+                        for (id in visualOwner.filterValues { it == owner }.keys) {
+                            if (liveSourceVoices[id]?.all { it.pedalHeld } == true) {
+                                visualOwner.remove(id)
+                                liveSourceVoices.remove(id)
+                            }
+                        }
                         rebuildLiveKeysMap()
                     }
-                    liveSustainDown = down
+                    liveSustainDown = pedals.isNotEmpty()
                 } else if (data1 == 123 || data1 == 120) {
                     clearLiveMidiVisuals()
                 }
@@ -3394,17 +3448,38 @@ class SongController(
         value: Float,
         timestampNs: Long = 0L,
     ) {
+        val cfg = song.track(trackId)?.instrument ?: return
+        val key = Destination(trackId, channel, data1)
+        val pitches = when {
+            type == MIDI_EV_NOTE_ON && data2 > 0 -> {
+                if (channel != 9 && data1 !in cfg.keyRangeLow..cfg.keyRangeHigh) return
+                val voices = if (cfg.inputChord && channel != 9 && cfg.patchId == PATCH_VOCAL_HAZE)
+                    expandOneKeyChord(data1, cfg.paramValue(INST_CHORD_SHAPE).toInt(), cfg.paramValue(INST_CHORD_INVERSION).toInt())
+                else listOf(data1)
+                touchRoutes.getOrPut(key) { ArrayDeque() }.addLast(voices)
+                voices
+            }
+            type == MIDI_EV_NOTE_OFF || type == MIDI_EV_NOTE_ON ->
+                touchRoutes[key]?.removeFirstOrNull() ?: listOf(data1)
+            else -> listOf(data1)
+        }
+        for (p in pitches) emitMidi(trackId, type, channel, p, data2, value, timestampNs)
+    }
+
+    private fun emitMidi(trackId: Int, type: Int, channel: Int, data1: Int, data2: Int, value: Float, timestampNs: Long) {
         lastMidiActivityMs = System.currentTimeMillis()
         // Start-on-First-Note: arm once and begin MIDI-only take on the very first key, chord, or pad
         // with zero lost attack and zero extra silent bar (never arms mic!).
-        if (midiStartOnFirstNote && type == MIDI_EV_NOTE_ON && data2 > 0 && status.transport == TRANSPORT_STOPPED) {
+        if (midiStartOnFirstNote && type == MIDI_EV_NOTE_ON && data2 > 0) {
             midiStartOnFirstNote = false
             val armedInst = song.tracks.filter { it.kind == TRACK_INSTRUMENT && it.armed }.map { it.id }.toSet()
-            val targets = if (trackId in armedInst) armedInst else (armedInst + trackId)
+            val targets = armedInst.ifEmpty { setOf(trackId) }
             startMidiRecordingPass(targets, midiOverdub)
-            val tr = Engine.transportPlayPause()
-            if (tr != status.transport) status = status.copy(transport = tr)
-            midiHost.clock.onTransportStart(playheadFrame == 0L)
+            if (status.transport == TRANSPORT_STOPPED) {
+                val tr = Engine.transportPlayPause()
+                if (tr != status.transport) status = status.copy(transport = tr)
+                midiHost.clock.onTransportStart(playheadFrame == 0L)
+            }
         }
 
         Engine.pushMidiEvent(trackId, type, channel, data1, data2, value)
@@ -3431,6 +3506,7 @@ class SongController(
 
     private fun startMidiRecordingPass(trackIds: Set<Int>, isOverdub: Boolean) {
         val maxNoteId = song.tracks.flatMap { it.midiClips }.flatMap { it.notes }.maxOfOrNull { it.id } ?: 0
+        stopSoundPreview?.invoke()
         midiRecorder.start(trackIds, isOverdub, song.frameToTick(playheadFrame), maxNoteId + 1)
         midiRecording = true
         liveMidiPassTick++
@@ -3450,7 +3526,7 @@ class SongController(
             for (t in updated.tracks) {
                 if (t.kind == TRACK_INSTRUMENT && prev.track(t.id)?.midiClips != t.midiClips) {
                     syncMidiSequence(t)
-                    val lastClip = t.midiClips.lastOrNull()
+                    val lastClip = t.midiClips.firstOrNull { it !in prev.track(t.id)?.midiClips.orEmpty() }
                     if (lastClip != null) selectedMidiClip = t.id to lastClip.id
                 }
             }
@@ -3487,9 +3563,18 @@ class SongController(
     internal fun handleMidiOutcome(outcome: RoutedMidiOutcome) {
         when (outcome) {
             is RoutedMidiOutcome.MusicalEvent -> {
-                val targets = matchingInstrumentTracks(outcome)
-                for (t in targets) {
-                    sendLiveMidi(t.id, outcome.type, outcome.channel, outcome.data1, outcome.data2, outcome.value, outcome.timestampNs)
+                val key = Input(outcome.portId, outcome.channel, outcome.data1)
+                val off = outcome.type == MIDI_EV_NOTE_OFF
+                val held = if (off) routes[key]?.removeFirstOrNull() else null
+                if (held == null && !midiRecording && !midiStartOnFirstNote && !status.recording && !status.recPending &&
+                    soundInput?.invoke(outcome) == true) return
+                val targets = held ?: matchingInstrumentTracks(outcome).map {
+                    Destination(it.id, outcome.channel, outcome.data1)
+                }
+                if (outcome.type == MIDI_EV_NOTE_ON) routes.getOrPut(key) { ArrayDeque() }.addLast(targets)
+                if (off && held == null) return
+                for (dest in targets) {
+                    sendLiveMidi(dest.track, outcome.type, dest.channel, dest.pitch, outcome.data2, outcome.value, outcome.timestampNs)
                 }
             }
             is RoutedMidiOutcome.KnobMoved -> {
@@ -3525,7 +3610,10 @@ class SongController(
         val instTracks = song.tracks.filter { it.kind == TRACK_INSTRUMENT }
         if (instTracks.isEmpty()) return emptyList()
         val armed = instTracks.filter { it.armed }
-        val pool = if (armed.isNotEmpty()) armed else listOfNotNull(activeInstrumentTrack())
+        val available = if (armed.isNotEmpty()) armed else listOfNotNull(activeInstrumentTrack())
+        val split = available.any { it.instrument?.patchId == PATCH_ROOM_KIT } &&
+            available.any { it.instrument?.patchId != PATCH_ROOM_KIT }
+        val pool = available.filter { !split || (it.instrument?.patchId == PATCH_ROOM_KIT) == (ev.channel == 9) }
         return pool.filter { t ->
             val cfg = t.instrument ?: InstrumentConfig()
             val portOk = cfg.midiPortFilter.isEmpty() || cfg.midiPortFilter == ev.portId
@@ -3533,7 +3621,7 @@ class SongController(
             val chOk = cfg.midiChannelFilter == 0 || (cfg.midiChannelFilter - 1) == ev.channel
             val noteOk = (ev.type != MIDI_EV_NOTE_ON && ev.type != MIDI_EV_NOTE_OFF) ||
                 ev.channel == 9 || (ev.data1 in cfg.keyRangeLow..cfg.keyRangeHigh)
-            portOk && chOk && noteOk
+            portOk && chOk && noteOk && !cfg.frozen
         }
     }
 
@@ -3574,17 +3662,24 @@ class SongController(
             }
             TransportAction.CONTINUE -> if (status.transport == TRANSPORT_STOPPED) playPause()
             TransportAction.PLAY_STOP -> playPause()
-            TransportAction.QUANTIZE -> {
-                val t = activeInstrumentTrack() ?: return
-                val clip = t.midiClips.lastOrNull() ?: return
-                val nextQ = if (clip.quantize.strength > 0f) clip.quantize.copy(strength = 0f)
-                else clip.quantize.copy(gridTicks = TICKS_PER_QUARTER / 4, strength = 0.75f, preserveStrums = true)
-                setMidiClipQuantize(t.id, clip.id, nextQ)
-                message = if (nextQ.strength > 0f) "Quantized 1/16 (75%, strums kept)" else "Quantize Off"
+            TransportAction.QUANTIZE -> activeInstrumentTrack()?.let { toggleRecordQ(it.id) }
+            TransportAction.TAP_TEMPO -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (lastTap != 0L && now - lastTap in 200L..2000L) setTempo(60000f / (now - lastTap))
+                lastTap = now
             }
-            TransportAction.RECORD -> toggleRecord(overdubOverride = false)
+            TransportAction.BROWSE_NEXT, TransportAction.BROWSE_PREV, TransportAction.BROWSE_LOAD -> soundControl?.invoke(action)
+            TransportAction.RECORD, TransportAction.OVERDUB -> {
+                val armed = song.tracks.filter { it.kind == TRACK_INSTRUMENT && it.armed && it.instrument?.frozen != true }
+                if (midiRecording) toggleMidiEditorRecord()
+                else if (armed.isEmpty()) message = "Arm an instrument to record MIDI"
+                else {
+                    midiOverdub = action == TransportAction.OVERDUB
+                    toggleMidiEditorRecord(armed.first().id)
+                }
+            }
             TransportAction.AUTOMATION -> {
-                val tid = selectedTrack ?: activeInstrumentTrack()?.id ?: return
+                val tid = activeInstrumentTrack()?.id ?: return
                 val next = when (autoMode(tid)) {
                     AutoRecordMode.Read -> AutoRecordMode.Touch
                     AutoRecordMode.Touch -> AutoRecordMode.Write
@@ -3593,7 +3688,7 @@ class SongController(
                 setAutoMode(tid, next)
                 message = "Automation mode: ${next.name}"
             }
-            TransportAction.OVERDUB -> toggleOverdubRecord()
+
             TransportAction.METRONOME -> setClick(!clickEnabled)
             TransportAction.PAGE_NEXT -> cycleHardwarePage()
             TransportAction.PANIC -> panicInstruments()
@@ -3725,8 +3820,22 @@ class SongController(
         }
     }
 
+    fun toggleRecordQ(trackId: Int) {
+        val cfg = song.track(trackId)?.instrument ?: return
+        val q = cfg.recordQ
+        updateTrack(trackId, false) { it.copy(instrument = cfg.copy(recordQEnabled = !cfg.recordQEnabled)) }
+        message = if (cfg.recordQEnabled) "Record Q off" else "Record Q · ${q.gridTicks} ticks · ${(q.strength * 100).toInt()}%"
+    }
+
+    fun quantizeSelection(trackId: Int, clipId: Int, ids: Set<Int>, q: MidiQuantize) {
+        if (ids.isEmpty()) setMidiClipQuantize(trackId, clipId, q)
+        else updateMidiClip(trackId, clipId) { clip ->
+            clip.copy(notes = clip.notes.map { if (it.id in ids) it.copy(timing = q) else it })
+        }
+    }
+
     fun setMidiClipQuantize(trackId: Int, clipId: Int, quantize: MidiQuantize) {
-        updateMidiClip(trackId, clipId) { it.copy(quantize = quantize) }
+        updateMidiClip(trackId, clipId) { it.copy(quantize = quantize, notes = it.notes.map { n -> n.copy(timing = null) }) }
     }
 
     // ---- SMF Type 0 / Type 1 Import & Export ----

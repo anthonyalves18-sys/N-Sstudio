@@ -165,6 +165,7 @@ private:
 struct InstrumentSampleSlot {
     std::vector<float> stereo;  // interleaved stereo float
     int64_t frames = 0;
+    int sampleRate = 0;
     int rootNote = 60;
     float fineTuneCents = 0.0f;
     float gain = 1.0f;

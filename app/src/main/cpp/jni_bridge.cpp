@@ -233,6 +233,7 @@ std::unique_ptr<InstrumentSampleSet> loadInstrumentSamples(
         if (!dst) continue;
         dst->stereo = std::move(tmp.stereo);
         dst->frames = tmp.frames;
+        dst->sampleRate = tmp.sampleRate;
         dst->rootNote = i < roots.size() ? roots[i] : 60;
         dst->fineTuneCents = i < ft.size() ? ft[i] : 0.0f;
         dst->gain = i < gn.size() ? gn[i] : 1.0f;

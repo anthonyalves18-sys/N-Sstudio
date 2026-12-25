@@ -252,7 +252,7 @@ class MidiCaptureRecorder {
     fun finishAndApply(song: Song, endTick: Long): Pair<Song, Boolean> {
         if (!active) return song to false
         active = false
-        closeAllOpenNotesAt(endTick.coerceAtLeast(lastTickObserved + 120L))
+        closeAllOpenNotesAt(endTick.coerceAtLeast(lastTickObserved))
         val result = applyBuffersToSong(song)
         buffers.clear()
         return result
@@ -268,11 +268,15 @@ class MidiCaptureRecorder {
             val track = updated.track(trackId) ?: continue
             if (track.kind != TRACK_INSTRUMENT) continue
 
+            val cfg = track.instrument
+            val timing = if (cfg?.recordQEnabled == true) cfg.recordQ else org.paw.app.model.MidiQuantize()
+            val pass = buf.notes.minOfOrNull { it.id } ?: 0
+            val recorded = buf.notes.map { it.copy(timing = timing, pass = pass) }
             val spanStart = (buf.minTick / barTicks) * barTicks
-            val spanEnd = (((buf.maxTick + barTicks) / barTicks) * barTicks).coerceAtLeast(spanStart + barTicks)
+            val spanEnd = (((buf.maxTick + barTicks - 1L) / barTicks) * barTicks).coerceAtLeast(spanStart + barTicks)
 
             val existing = track.midiClips.firstOrNull { clip ->
-                clip.startTick <= spanEnd && clip.endTick >= spanStart
+                clip.startTick < spanEnd && clip.endTick > spanStart
             }
 
             val nextClips = if (existing != null) {
@@ -287,7 +291,7 @@ class MidiCaptureRecorder {
                         absStart in buf.minTick..buf.maxTick
                     }
                 }
-                val newNotes = buf.notes.map { it.copy(startTick = (it.startTick - mergedStart).coerceAtLeast(0L)) }
+                val newNotes = recorded.map { it.copy(startTick = (it.startTick - mergedStart).coerceAtLeast(0L)) }
                 val oldCc = existing.cc.map { it.copy(tick = it.tick + shiftOld) }
                 val newCc = buf.cc.map { it.copy(tick = (it.tick - mergedStart).coerceAtLeast(0L)) }
                 val oldBends = existing.bends.map { it.copy(tick = it.tick + shiftOld) }
@@ -312,7 +316,7 @@ class MidiCaptureRecorder {
                     name = "${track.name} MIDI",
                     startTick = spanStart,
                     lengthTicks = (spanEnd - spanStart).coerceAtLeast(barTicks),
-                    notes = buf.notes.map { it.copy(startTick = (it.startTick - spanStart).coerceAtLeast(0L)) }.sortedBy { it.startTick },
+                    notes = recorded.map { it.copy(startTick = (it.startTick - spanStart).coerceAtLeast(0L)) }.sortedBy { it.startTick },
                     cc = buf.cc.map { it.copy(tick = (it.tick - spanStart).coerceAtLeast(0L)) }.sortedBy { it.tick },
                     bends = buf.bends.map { it.copy(tick = (it.tick - spanStart).coerceAtLeast(0L)) }.sortedBy { it.tick },
                     pressures = buf.pressures.map { it.copy(tick = (it.tick - spanStart).coerceAtLeast(0L)) }.sortedBy { it.tick },
@@ -329,7 +333,7 @@ class MidiCaptureRecorder {
         val queue = buf.openNotes[key] ?: return
         val open = queue.removeFirstOrNull() ?: return
         if (queue.isEmpty()) buf.openNotes.remove(key)
-        val len = (endTick - open.startTick).coerceAtLeast(45L)
+        val len = (endTick - open.startTick).coerceAtLeast(1L)
         buf.notes += MidiNote(nextNoteId++, open.pitch, open.startTick, len, open.velocity, open.channel)
         buf.maxTick = maxOf(buf.maxTick, open.startTick + len)
     }

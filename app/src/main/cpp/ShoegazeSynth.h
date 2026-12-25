@@ -89,6 +89,7 @@ private:
         bool active = false;
         bool released = false;
         bool sustained = false;
+        uint64_t press = 0;
         bool fromSequence = false;
         uint8_t source = kSrcSampledGuitar;
         uint8_t note = 60;           // sounding pitch
@@ -150,7 +151,7 @@ private:
 
     void handleEventInternal(const MidiEvent& ev, bool fromSequence);
     void triggerNoteOn(uint8_t channel, uint8_t note, float velocity, bool fromSequence);
-    void triggerNoteOff(uint8_t channel, uint8_t note);
+    void triggerNoteOff(uint8_t channel, uint8_t note, bool fromSequence);
     void triggerSingleVoice(uint8_t channel, uint8_t sourceNote, uint8_t soundNote, float velocity,
                             uint8_t source, uint8_t stringIdx, int strumDelaySamples,
                             float panOffset, uint8_t padIdx, bool fromSequence,
@@ -181,7 +182,8 @@ private:
     int mStrumToggle = 0;
 
     // Live controller state (callback owned)
-    bool mSustainDown = false;
+    uint64_t mPress = 0;
+    std::array<std::array<bool, 16>, 2> mSustainDown{};
     float mPitchBendTarget = 0.0f;  // -1..1
     float mPitchBendSmooth = 0.0f;
     float mModWheelTarget = 0.0f;   // 0..1 (clean -> swelling filtered wash)

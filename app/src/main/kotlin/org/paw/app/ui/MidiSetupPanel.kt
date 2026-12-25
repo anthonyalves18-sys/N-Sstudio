@@ -39,7 +39,8 @@ internal fun MidiSetupPanel(
     var clockMode by remember { mutableStateOf(host.clock.mode) }
     var midiThru by remember { mutableStateOf(host.midiThruEnabled) }
     var showRecipe by remember { mutableStateOf(false) }
-    var showMonitor by remember { mutableStateOf(true) }
+    var showMonitor by remember { mutableStateOf(false) }
+    LaunchedEffect(controller.midiLearnStatus, controller.midiPorts) { profile = router.profile }
     var guidedStep by remember { mutableIntStateOf(0) } // 0=off, 1=key, 2=pad, 3=knob, 4=transport
     var exportNotice by remember { mutableStateOf<String?>(null) }
     val shape = RoundedCornerShape(3.dp)
@@ -125,6 +126,7 @@ internal fun MidiSetupPanel(
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (role in AkaiPortRole.entries) {
                                 KeyCap(role.name, port.role == role) {
+                                    controller.panicInstruments()
                                     host.setPortRole(port.portId, role)
                                     profile = router.profile
                                 }
@@ -173,7 +175,13 @@ internal fun MidiSetupPanel(
                 }
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (act in listOf(TransportAction.UNDO, TransportAction.LOOP, TransportAction.PLAY_STOP, TransportAction.RECORD, TransportAction.OVERDUB)) {
+                KeyCap(if (profile.sendsNoteOff) "wOff" else "nOff", profile.sendsNoteOff) {
+                    router.resetInput()
+                    profile = profile.copy(sendsNoteOff = !profile.sendsNoteOff)
+                    router.profile = profile
+                    host.saveProfile()
+                }
+                for (act in TransportAction.entries) {
                     val waiting = router.learnTarget == MidiLearnTarget.Transport(act, false)
                     KeyCap(if (waiting) "Press ${act.label}…" else "Learn ${act.label}", waiting) {
                         router.learnTarget = if (waiting) null else MidiLearnTarget.Transport(act, false)
@@ -249,6 +257,7 @@ internal fun MidiSetupPanel(
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             KeyCap("Reset Defaults") {
                 val def = MidiMappingProfile()
+                router.resetInput()
                 router.profile = def
                 profile = def
                 host.saveProfile()

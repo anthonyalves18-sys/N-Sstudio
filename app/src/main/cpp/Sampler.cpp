@@ -14,6 +14,7 @@ bool loadSampleSlice(const std::string& path, int64_t srcStart, int64_t length, 
         err = "empty slice";
         return false;
     }
+    out.sampleRate = reader.sampleRate();
     out.stereo.assign(static_cast<size_t>(frames) * 2, 0.0f);
     out.frames = reader.readFrames(start, frames, out.stereo.data(), 2);
     if (out.frames <= 0) {

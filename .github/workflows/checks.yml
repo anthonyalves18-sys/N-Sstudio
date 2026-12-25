@@ -26,6 +26,11 @@ jobs:
       - name: Install SDK components
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "cmake;3.31.5" "ndk;28.2.13676358"
 
+      - name: Prepare native pitch trace for full JVM suite
+        run: |
+          g++ -std=c++17 -O2 -Iapp/src/main/cpp tools/tune_sanity.cpp app/src/main/cpp/WavFile.cpp -o /tmp/pitch-test
+          /tmp/pitch-test
+          test -s /tmp/nos-curve.txt
       - name: Build APK
         run: bash ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest lintVitalRelease
 

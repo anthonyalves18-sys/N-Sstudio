@@ -175,7 +175,7 @@ void ShoegazeSynth::resetFxBuffers() {
 }
 
 void ShoegazeSynth::allNotesOff() {
-    mSustainDown = false;
+    mSustainDown = {};
     for (auto& v : mVoices) {
         if (v.active) {
             v.released = true;
@@ -196,7 +196,7 @@ void ShoegazeSynth::releaseSequenceVoices() {
 }
 
 void ShoegazeSynth::panic() {
-    mSustainDown = false;
+    mSustainDown = {};
     mPitchBendTarget = 0.0f;
     mPitchBendSmooth = 0.0f;
     mModWheelTarget = 0.0f;
@@ -224,14 +224,14 @@ void ShoegazeSynth::handleEventInternal(const MidiEvent& ev, bool fromSequence) 
             const float vel = ev.value > 0.0f ? std::clamp(ev.value, 0.01f, 1.0f)
                                               : (ev.data2 > 0 ? ev.data2 / 127.0f : 0.0f);
             if (vel <= 0.0f) {
-                triggerNoteOff(ev.channel, ev.data1);
+                triggerNoteOff(ev.channel, ev.data1, fromSequence);
             } else {
                 triggerNoteOn(ev.channel, ev.data1, vel, fromSequence);
             }
             break;
         }
         case kMidiNoteOff:
-            triggerNoteOff(ev.channel, ev.data1);
+            triggerNoteOff(ev.channel, ev.data1, fromSequence);
             break;
         case kMidiPitchBend:
             mPitchBendTarget = std::clamp(ev.value, -1.0f, 1.0f);
@@ -244,9 +244,9 @@ void ShoegazeSynth::handleEventInternal(const MidiEvent& ev, bool fromSequence) 
                 mModWheelTarget = norm;
             } else if (ev.data1 == 64) {
                 const bool down = ev.data2 >= 64 || ev.value >= 0.5f;
-                if (mSustainDown && !down) {
+                if (mSustainDown[fromSequence][ev.channel & 15] && !down) {
                     for (auto& v : mVoices) {
-                        if (v.active && v.sustained) {
+                        if (v.active && v.sustained && v.sourceChannel == ev.channel && v.fromSequence == fromSequence) {
                             v.sustained = false;
                             v.released = true;
                             v.envStage = 3.0f;
@@ -256,7 +256,7 @@ void ShoegazeSynth::handleEventInternal(const MidiEvent& ev, bool fromSequence) 
                         }
                     }
                 }
-                mSustainDown = down;
+                mSustainDown[fromSequence][ev.channel & 15] = down;
             } else if (ev.data1 == 123 || ev.data1 == 120) {
                 allNotesOff();
             }
@@ -383,6 +383,7 @@ void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t sourceNote, uint
     v.released = false;
     v.sustained = false;
     v.fromSequence = fromSequence;
+    v.press = mPress;
     v.source = source;
     v.note = soundNote;
     v.sourceNote = sourceNote;
@@ -461,14 +462,14 @@ void ShoegazeSynth::triggerSingleVoice(uint8_t channel, uint8_t sourceNote, uint
         const auto& sl = sset->chromatic;
         const float root = getParam(kInstSampleRoot);
         const float semi = (static_cast<float>(soundNote) - root) + sl.fineTuneCents * 0.01f;
-        v.sampleStep = std::pow(2.0, semi / 12.0);
+        v.sampleStep = std::pow(2.0, semi / 12.0) * (sl.sampleRate > 0 ? double(sl.sampleRate) / mSampleRate : 1.0);
         v.sampleReverse = (getParam(kInstSampleReverse) >= 0.5f) || sl.reverse;
         v.sampleLoop = (getParam(kInstSampleLoop) >= 0.5f) || sl.loop;
         v.sampleGated = true;
         v.samplePos = v.sampleReverse ? std::max(0.0, static_cast<double>(sl.frames - 2)) : 0.0;
     } else if (source == kSrcUserPad && sset && padIdx < 16 && sset->pads[padIdx].frames > 0) {
         const auto& sl = sset->pads[padIdx];
-        v.sampleStep = std::pow(2.0, sl.fineTuneCents / 1200.0);
+        v.sampleStep = std::pow(2.0, sl.fineTuneCents / 1200.0) * (sl.sampleRate > 0 ? double(sl.sampleRate) / mSampleRate : 1.0);
         v.sampleReverse = sl.reverse;
         v.sampleLoop = sl.loop;
         v.sampleGated = sl.gated;
@@ -502,6 +503,7 @@ void ShoegazeSynth::triggerReleaseNoise(const Voice& releasedVoice) {
 }
 
 void ShoegazeSynth::triggerNoteOn(uint8_t channel, uint8_t note, float velocity, bool fromSequence) {
+    ++mPress;
     const int patch = static_cast<int>(std::lround(getParam(kInstPatch)));
     const InstrumentSampleSet* sset = mSamples.load(std::memory_order_acquire);
 
@@ -633,17 +635,23 @@ void ShoegazeSynth::triggerNoteOn(uint8_t channel, uint8_t note, float velocity,
     emitGuitarPitch(static_cast<uint8_t>(gNote), velocity, static_cast<uint8_t>(bestString), delay, pan);
 }
 
-void ShoegazeSynth::triggerNoteOff(uint8_t channel, uint8_t note) {
+void ShoegazeSynth::triggerNoteOff(uint8_t channel, uint8_t note, bool fromSequence) {
+    // FIFO per key, preserving the entire fan-out of a legacy voicing.
+    uint64_t oldest = UINT64_MAX;
+    for (const auto& v : mVoices)
+        if (v.active && !v.released && !v.sustained && v.fromSequence == fromSequence &&
+            v.source != kSrcReleaseNoise && v.sourceChannel == channel && v.sourceNote == note)
+            oldest = std::min(oldest, v.press);
     // CRITICAL v0.15.0 FIX:
     // Match against sourceNote & sourceChannel (NEVER channel==0 wildcard, NEVER transposed v.note)
     // so shared chord tones and octave-remapped voices release cleanly and independently!
     for (auto& v : mVoices) {
         if (!v.active || v.released) continue;
         if (v.source == kSrcReleaseNoise) continue;
-        if (v.sourceNote == note && v.sourceChannel == channel) {
+        if (v.press == oldest && v.fromSequence == fromSequence && v.sourceNote == note && v.sourceChannel == channel) {
             if (v.source == kSrcDrum) continue;
             if (v.source == kSrcUserPad && !v.sampleGated) continue;
-            if (mSustainDown) {
+            if (mSustainDown[fromSequence][channel & 15]) {
                 v.sustained = true;
             } else {
                 v.released = true;
@@ -1535,7 +1543,7 @@ void ShoegazeSynth::chaseSequenceState(const MidiSequence* seq, int64_t pos) {
     mModWheelTarget = 0.0f;
     mModWheelSmooth = 0.0f;
     mChanPressure = 0.0f;
-    mSustainDown = false;
+    mSustainDown[1] = {};
     if (!seq || seq->events.empty()) return;
 
     for (const MidiEvent& ev : seq->events) {

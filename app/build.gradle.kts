@@ -13,8 +13,8 @@ android {
         applicationId = "com.anthonyalves.nosstudio"
         minSdk = 31
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.15.0"
+        versionCode = 25
+        versionName = "0.16.0"
 
         // arm64-v8a only; widen before a wider release.
         ndk { abiFilters += "arm64-v8a" }
@@ -77,6 +77,7 @@ android {
 }
 
 dependencies {
+    implementation("me.zhanghai.android.libarchive:library:1.1.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.compose.ui:ui")

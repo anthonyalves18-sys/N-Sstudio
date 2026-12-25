@@ -43,6 +43,7 @@ class AndroidMidiHost(
     val router: MpkControlRouter = MpkControlRouter(),
     private val onOutcome: (RoutedMidiOutcome) -> Unit,
     private val onDevicesChanged: (List<DiscoveredMidiPort>) -> Unit = {},
+    private val onSync: (Float?, MidiRealTimeKind?) -> Unit = { _, _ -> },
     private val onDeviceDisconnected: (String) -> Unit = {},
 ) {
     private val midiAvailable: Boolean =
@@ -70,9 +71,9 @@ class AndroidMidiHost(
 
     val clock = MidiClockEngine(
         sendRaw = { bytes -> sendExternalRaw(bytes) },
-        onExternalTempo = {},
-        onExternalTransport = {},
-        onClockLost = {},
+        onExternalTempo = { onSync(it, null) },
+        onExternalTransport = { onSync(null, it) },
+        onClockLost = { onSync(null, null) },
     )
 
     fun start() {
@@ -130,6 +131,7 @@ class AndroidMidiHost(
         discoveredPorts.values.sortedWith(compareBy({ it.deviceName }, { it.portIndex }, { !it.isInputToHost }))
 
     fun setPortRole(portId: String, role: AkaiPortRole) {
+        router.resetInput()
         val nextRoles = router.profile.portRoles + (portId to role)
         router.profile = router.profile.copy(portRoles = nextRoles)
         discoveredPorts[portId]?.let { existing ->
@@ -182,7 +184,7 @@ class AndroidMidiHost(
             if (outcome is RoutedMidiOutcome.ClockRealTime) {
                 clock.onIncomingRealTime(outcome.kind, outcome.timestampNs)
             }
-            if (midiThruEnabled && externalOutPortId.isNotEmpty() && externalOutPortId != portId &&
+            if (midiThruEnabled && externalOutPortId.isNotEmpty() && externalOutPortId.split(":").getOrNull(1) != portId.split(":").getOrNull(1) &&
                 outcome is RoutedMidiOutcome.MusicalEvent
             ) {
                 sendExternalRaw(parsed.rawBytes, externalOutPortId)
@@ -193,6 +195,7 @@ class AndroidMidiHost(
 
     fun simulateHotDisconnect(deviceName: String) {
         parsersByPort.clear()
+        router.resetInput()
         onDeviceDisconnected(deviceName)
     }
 
@@ -264,6 +267,7 @@ class AndroidMidiHost(
             discoveredPorts.remove(k)
         }
         runCatching { dev?.close() }
+        router.resetInput()
         onDeviceDisconnected(removedName)
         publishDevices()
     }
