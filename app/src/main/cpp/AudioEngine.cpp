@@ -597,8 +597,31 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
         return nullptr;
     });
 
+    const int rate = mSampleRate.load(std::memory_order_relaxed);
+    for (TrackRT* tr : arr->tracks) {
+        const int id = tr->pocketSource.load();
+        if (mCbSeekedThisBurst || id <= 0) tr->pocket = {};
+        if (id <= 0) continue;
+        const float* key = nullptr;
+        int valid = frames, channel = -1;
+        for (TrackRT* src : arr->tracks) {
+            if (src->id != id || src == tr || src->mute.load() || (anySolo && !src->solo.load())) continue;
+            key = src->scratch.data();
+            // Capture can drive the detector without feeding the mic to the speakers.
+            if (recActive && src->capturing.load() && !src->monitor.load()) {
+                const int mode = src->inputMode.load();
+                key = inputLive && mode != kInputNone ? mInFloat.data() : nullptr;
+                valid = std::min(frames, int(mInFramesThisBurst));
+                channel = mode == kInputCh1 ? 0 : mode == kInputCh2 ? 1 : -1;
+            }
+            break;
+        }
+        tr->pocket.prepare(tr->pocketCurve.data(), frames, rate, key, valid, tr->pocketDepth.load(), channel);
+    }
+
     int meterCount = 0;
     for (TrackRT* tr : arr->tracks) {
+        tr->pocket.apply(tr->scratch.data(), tr->pocketCurve.data(), frames, rate);
         EffectChain* chain = tr->chain.load(std::memory_order_acquire);
         auto* lanes = rolling ? tr->automation.load(std::memory_order_acquire) : nullptr;
         const bool suppressSilent =
@@ -1152,13 +1175,15 @@ void AudioEngine::removeTrack(int64_t gen, int trackId) {
 }
 
 void AudioEngine::setTrackParams(int64_t gen, int trackId, float gain, float pan, bool mute,
-                                 bool solo, bool armed, int inputMode, bool monitor) {
+                                 bool solo, bool armed, int inputMode, bool monitor, int pocketSource, int pocketDepth) {
     PAW_ASSERT_CONTROL();
     std::lock_guard<std::mutex> lock(mControlMutex);
     if (!acceptGenLocked(gen, "setTrackParams")) return;
     TrackRT* tr = trackForParamsLocked(trackId);
     const bool wasSolo = tr->solo.load(std::memory_order_relaxed);
     tr->gain.store(gain, std::memory_order_relaxed);
+    tr->pocketDepth.store(pocketDepth);
+    tr->pocketSource.store(pocketSource);
     tr->pan.store(pan, std::memory_order_relaxed);
     tr->mute.store(mute, std::memory_order_relaxed);
     tr->solo.store(solo, std::memory_order_relaxed);

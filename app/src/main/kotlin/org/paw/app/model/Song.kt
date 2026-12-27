@@ -231,6 +231,9 @@ data class Track(
     val compCrossfadeMs: Int = 8,
     val instrument: InstrumentConfig? = null,
     val midiClips: List<MidiClip> = emptyList(),
+    val pocketSource: Int = 0,
+    val pocketDepth: Int = 3, // dB, negative for full-band
+
 )
 
 data class Song(
@@ -454,6 +457,8 @@ private fun Track.toJson() = JSONObject().apply {
     if (samples.isNotEmpty()) put("samples", JSONArray(samples.map { it.toJson() }))
     put("gain", gain.toDouble())
     put("pan", pan.toDouble())
+    if (pocketSource > 0) put("pocketSource", pocketSource)
+    if (pocketDepth != 3) put("pocketDepth", pocketDepth)
     put("mute", mute)
     put("solo", solo)
     put("armed", armed)
@@ -620,6 +625,8 @@ private fun trackFromJson(o: JSONObject): Track {
             ?: emptyList(),
         gain = o.getDouble("gain").toFloat(),
         pan = o.getDouble("pan").toFloat(),
+        pocketSource = o.optInt("pocketSource", 0).coerceAtLeast(0),
+        pocketDepth = o.optInt("pocketDepth", 3).takeIf { it in listOf(2, 3, 6, -2, -3, -6) } ?: 3,
         mute = o.getBoolean("mute"),
         solo = o.getBoolean("solo"),
         armed = o.getBoolean("armed"),

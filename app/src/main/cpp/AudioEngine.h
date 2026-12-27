@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "VocalPocket.h"
 #include "MidiTypes.h"
 #include "RingBuffer.h"
 #include "Audition.h"
@@ -179,7 +180,7 @@ public:
     void syncTrackClips(int64_t gen, int trackId, std::vector<ClipRef> clips);
     void removeTrack(int64_t gen, int trackId);
     void setTrackParams(int64_t gen, int trackId, float gain, float pan, bool mute, bool solo,
-                        bool armed, int inputMode, bool monitor);
+                        bool armed, int inputMode, bool monitor, int pocketSource, int pocketDepth);
     // Takes ownership either way: a chain arriving for a stale generation is
     // deleted rather than installed.
     void setTrackChain(int64_t gen, int trackId, EffectChain* chain);
@@ -342,6 +343,9 @@ private:
         std::unique_ptr<RingBuffer> ring;
         // Callback-owned.
         std::vector<float> scratch;
+        std::array<float, kMaxBurst> pocketCurve;
+        VocalPocket pocket;
+        std::atomic<int> pocketSource{0}, pocketDepth{3};
         float smoothL = 0.0f, smoothR = 0.0f;
         // Disk-thread-owned.
         int64_t renderPos = 0;

@@ -350,10 +350,10 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_removeTrack(JNIEnv*, jobject, jlo
 }
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_setTrackParams(
-        JNIEnv*, jobject, jlong gen, jint trackId, jfloat gain, jfloat pan, jboolean mute,
+        JNIEnv*, jobject, jlong gen, jint trackId, jfloat gain, jfloat pan, jint pocketSource, jint pocketDepth, jboolean mute,
         jboolean solo, jboolean armed, jint inputMode, jboolean monitor) {
     AudioEngine::instance().setTrackParams(gen, trackId, gain, pan, mute, solo, armed, inputMode,
-                                           monitor);
+                                           monitor, pocketSource, pocketDepth);
 }
 
 JNIEXPORT jint JNICALL Java_org_paw_app_Engine_transportPlayPause(JNIEnv*, jobject) {
@@ -570,7 +570,7 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownSetSampler(
 }
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownAddTrack(
-        JNIEnv* env, jobject, jint trackId, jboolean isMaster, jfloat gain, jfloat pan, jboolean mute,
+        JNIEnv* env, jobject, jint trackId, jboolean isMaster, jfloat gain, jfloat pan, jint pocketSource, jint pocketDepth, jboolean mute,
         jboolean solo, jobjectArray paths, jlongArray srcStarts, jlongArray lengths,
         jlongArray timelineStarts, jlongArray fadeIns, jlongArray fadeOuts, jlongArray gains,
         jobjectArray effectIds, jobjectArray controlValues,
@@ -579,6 +579,8 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_mixdownAddTrack(
     t.id = trackId;
     t.gain = gain;
     t.pan = pan;
+    t.pocketSource = pocketSource;
+    t.pocketDepth = pocketDepth;
     t.mute = mute;
     t.solo = solo;
     t.clips = toClips(env, paths, srcStarts, lengths, timelineStarts, fadeIns, fadeOuts, gains);

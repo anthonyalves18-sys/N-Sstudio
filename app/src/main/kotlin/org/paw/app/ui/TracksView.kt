@@ -455,6 +455,7 @@ private fun TrackHeader(
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var pocketOpen by remember(track.id) { mutableStateOf(false) }
     val beat = track.kind == TRACK_BEAT
     val inst = track.kind == org.paw.app.model.TRACK_INSTRUMENT
     val open: (Boolean) -> Unit = { focusInput ->
@@ -550,32 +551,56 @@ private fun TrackHeader(
                     ) {
                         Text("⋮", style = NameStyle.copy(fontSize = 12.sp, color = Colors.dim))
                     }
-                    DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Colors.panel) {
-                        if (inst) {
+                    if (menuOpen || pocketOpen) {
+                        val sources = controller.song.tracks.filter {
+                            it.id != track.id && it.kind == org.paw.app.model.TRACK_AUDIO
+                        }
+                        DropdownMenu(menuOpen || pocketOpen, {
+                            menuOpen = false
+                            pocketOpen = false
+                        }, containerColor = Colors.panel) {
+                            if (pocketOpen) {
+                                PocketOptions(controller, track, sources) { pocketOpen = false }
+                                return@DropdownMenu
+                            }
+                            val source = sources.find { it.id == track.pocketSource }
                             DropdownMenuItem(
-                                text = { Text("Open MIDI Editor", style = BodyStyle) },
+                                text = { Text(source?.let { "Vocal Pocket · " + it.name } ?: "Vocal Pocket",
+                                    style = BodyStyle.copy(color = if (source == null) Colors.text else Colors.accent)) },
+                                onClick = {
+                                    if (source == null && sources.size == 1) {
+                                        controller.updateTrack(track.id) { it.copy(pocketSource = sources.first().id) }
+                                    }
+                                    menuOpen = false
+                                    pocketOpen = true
+                                },
+                            )
+                            if (inst) {
+                                DropdownMenuItem(
+                                    text = { Text("Open MIDI Editor", style = BodyStyle) },
+                                    onClick = {
+                                        menuOpen = false
+                                        selectTrack(controller, ui, track.id)
+                                        ui.openMidiEditor(track.id)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Track Inspector / FX", style = BodyStyle) },
                                 onClick = {
                                     menuOpen = false
                                     selectTrack(controller, ui, track.id)
-                                    ui.openMidiEditor(track.id)
+                                    ui.open(SongPanel.Inspector(track.id))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete Track", style = BodyStyle.copy(color = Colors.red)) },
+                                onClick = {
+                                    menuOpen = false
+                                    requestDeleteTrack(controller, ui, track)
                                 },
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text("Track Inspector / FX", style = BodyStyle) },
-                            onClick = {
-                                menuOpen = false
-                                selectTrack(controller, ui, track.id)
-                                ui.open(SongPanel.Inspector(track.id))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete Track", style = BodyStyle.copy(color = Colors.red)) },
-                            onClick = {
-                                menuOpen = false
-                                requestDeleteTrack(controller, ui, track)
-                            },
-                        )
                     }
                 }
             }
@@ -821,4 +846,41 @@ internal fun MessageBanner(controller: SongController, modifier: Modifier) {
         // text says which.
         Text(msg, style = BodyStyle.copy(color = Colors.text), maxLines = 2)
     }
+}
+
+@Composable
+private fun PocketOptions(controller: SongController, track: Track, sources: List<Track>, close: () -> Unit) {
+    val depth = track.pocketDepth
+    val active = sources.any { it.id == track.pocketSource }
+    fun set(source: Int = track.pocketSource, amount: Int = depth) {
+        controller.updateTrack(track.id) { it.copy(pocketSource = source, pocketDepth = amount) }
+    }
+    @Composable
+    fun choice(label: String, selected: Boolean, action: () -> Unit) {
+        DropdownMenuItem(
+            text = {
+                Text(if (selected) "✓ $label" else label,
+                    style = BodyStyle.copy(color = if (selected) Colors.accent else Colors.text))
+            },
+            onClick = action,
+        )
+    }
+    Text("Vocal Pocket · ${track.name}", style = BodyStyle, modifier = Modifier.padding(16.dp))
+    if (active) {
+        choice("Off", false) { set(source = 0); close() }
+        choice("Mids only", depth > 0) { set(amount = kotlin.math.abs(depth)) }
+        choice("Whole beat", depth < 0) { set(amount = -kotlin.math.abs(depth)) }
+        for ((db, name) in listOf(2 to "Light", 3 to "Normal", 6 to "Strong")) {
+            choice("$name · up to $db dB", kotlin.math.abs(depth) == db) {
+                set(amount = if (depth < 0) -db else db)
+            }
+        }
+    }
+    Text(if (sources.isEmpty()) "Add a vocal track first" else "Choose the vocal that triggers the dip",
+        style = MonoDimStyle, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    for (src in sources) {
+        val number = controller.song.tracks.indexOfFirst { it.id == src.id } + 1
+        choice("$number · ${src.name}", src.id == track.pocketSource) { set(source = src.id) }
+    }
+    choice("Done", false, close)
 }

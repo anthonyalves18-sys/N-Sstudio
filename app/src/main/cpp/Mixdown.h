@@ -18,6 +18,7 @@ struct MixdownTrack {
     std::vector<ClipRef> clips;
     float gain = 1.0f;
     float pan = 0.0f;
+    int pocketSource = 0, pocketDepth = 3;
     bool mute = false;
     bool solo = false;
     std::vector<std::string> effectIds;

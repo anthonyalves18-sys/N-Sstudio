@@ -1,3 +1,4 @@
+#include "VocalPocket.h"
 // Host-side sanity checks for the engine layers that don't need Android:
 // WavReader, TimelineRenderer, peaks, the LADSPA host with the built-in
 // effects, and the offline mixdown. Build and run:
@@ -1037,7 +1038,50 @@ static void testCaptureSuppression() {
     check(std::sqrt(postVocalRms / postN) > 0.2, "post-punch playback resumes cleanly");
 }
 
+static void testPocket() {
+    auto ratio = [](int hz, int depth, int channel) {
+        VocalPocket p;
+        float key[256]{}, x[256], curve[128];
+        for(int i=0; i<128; ++i) key[2*i] = .2f;
+        double before=0, after=0;
+        for(int block=0; block<375; ++block) {
+            p.prepare(curve,128,48000,key,128,depth,channel);
+            for(int i=0; i<128; ++i) {
+                x[2*i] = x[2*i+1] = std::sin(6.28318530718*hz*(block*128+i)/48000);
+                if(block>=225) before += x[2*i]*x[2*i];
+            }
+            p.apply(x,curve,128,48000);
+            if(block>=225) for(int i=0;i<128;++i) after += x[2*i]*x[2*i];
+        }
+        return 10*std::log10(after/before);
+    };
+    check(std::abs(ratio(2400,3,-1)+3)<.01, "Pocket normal cuts 3 dB at 2.4 kHz");
+    check(std::abs(ratio(100,6,0))<.05, "Pocket preserves bass");
+    check(std::abs(ratio(100,-6,0)+6)<.01, "Whole beat reduces bass by 6 dB");
+    check(std::abs(ratio(2400,6,1))<.001, "Silent selected mic leaves beat untouched");
+
+    writeRampTake("/tmp/pocket.wav", 9600);
+    MixdownTrack a, b;
+    a.id=1; a.clips={{"/tmp/pocket.wav",0,9600,0}}; a.gain=.5f;
+    b=a; b.id=2; b.gain=.25f;
+    a.pocketSource=2; a.pocketDepth=-6;
+    auto sample = [](std::vector<MixdownTrack> tracks) {
+        std::string out="/tmp/pocket-out.wav", err;
+        auto result=renderMixdown(tracks,MixdownTrack{},SampleBank{},HitList{},48000,out);
+        WavReader r;
+        check(result.empty() && r.open(out,err),"Pocket export renders");
+        float x[2]{};
+        r.readFrames(8500,1,x,2);
+        return x[0];
+    };
+    float ducked=sample({a,b});
+    check(std::abs(ducked-.2503f)<.002 && ducked==sample({b,a}),"Export respects routing in either track order");
+    b.mute=true;
+    check(std::abs(sample({a,b})-.25f)<.001 && std::abs(sample({a})-.25f)<.001,"Muted or missing source bypasses pocket");
+}
+
 int main() {
+    testPocket();
     testAudition();
     EffectHost::instance().scan("");
     testManualProduction();

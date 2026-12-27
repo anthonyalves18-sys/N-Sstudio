@@ -851,7 +851,7 @@ class SongController(
 
     private fun syncParams(track: Track) {
         Engine.setTrackParams(
-            gen, track.id, track.gain, track.pan, track.mute, track.solo, track.armed,
+            gen, track.id, track.gain, track.pan, track.pocketSource, track.pocketDepth, track.mute, track.solo, track.armed,
             effectiveMode(track), track.monitor,
         )
     }
@@ -949,7 +949,8 @@ class SongController(
     /** Exactly the fields setTrackParams pushes, including the routing that
      *  effectiveMode() derives, not the saved device it derives it from. */
     private fun paramsMatch(a: Track, b: Track): Boolean =
-        a.gain == b.gain && a.pan == b.pan && a.mute == b.mute && a.solo == b.solo &&
+        a.pocketSource == b.pocketSource && a.pocketDepth == b.pocketDepth &&
+            a.gain == b.gain && a.pan == b.pan && a.mute == b.mute && a.solo == b.solo &&
             a.armed == b.armed && a.monitor == b.monitor &&
             effectiveMode(a) == effectiveMode(b)
 
@@ -1181,7 +1182,7 @@ class SongController(
     private fun previewParams(trackId: Int, gain: Float? = null, pan: Float? = null) {
         val t = song.track(trackId) ?: return
         Engine.setTrackParams(
-            gen, t.id, gain ?: t.gain, pan ?: t.pan, t.mute, t.solo, t.armed,
+            gen, t.id, gain ?: t.gain, pan ?: t.pan, t.pocketSource, t.pocketDepth, t.mute, t.solo, t.armed,
             effectiveMode(t), t.monitor,
         )
     }
@@ -1478,7 +1479,8 @@ class SongController(
         // Only the clip/track references die with the track; recordings, frozen takes,
         // assigned samples, FX, automation, and MIDI stay preserved in undo history.
         val nextTracks = song.tracks.filterNot { it.id == trackId }
-        commit(song.copy(tracks = nextTracks))
+            .map { if (it.pocketSource == trackId) it.copy(pocketSource = 0) else it }
+        commit(song.copy(tracks = nextTracks), *nextTracks.filter { song.track(it.id)?.pocketSource == trackId }.toTypedArray())
         Engine.removeTrack(gen, trackId)
         tuning.forget(trackId)
         if (target.kind == TRACK_BEAT) syncSampler()
@@ -2868,7 +2870,7 @@ class SongController(
         Engine.mixdownAddTrack(
             track.id,
             isMaster,
-            track.gain, track.pan, track.mute, track.solo,
+            track.gain, track.pan, track.pocketSource, track.pocketDepth, track.mute, track.solo,
             clips.map { paths[track.id to it.take] ?: absPath(it.take) }.toTypedArray(),
             clips.map { it.srcStart }.toLongArray(),
             clips.map { it.length }.toLongArray(),

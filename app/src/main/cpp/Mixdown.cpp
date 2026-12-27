@@ -1,3 +1,4 @@
+#include "VocalPocket.h"
 #include "Mixdown.h"
 
 #include <algorithm>
@@ -79,12 +80,15 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
         std::unique_ptr<ShoegazeSynth> synth;
         bool hasInstAuto = false;
         std::vector<float> buf;
+        VocalPocket pocket;
+        std::vector<float> curve;
     };
     std::vector<TrackState> states;
     states.reserve(tracks.size());
     for (const MixdownTrack& t : tracks) {
         TrackState st;
         st.model = &t;
+        if (t.pocketSource > 0) st.curve.resize(kChunk);
         st.buf.assign(kChunk * 2, 0.0f);
         if (!t.effectIds.empty())
             st.chain.reset(EffectHost::instance().buildChain(t.effectIds, t.effectValues,
@@ -148,6 +152,17 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
         });
 
         for (TrackState& st : states) {
+            if (st.curve.empty()) continue;
+            for (const auto& src : states) {
+                if (src.model->id != st.model->pocketSource || &src == &st ||
+                    src.model->mute || (anySolo && !src.model->solo)) continue;
+                st.pocket.prepare(st.curve.data(), frames, sampleRate, src.buf.data(), frames,
+                                  st.model->pocketDepth);
+                break;
+            }
+        }
+        for (TrackState& st : states) {
+            st.pocket.apply(st.buf.data(), st.curve.data(), frames, sampleRate);
             const MixdownTrack& t = *st.model;
             if (t.mute || (anySolo && !t.solo)) continue;
             processBus(st.buf.data(), mixBuf.data(), frames, pos, t.gain, t.pan, false, true,
