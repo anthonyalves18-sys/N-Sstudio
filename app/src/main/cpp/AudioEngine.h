@@ -166,6 +166,15 @@ public:
         mInputGain.store(gain, std::memory_order_relaxed);
     }
 
+    // Monitoring-only recording balance (never alters recorded takes or offline mixdown).
+    // backingDimGain in [0.063, 1.0] (-24..0 dB) dims non-armed tracks while recording or
+    // live-monitoring; monitorBoostGain in [1.0, 4.0] (0..+12 dB) boosts monitored mic audio.
+    void setRecordMonitorBalance(float backingDimGain, float monitorBoostGain) {
+        PAW_ASSERT_CONTROL();
+        mRecBackingDimGain.store(std::clamp(backingDimGain, 0.063f, 1.0f), std::memory_order_relaxed);
+        mRecMonitorBoostGain.store(std::clamp(monitorBoostGain, 1.0f, 4.0f), std::memory_order_relaxed);
+    }
+
     // Opens a song generation, resetting everything song-scoped in one place:
     // the registry (clips, rings, open take readers), the master's params and
     // chain, the loop, the metronome, the transport and the playhead. Streams
@@ -483,6 +492,8 @@ private:
     int mInDrainReadsLeft = kMaxDrainReads;       // callback thread only
     std::atomic<float> mInPeak[2] = {{0.0f}, {0.0f}};
     std::atomic<float> mInputGain{1.0f};
+    std::atomic<float> mRecBackingDimGain{1.0f};
+    std::atomic<float> mRecMonitorBoostGain{1.0f};
 
     // Song scope. mSongGen is the only generation whose mutations are
     // accepted; 0 means no song is open (nothing song-scoped is accepted).

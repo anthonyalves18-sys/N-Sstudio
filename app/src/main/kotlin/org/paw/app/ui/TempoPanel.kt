@@ -95,17 +95,64 @@ internal fun TempoPanel(controller: SongController, ui: SongUi, compact: Boolean
                 modifier = Modifier.fillMaxWidth(),
             )
             VSpace(if (compact) 12.dp else 6.dp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AppButton(
+                    "½×",
+                    enabled = bpm * 0.5f >= TEMPO_MIN,
+                    accent = Colors.dim,
+                    height = 28.dp,
+                    fontSize = 11.sp,
+                    onClick = { set(bpm * 0.5f) },
+                    modifier = Modifier.weight(1f),
+                )
+                AppButton(
+                    "2×",
+                    enabled = bpm * 2f <= TEMPO_MAX,
+                    accent = Colors.dim,
+                    height = 28.dp,
+                    fontSize = 11.sp,
+                    onClick = { set(bpm * 2f) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            VSpace(6.dp)
             TapButton(controller, onLive = { live = it }, onDone = { set(it) })
             VSpace(8.dp)
-            AppButton(
-                if (controller.beatAnalysisRunning) "Analyzing beat…" else "Analyze Beat (Key & BPM)",
-                enabled = !controller.beatAnalysisRunning,
-                accent = Colors.accent,
-                height = 30.dp,
-                fontSize = 11.sp,
-                onClick = { controller.analyzeSelectedOrInstrumental() },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AppButton(
+                    if (controller.beatAnalysisRunning) "Analyzing…" else "Analyze Beat",
+                    enabled = !controller.beatAnalysisRunning,
+                    accent = Colors.accent,
+                    height = 30.dp,
+                    fontSize = 11.sp,
+                    onClick = { controller.analyzeSelectedOrInstrumental() },
+                    modifier = Modifier.weight(1f),
+                )
+                if (song.analysis != null || controller.beatAnalysisResult != null) {
+                    AppButton(
+                        "Reanalyze",
+                        enabled = !controller.beatAnalysisRunning,
+                        accent = Colors.dim,
+                        height = 30.dp,
+                        fontSize = 10.5.sp,
+                        onClick = { controller.reanalyzeCurrentBeat() },
+                    )
+                }
+            }
+            song.analysis?.takeIf { it.sourceLabel.isNotBlank() }?.let { meta ->
+                VSpace(4.dp)
+                val manualTag = when {
+                    meta.bpmManual && meta.keyManual -> " · manual BPM/key"
+                    meta.bpmManual -> " · manual BPM"
+                    meta.keyManual -> " · manual key"
+                    else -> ""
+                }
+                Text(
+                    "Last analyzed: ${meta.sourceLabel}$manualTag",
+                    style = MonoDimStyle.copy(fontSize = 9.5.sp),
+                    maxLines = 1,
+                )
+            }
             VSpace(if (compact) 12.dp else 8.dp)
             PanelDivider()
             SettingRow("Beats per bar", labelWidth = 120.dp) {

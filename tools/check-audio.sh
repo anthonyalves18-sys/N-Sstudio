@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 cpp=app/src/main/cpp
 out=$(mktemp -d)
-trap 'rm -f "$out"/{effects,engine,sampler,tune,profile,beat,synth,guitar_compare}; rmdir "$out"' EXIT
+trap 'rm -f "$out"/{effects,engine,sampler,tune,profile,beat,synth,guitar_compare,v018_audio_compare}; rmdir "$out"' EXIT
 build() {
     name=$1
     shift
@@ -21,3 +21,5 @@ build profile "$cpp"/WavFile.cpp
 build beat "$cpp"/WavFile.cpp
 "${CXX:-g++}" -O2 -std=c++17 -Wall -Wextra -I"$cpp" -I"$cpp/vendor/daisysp" -I"$cpp/vendor/daisysp/Utility" tools/guitar_compare.cpp "$cpp"/{WavFile,GuitarBank,ShoegazeSynth}.cpp -o "$out/guitar_compare"
 "$out/guitar_compare"
+"${CXX:-g++}" -O2 -std=c++17 -Wall -Wextra -I"$cpp" -I"$cpp/vendor/daisysp" -I"$cpp/vendor/daisysp/Utility" tools/v018_audio_compare.cpp "$cpp"/WavFile.cpp "$cpp"/effects/BuiltinEffects.cpp "${daisysp[@]}" -o "$out/v018_audio_compare"
+"$out/v018_audio_compare"

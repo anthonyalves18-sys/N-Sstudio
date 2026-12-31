@@ -99,8 +99,9 @@ inline void applyAutomationAt(const AutoSet* set, int64_t frame, float& gain, fl
 inline float processBus(float* input, float* out, int frames, int64_t pos,
                         float gain, float pan, bool mute, bool add, EffectChain* chain,
                         const AutoSet* set, float& left, float& right, bool offline = false,
-                        int64_t loopStart = -1, int64_t loopEnd = -1) {
+                        int64_t loopStart = -1, int64_t loopEnd = -1, int sampleRate = 48000) {
     const bool automated = set && !set->lanes.empty();
+    const float smoothCoef = 1.f - std::exp(-1.f / (0.005f * static_cast<float>(std::max(8000, sampleRate))));
     float peak = 0;
     for (int off = 0; off < frames;) {
         int64_t at = pos+off;
@@ -115,8 +116,8 @@ inline float processBus(float* input, float* out, int frames, int64_t pos,
         const PanGains target = panGains(mute ? 0.f : g, p);
         if (offline && !automated) { left = target.l; right = target.r; }
         for (int i = off; i < off+n; ++i) {
-            left += 0.00416f * (target.l - left);
-            right += 0.00416f * (target.r - right);
+            left += smoothCoef * (target.l - left);
+            right += smoothCoef * (target.r - right);
             const float l = input[2*i] * left, r = input[2*i+1] * right;
             out[2*i] = (add ? out[2*i] : 0.f) + l;
             out[2*i+1] = (add ? out[2*i+1] : 0.f) + r;

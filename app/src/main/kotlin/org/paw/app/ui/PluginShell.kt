@@ -469,6 +469,14 @@ private fun FloatingDesktopPluginWindow(
                     }
                 }
                 HorizontalDivider(color = Colors.line, thickness = 1.dp)
+                val hasInternalMix = pid in setOf(
+                    "builtin:paw_reverb",
+                    "builtin:paw_delay",
+                    "builtin:paw_chorus",
+                    "builtin:nos_doubler",
+                    "builtin:nos_color",
+                )
+                val showShellMix = !hasInternalMix || fx.mix < 0.999f
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -477,9 +485,28 @@ private fun FloatingDesktopPluginWindow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.weight(1f)) {
-                        CompositionLocalProvider(LocalAutomationUi provides ui) {
-                            MixRow(c, id, index, fx.bypass, fx.mix)
+                    if (showShellMix) {
+                        Box(Modifier.weight(1f)) {
+                            CompositionLocalProvider(LocalAutomationUi provides ui) {
+                                MixRow(c, id, index, fx.bypass, fx.mix)
+                            }
+                        }
+                    } else {
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AppButton(
+                                label = if (fx.bypass) "Bypassed" else "Active",
+                                onClick = { c.setEffectState(id, index, !fx.bypass, fx.mix) },
+                                filled = !fx.bypass,
+                                accent = if (fx.bypass) Colors.dim else Colors.green,
+                                height = 22.dp,
+                                fontSize = 9.5.sp,
+                                padding = 7.dp,
+                            )
+                            Text("Internal Wet/Dry", style = MonoDimStyle.copy(fontSize = 9.5.sp))
                         }
                     }
                     if (pid != TUNE) {
@@ -567,6 +594,7 @@ private fun pluginModelCode(pluginId: String): String? = when (pluginId) {
     "builtin:nos_dyneq" -> "DYN-EQ"
     "builtin:nos_soothe" -> "RES-1"
     "builtin:nos_air" -> "AIR-1"
+    "builtin:nos_color" -> "CLR-5"
     "builtin:nos_sat" -> "SAT-1"
     "builtin:nos_formant" -> "FMT-1"
     "builtin:nos_doubler" -> "DBL-2"
@@ -647,6 +675,56 @@ private fun PluginControls(c: SongController, track: Track, index: Int, plugin: 
                             maxLines = 1,
                         )
                     }
+                }
+            }
+        }
+        // Quick Vocal Tune presets (Natural, Balanced, Tight, Hard Tune) — preserves key/scale/formants/engine.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 4.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Colors.well)
+                .border(1.dp, Colors.line, RoundedCornerShape(4.dp))
+                .padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                "PRESET",
+                style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim, letterSpacing = 0.8.sp),
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+            org.paw.app.TUNE_PRESETS.forEach { preset ->
+                val active = kotlin.math.abs((fx.values.getOrNull(2) ?: 85f) - preset.strength) < 1f &&
+                    kotlin.math.abs((fx.values.getOrNull(3) ?: 45f) - preset.retuneMs) < 1f &&
+                    kotlin.math.abs((fx.values.getOrNull(4) ?: 45f) - preset.humanize) < 1f &&
+                    kotlin.math.abs((fx.values.getOrNull(5) ?: 8f) - preset.toleranceCt) < 1f
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (active) Colors.accentFill else Colors.raised)
+                        .border(1.dp, if (active) Colors.accent else Colors.line, RoundedCornerShape(3.dp))
+                        .clickable {
+                            c.beginGesture()
+                            c.setEffectValue(id, index, 2, preset.strength, undoable = false)
+                            c.setEffectValue(id, index, 3, preset.retuneMs, undoable = false)
+                            c.setEffectValue(id, index, 4, preset.humanize, undoable = false)
+                            c.setEffectValue(id, index, 5, preset.toleranceCt, undoable = false)
+                        }
+                        .padding(vertical = 5.dp, horizontal = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        preset.name,
+                        style = MonoStyle.copy(
+                            fontSize = 9.5.sp,
+                            color = if (active) Colors.accent else Colors.text,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

@@ -463,6 +463,8 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
     // through their track's effects.
     float inPeaks[kMaxMeters] = {};
     bool captureSilent[kMaxMeters] = {};
+    bool anyArmedAudio = false;
+    const float monBoost = mRecMonitorBoostGain.load(std::memory_order_relaxed);
     int trackIdx = 0;
     for (TrackRT* tr : arr->tracks) {
         const bool suppress = recActive && tr->capturing.load(std::memory_order_acquire);
@@ -473,6 +475,9 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
 
         const bool armed = tr->armed.load(std::memory_order_relaxed);
         const int mode = tr->inputMode.load(std::memory_order_relaxed);
+        if (armed && mode != kInputNone && (recActive || (monitorOn && inputLive))) {
+            anyArmedAudio = true;
+        }
         float inPeak = 0.0f;
         if (armed && mode != kInputNone && inputLive) {
             inPeak = mode == kInputCh2   ? mInPeak[1].load(std::memory_order_relaxed)
@@ -484,8 +489,8 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
                 for (int i = 0; i < n; ++i) {
                     const float l = mode == kInputCh2 ? mInFloat[2 * i + 1] : mInFloat[2 * i];
                     const float r = mode == kInputCh1 ? mInFloat[2 * i] : mInFloat[2 * i + 1];
-                    tr->scratch[2 * i] += l;
-                    tr->scratch[2 * i + 1] += r;
+                    tr->scratch[2 * i] += l * monBoost;
+                    tr->scratch[2 * i + 1] += r * monBoost;
                 }
             }
         }
@@ -619,6 +624,7 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
         tr->pocket.prepare(tr->pocketCurve.data(), frames, rate, key, valid, tr->pocketDepth.load(), channel);
     }
 
+    const float backingDim = anyArmedAudio ? mRecBackingDimGain.load(std::memory_order_relaxed) : 1.0f;
     int meterCount = 0;
     for (TrackRT* tr : arr->tracks) {
         tr->pocket.apply(tr->scratch.data(), tr->pocketCurve.data(), frames, rate);
@@ -631,10 +637,11 @@ void AudioEngine::mixTracks(int frames, bool rolling, bool inputLive, bool recAc
                            !tr->monitor.load(std::memory_order_relaxed));
         const bool silent = suppressSilent || tr->mute.load(std::memory_order_relaxed) ||
                             (anySolo && !tr->solo.load(std::memory_order_relaxed));
+        const float dimScale = tr->armed.load(std::memory_order_relaxed) ? 1.0f : backingDim;
         const float peak = processBus(tr->scratch.data(), mMixBuf.data(), frames, ph,
-                tr->gain.load(std::memory_order_relaxed), tr->pan.load(std::memory_order_relaxed),
+                tr->gain.load(std::memory_order_relaxed) * dimScale, tr->pan.load(std::memory_order_relaxed),
                 silent, true, chain, lanes && lanes->owner == chain ? lanes : nullptr,
-                tr->smoothL, tr->smoothR, false, ls, le);
+                tr->smoothL, tr->smoothR, false, ls, le, rate);
 
         // Armed tracks always show what the input is doing, even when the
         // fader is down or monitoring is off.
@@ -754,7 +761,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream* stream, vo
             mMaster.mute.load(std::memory_order_relaxed), false, masterChain,
             lanes && lanes->owner == masterChain ? lanes : nullptr, mMaster.smoothL, mMaster.smoothR, false,
             mLoopEnabled.load(std::memory_order_acquire) ? mLoopStart.load(std::memory_order_relaxed) : -1,
-            mLoopEnd.load(std::memory_order_relaxed)),
+            mLoopEnd.load(std::memory_order_relaxed),
+            mSampleRate.load(std::memory_order_relaxed)),
             std::memory_order_relaxed);
 
     // Metronome, post-master so faders can't swallow it. During count-in the

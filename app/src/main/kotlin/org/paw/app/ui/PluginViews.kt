@@ -129,6 +129,10 @@ internal fun PurposeBuiltPluginView(
             DspDecimatorView(c, id, index, plugin, fx, shallow)
             return true
         }
+        "builtin:nos_color" -> {
+            VocalColorView(c, id, index, plugin, fx, shallow)
+            return true
+        }
         else -> return false
     }
 }
@@ -607,31 +611,57 @@ private fun SaturationView(c: SongController, id: Int, index: Int, plugin: Plugi
 
 @Composable
 private fun DeEsserView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
-    val freq = fx.values.getOrElse(0) { 7000f }.coerceIn(2000f, 14000f)
-    val range = fx.values.getOrElse(2) { 8f }.coerceIn(0f, 18f)
+    val freq = fx.values.getOrElse(0) { 7000f }.coerceIn(2500f, 11500f)
+    val range = fx.values.getOrElse(2) { 9f }.coerceIn(0f, 18f)
+    val q = fx.values.getOrElse(3) { 2.05f }.coerceIn(0.7f, 6.0f)
+    val listen = fx.values.getOrElse(6) { 0f } >= 0.5f
     val warn = Colors.warn
     val line = Colors.line
 
     RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("SIBILANCE FOCUS BAND", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
-                Text("%.1f kHz · UP TO -%.1f dB".format(freq / 1000f, range), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = warn))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("SPLIT-BAND SIBILANCE DETECTOR", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text("%.1f kHz · Q %.1f · MAX -%.0f dB".format(freq / 1000f, q, range), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = warn))
             }
-            Canvas(Modifier.fillMaxWidth().height(54.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(50.dp)) {
                 val w = size.width
                 val h = size.height
-                val u = ((freq - 2000f) / 12000f).coerceIn(0.08f, 0.92f)
+                val u = ((freq - 2500f) / 9000f).coerceIn(0.08f, 0.92f)
                 val cx = u * w
-                val bw = w * 0.16f
+                val bw = (w * (0.26f / q)).coerceIn(w * 0.05f, w * 0.36f)
                 drawLine(line, Offset(0f, h * 0.22f), Offset(w, h * 0.22f), 1.dp.toPx())
-                drawRect(warn.copy(alpha = 0.18f), Offset(cx - bw / 2f, h * 0.22f), Size(bw, (range / 18f) * h * 0.72f))
+                drawRect(warn.copy(alpha = 0.20f), Offset(cx - bw / 2f, h * 0.22f), Size(bw, (range / 18f) * h * 0.72f))
                 drawLine(warn, Offset(cx, 0f), Offset(cx, h), 1.8.dp.toPx())
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) {
+                    ReductionMeter(c, id, index)
+                }
+                if (plugin.ports.size > 6) {
+                    AppButton(
+                        label = if (listen) "Listen ON" else "Listen S",
+                        onClick = {
+                            c.beginGesture()
+                            c.setEffectValue(id, index, 6, if (listen) 0f else 1f)
+                        },
+                        filled = listen,
+                        accent = Colors.warn,
+                        height = 24.dp,
+                        fontSize = 10.sp,
+                        padding = 8.dp,
+                    )
+                }
             }
         }
     }
-    DeckSection("Sibilance Control", Modifier.fillMaxWidth(), recessed = false) {
-        KnobStrip(c, id, index, plugin, fx, listOf(0, 1, 2), dial = if (shallow) 50.dp else 58.dp, accent = Colors.warn)
+    DeckSection("Detection & Attenuation", Modifier.fillMaxWidth(), recessed = false) {
+        KnobStrip(c, id, index, plugin, fx, listOf(0, 1, 2), dial = if (shallow) 48.dp else 56.dp, accent = Colors.warn)
+    }
+    if (plugin.ports.size >= 6) {
+        DeckSection("Bandwidth & Ballistics", Modifier.fillMaxWidth(), recessed = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(3, 4, 5), dial = if (shallow) 44.dp else 50.dp, accent = Colors.accent)
+        }
     }
 }
 
@@ -696,15 +726,18 @@ private fun LimiterView(c: SongController, id: Int, index: Int, plugin: PluginIn
 private fun DelayView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
     val timeMs = fx.values.getOrElse(0) { 200f }
     val fb = (fx.values.getOrElse(1) { 25f } / 100f).coerceIn(0f, 0.95f)
+    val mixPct = fx.values.getOrElse(2) { 25f }.coerceIn(0f, 100f)
     val accent = Colors.accent
+    val bpm = c.song.tempoBpm.coerceIn(30f, 300f)
+    val quarterMs = 60000f / bpm
 
     RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("ECHO TAP DECAY", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
-                Text("%.0f ms · %.0f%% FEEDBACK".format(timeMs, fb * 100f), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
+                Text("%.0f ms · %.0f%% FB · %.0f%% WET".format(timeMs, fb * 100f, mixPct), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
             }
-            Canvas(Modifier.fillMaxWidth().height(68.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(64.dp)) {
                 val w = size.width
                 val h = size.height
                 val pad = 16f
@@ -716,13 +749,32 @@ private fun DelayView(c: SongController, id: Int, index: Int, plugin: PluginInfo
                     amp *= fb
                 }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("SYNC %.0f BPM".format(bpm), style = LabelStyle.copy(fontSize = 8.5.sp, color = Colors.dim))
+                listOf("1/16" to 0.25f, "1/8" to 0.5f, "1/8." to 0.75f, "1/4" to 1.0f, "1/2" to 2.0f).forEach { (lbl, mul) ->
+                    val targetMs = (quarterMs * mul).coerceIn(20f, 2000f)
+                    val active = abs(timeMs - targetMs) < 3f
+                    AppButton(
+                        lbl,
+                        filled = active,
+                        accent = if (active) Colors.accent else Colors.dim,
+                        height = 20.dp,
+                        fontSize = 9.sp,
+                        padding = 6.dp,
+                        onClick = {
+                            c.beginGesture()
+                            c.setEffectValue(id, index, 0, targetMs)
+                        },
+                    )
+                }
+            }
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         DeckSection("Delay Time", Modifier.weight(0.9f), recessed = false) {
-            KnobStrip(c, id, index, plugin, fx, listOf(0), dial = if (shallow) 56.dp else 64.dp, accent = Colors.accent)
+            KnobStrip(c, id, index, plugin, fx, listOf(0), dial = if (shallow) 54.dp else 62.dp, accent = Colors.accent)
         }
-        DeckSection("Feedback & Tone", Modifier.weight(1.3f), recessed = true) {
+        DeckSection("Feedback & Wet/Dry", Modifier.weight(1.3f), recessed = true) {
             KnobStrip(c, id, index, plugin, fx, listOf(1, 2), dial = if (shallow) 48.dp else 52.dp, accent = Colors.warn)
         }
     }
@@ -735,15 +787,16 @@ private fun ReverbView(c: SongController, id: Int, index: Int, plugin: PluginInf
     val sizePct = (fx.values.getOrElse(0) { 50f } / 100f).coerceIn(0.05f, 1f)
     val dampPct = (fx.values.getOrElse(1) { 50f } / 100f).coerceIn(0f, 1f)
     val preMs = fx.values.getOrElse(2) { 0f }.coerceIn(0f, 200f)
+    val mixPct = fx.values.getOrElse(3) { 25f }.coerceIn(0f, 100f)
     val accent = Colors.accent
 
     RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("ACOUSTIC DECAY ENVELOPE", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
-                Text("PRE %.0f ms · SIZE %.0f%% · DAMP %.0f%%".format(preMs, sizePct * 100f, dampPct * 100f), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
+                Text("PRE %.0f ms · SIZE %.0f%% · WET %.0f%%".format(preMs, sizePct * 100f, mixPct), style = MonoDimStyle.copy(fontSize = 9.5.sp, color = accent))
             }
-            Canvas(Modifier.fillMaxWidth().height(68.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(64.dp)) {
                 val w = size.width
                 val h = size.height
                 val preX = (preMs / 250f) * w * 0.25f
@@ -774,11 +827,11 @@ private fun ReverbView(c: SongController, id: Int, index: Int, plugin: PluginInf
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DeckSection("Space Size", Modifier.weight(0.9f), recessed = false) {
-            KnobStrip(c, id, index, plugin, fx, listOf(0), dial = if (shallow) 56.dp else 64.dp, accent = Colors.accent)
+        DeckSection("Space & Wet/Dry", Modifier.weight(1.2f), recessed = false) {
+            KnobStrip(c, id, index, plugin, fx, listOf(0, 3), dial = if (shallow) 50.dp else 58.dp, accent = Colors.accent)
         }
-        DeckSection("Damping & Pre-Delay", Modifier.weight(1.3f), recessed = true) {
-            KnobStrip(c, id, index, plugin, fx, listOf(1, 2), dial = if (shallow) 48.dp else 52.dp, accent = Colors.dim)
+        DeckSection("Damping & Pre-Delay", Modifier.weight(1.2f), recessed = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(1, 2), dial = if (shallow) 46.dp else 52.dp, accent = Colors.dim)
         }
     }
 }
@@ -1085,6 +1138,136 @@ private fun DspDecimatorView(c: SongController, id: Int, index: Int, plugin: Plu
     }
     DeckSection("Degradation Controls", Modifier.fillMaxWidth(), recessed = false, showFasteners = true) {
         KnobStrip(c, id, index, plugin, fx, listOf(0, 1, 2, 3), dial = if (shallow) 48.dp else 56.dp, accent = Colors.warn)
+    }
+}
+
+// ----------------------------------------- Vocal Color (5-Mode Parallel Coloration) --
+
+@Composable
+private fun VocalColorView(c: SongController, id: Int, index: Int, plugin: PluginInfo, fx: Effect, shallow: Boolean) {
+    val modeIdx = (fx.values.getOrElse(0) { 0f }).toInt().coerceIn(0, 4)
+    val drivePct = fx.values.getOrElse(1) { 25f }.coerceIn(0f, 100f)
+    val tonePct = fx.values.getOrElse(2) { 0f }.coerceIn(-100f, 100f)
+    val loHz = fx.values.getOrElse(3) { 140f }.coerceIn(20f, 1000f)
+    val hiHz = fx.values.getOrElse(4) { 9000f }.coerceIn(1500f, 18000f)
+    val mixPct = fx.values.getOrElse(5) { 50f }.coerceIn(0f, 100f)
+    val autoLevel = fx.values.getOrElse(7) { 1f } >= 0.5f
+    val bandSplit = fx.values.getOrElse(8) { 1f } >= 0.5f
+    val modes = listOf("Tape", "Tube", "Drive", "Amp", "Lo-Fi")
+    val warn = Colors.warn
+    val accent = Colors.accent
+    val line = Colors.line
+
+    // Mode strip (Tape, Tube, Drive, Amp, Lo-Fi)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        modes.forEachIndexed { m, label ->
+            val selected = m == modeIdx
+            AppButton(
+                label = label,
+                onClick = {
+                    c.beginGesture()
+                    c.setEffectValue(id, index, 0, m.toFloat())
+                },
+                filled = selected,
+                accent = if (selected) warn else Colors.dim,
+                height = 24.dp,
+                fontSize = 10.sp,
+                padding = 4.dp,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    RecessedOpticalWell(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("${modes[modeIdx].uppercase()} · 2× OVERSAMPLED", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                Text(
+                    "DRV %.0f%% · %.0f–%.1fk · WET %.0f%%".format(drivePct, loHz, hiHz / 1000f, mixPct),
+                    style = MonoDimStyle.copy(fontSize = 9.5.sp, color = warn),
+                )
+            }
+            Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+                val w = size.width
+                val h = size.height
+                drawLine(line, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), 1f)
+                drawLine(line, Offset(w * 0.5f, 0f), Offset(w * 0.5f, h), 1f)
+                drawLine(line.copy(alpha = 0.45f), Offset(0f, h), Offset(w, 0f), 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f)))
+                val drv = drivePct / 100f
+                val path = Path().apply {
+                    for (i in 0..80) {
+                        val x = (i / 40f) - 1f
+                        val y = when (modeIdx) {
+                            0 -> tanh((x * (1f + 5.5f * drv) + 0.12f * drv * x * x) * 0.85f)
+                            1 -> {
+                                val u = x * (1f + 7f * drv) + 0.18f * drv
+                                val p = if (u >= 0f) tanh(u * 1.15f) else u / (1f + abs(u) * 0.75f)
+                                (p - tanh(0.18f * drv * 1.15f)).coerceIn(-1f, 1f)
+                            }
+                            2 -> {
+                                val g = 1f + 11f * drv * drv + 3f * drv
+                                val s = (x * g) / kotlin.math.sqrt(1f + (x * g) * (x * g))
+                                tanh(s * (1f + 2.2f * drv))
+                            }
+                            3 -> {
+                                val g = 1f + 15f * drv * drv + 4f * drv
+                                val s0 = x * g + 0.22f * drv
+                                val s = if (s0 >= 0f) tanh(s0 * 1.3f) else tanh(s0 * 0.78f)
+                                (kotlin.math.atan(s * (1.2f + 2.8f * drv)) * 0.6366f)
+                            }
+                            else -> {
+                                val levels = 2f.pow(7f - 4.5f * drv)
+                                kotlin.math.round(tanh(x * (1f + 6f * drv)) * levels) / levels
+                            }
+                        }.coerceIn(-1f, 1f)
+                        val px = (i / 80f) * w
+                        val py = (0.5f - y * 0.42f) * h
+                        if (i == 0) moveTo(px, py) else lineTo(px, py)
+                    }
+                }
+                drawPath(path, warn.copy(alpha = 0.28f), style = Stroke(4.dp.toPx()))
+                drawPath(path, warn, style = Stroke(2.dp.toPx()))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                AppButton(
+                    label = if (autoLevel) "Auto Level ON" else "Auto Level OFF",
+                    onClick = {
+                        c.beginGesture()
+                        c.setEffectValue(id, index, 7, if (autoLevel) 0f else 1f)
+                    },
+                    filled = autoLevel,
+                    accent = accent,
+                    height = 22.dp,
+                    fontSize = 9.5.sp,
+                    padding = 7.dp,
+                )
+                AppButton(
+                    label = if (bandSplit) "Band Split ON" else "Full Band",
+                    onClick = {
+                        c.beginGesture()
+                        c.setEffectValue(id, index, 8, if (bandSplit) 0f else 1f)
+                    },
+                    filled = bandSplit,
+                    accent = warn,
+                    height = 22.dp,
+                    fontSize = 9.5.sp,
+                    padding = 7.dp,
+                )
+                Text(
+                    "TONE %+.0f%%".format(tonePct),
+                    style = MonoDimStyle.copy(fontSize = 9.5.sp, color = Colors.dim),
+                )
+            }
+        }
+    }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DeckSection("Color & Parallel Mix", Modifier.weight(1.25f), recessed = false, showFasteners = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(1, 2, 5), dial = if (shallow) 46.dp else 54.dp, accent = Colors.warn, style = KnobStyle.MachinedHardware)
+        }
+        DeckSection("Focus Band & Output", Modifier.weight(1.25f), recessed = true) {
+            KnobStrip(c, id, index, plugin, fx, listOf(3, 4, 6), dial = if (shallow) 44.dp else 50.dp, accent = Colors.accent)
+        }
     }
 }
 

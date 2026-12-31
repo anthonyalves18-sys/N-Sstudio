@@ -649,11 +649,18 @@ private fun ActiveAutomationLane(
             }
         }
 
-        // Curve area: left header readout + right interactive envelope canvas (exact shared height)
+        // Curve area: left header readout + right interactive envelope canvas (exact shared width with Timeline)
+        val latestLane by rememberUpdatedState(lane)
+        val latestTarget by rememberUpdatedState(target)
+        val latestMode by rememberUpdatedState(mode)
+        val latestWrite by rememberUpdatedState<(AutoLane?) -> Unit>({ next -> write(next) })
+        val lastTapPointFrame = remember(id) { mutableLongStateOf(-1L) }
+        val lastTapPointMs = remember(id) { mutableLongStateOf(0L) }
+
         Row(Modifier.fillMaxWidth().height(envDp.dp)) {
             Column(
                 Modifier
-                    .width((header - 2.dp).coerceAtLeast(88.dp))
+                    .width((header - 1.dp).coerceAtLeast(80.dp))
                     .fillMaxHeight()
                     .background(Colors.panel)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -682,7 +689,7 @@ private fun ActiveAutomationLane(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    KeyCap(if (isRange) "Val" else "Val") { numericEdit = true }
+                    KeyCap("Val") { numericEdit = true }
                     if (selected.isNotEmpty() || isRange) {
                         KeyCap("Time") { edit = true }
                         KeyCap("Del") {
@@ -701,22 +708,28 @@ private fun ActiveAutomationLane(
                     .fillMaxHeight()
                     .clipToBounds()
                     .background(Colors.raised)
-                    .pointerInput(lane, selecting, drawing, ui.snap, target) {
+                    .pointerInput(id, selecting, drawing, ui.snap) {
                         awaitEachGesture {
-                            val down = awaitFirstDown()
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val curLane = latestLane
+                            val curTarget = latestTarget
+                            val curMode = latestMode
                             val pad = AutomationLayoutMetrics.CANVAS_VPAD_DP.dp.toPx()
                             val ch = size.height.toFloat()
                             val h = (ch - 2f * pad).coerceAtLeast(1f)
+                            fun frac(valF: Float) = curTarget.norm(valF)
                             fun at(p: AutoPoint) = Offset(
                                 tl.pxOf(p.frame),
-                                AutomationLayoutMetrics.valueToY(fraction(p.value), ch, pad),
+                                AutomationLayoutMetrics.valueToY(frac(p.value), ch, pad),
                             )
-                            val hit = if (drawing) null else lane.points.minByOrNull { (at(it) - down.position).getDistanceSquared() }
-                                ?.takeIf { (at(it) - down.position).getDistance() < 14.dp.toPx() }
+                            // Generous 22 dp touch hit radius (mouse still picks closest point accurately)
+                            val hitRadiusPx = 22.dp.toPx()
+                            val hit = if (drawing) null else curLane.points.minByOrNull { (at(it) - down.position).getDistanceSquared() }
+                                ?.takeIf { (at(it) - down.position).getDistance() < hitRadiusPx }
                             val start = if (drawing) rawFrame(down.position.x) else frame(down.position.x)
                             val old = selection
                             val group = if (hit != null && old != null && hit.frame in old) old else hit?.let { it.frame..it.frame }
-                            val moving = lane.points.filter { group != null && it.frame in group }.map { it.frame }.toSet()
+                            val moving = curLane.points.filter { group != null && it.frame in group }.map { it.frame }.toSet()
                             if (currentEvent.buttons.isSecondaryPressed && hit != null) {
                                 selection = hit.frame..hit.frame
                                 mode = hit.curve
@@ -724,63 +737,123 @@ private fun ActiveAutomationLane(
                                 down.consume()
                                 return@awaitEachGesture
                             }
-                            down.consume()
+                            // Only grab down immediately when drawing, selecting a range, or grabbing an existing point.
+                            // On empty space, wait for touch slop so vertical scroll / horizontal pan work naturally!
+                            val ownsDown = drawing || selecting || hit != null
+                            if (ownsDown) down.consume()
                             var last = down.position
+                            var prevPos = down.position
                             var moved = false
+                            var panningTimeline = false
+                            var yieldedToVerticalScroll = false
                             var shift = 0L
                             val drawnPoints = mutableListOf<AutoPoint>()
                             if (drawing) {
-                                val initVal = target.value(AutomationLayoutMetrics.yToNorm(down.position.y, ch, pad))
-                                drawnPoints.add(AutoPoint(start, initVal, mode))
+                                val initVal = curTarget.value(AutomationLayoutMetrics.yToNorm(down.position.y, ch, pad))
+                                drawnPoints.add(AutoPoint(start, initVal, curMode))
                             }
                             do {
                                 val ev = awaitPointerEvent()
+                                // Multi-touch (pinch zoom) cancels single-finger automation editing cleanly
+                                if (ev.changes.count { it.pressed } > 1) {
+                                    draft = null
+                                    return@awaitEachGesture
+                                }
                                 val change = ev.changes.firstOrNull { it.id == down.id } ?: break
                                 last = change.position
                                 val d = last - down.position
-                                moved = moved || d.getDistance() > viewConfiguration.touchSlop
+                                val step = last - prevPos
+                                prevPos = last
+                                if (!moved && d.getDistance() > viewConfiguration.touchSlop) {
+                                    moved = true
+                                    if (!ownsDown) {
+                                        if (abs(d.x) >= abs(d.y)) {
+                                            panningTimeline = true
+                                        } else {
+                                            yieldedToVerticalScroll = true
+                                        }
+                                    }
+                                }
+                                if (yieldedToVerticalScroll) {
+                                    // Do not consume: let parent verticalScroll scroll the tracks smoothly.
+                                    continue
+                                }
+                                if (panningTimeline) {
+                                    tl.follow = false
+                                    tl.pan(-step.x)
+                                    change.consume()
+                                    continue
+                                }
                                 if (drawing) {
                                     val fx = rawFrame(last.x)
-                                    val fv = target.value(AutomationLayoutMetrics.yToNorm(last.y, ch, pad))
-                                    drawnPoints.add(AutoPoint(fx, fv, mode))
+                                    val fv = curTarget.value(AutomationLayoutMetrics.yToNorm(last.y, ch, pad))
+                                    drawnPoints.add(AutoPoint(fx, fv, curMode))
                                     val sorted = drawnPoints.sortedBy { it.frame }
                                     val lo = sorted.first().frame
                                     val hi = sorted.last().frame.coerceAtLeast(lo + 1L)
-                                    draft = lane.punch(lo, hi, target.base, sorted)
+                                    draft = curLane.punch(lo, hi, curTarget.base, sorted)
+                                    change.consume()
                                 } else if (selecting) {
                                     val end = frame(last.x)
                                     selection = minOf(start, end)..maxOf(start, end)
+                                    change.consume()
                                 } else if (moved && hit != null) {
                                     val fine = if (ev.keyboardModifiers.isShiftPressed) .1f else 1f
                                     shift = (frame(tl.pxOf(hit.frame) + d.x * fine) - hit.frame).coerceAtLeast(-moving.min())
-                                    draft = lane.move(moving, shift) { target.value(fraction(it) - d.y * fine / h) }
+                                    draft = curLane.move(moving, shift) { curTarget.value(frac(it) - d.y * fine / h) }
+                                    change.consume()
+                                } else if (ownsDown) {
+                                    change.consume()
                                 }
-                                change.consume()
                             } while (change.pressed)
+
+                            if (yieldedToVerticalScroll || panningTimeline) {
+                                draft = null
+                                return@awaitEachGesture
+                            }
+
                             when {
                                 drawing -> {
                                     val simplified = simplifyAutoPoints(drawnPoints, simplifyTol)
                                     if (simplified.size == 1) {
-                                        write(lane.insert(simplified))
+                                        latestWrite(curLane.insert(simplified))
                                         selection = simplified.first().frame..simplified.first().frame
                                     } else if (simplified.size >= 2) {
                                         val lo = simplified.first().frame
                                         val hi = simplified.last().frame.coerceAtLeast(lo + 1L)
-                                        write(lane.punch(lo, hi, target.base, simplified))
+                                        latestWrite(curLane.punch(lo, hi, curTarget.base, simplified))
                                         selection = lo..hi
                                     }
                                 }
                                 selecting -> selecting = false
                                 hit != null -> {
-                                    draft?.let { write(it) }
-                                    mode = hit.curve
-                                    selection = if (moved && group != null) (group.first + shift)..(group.last + shift) else hit.frame..hit.frame
+                                    if (moved) {
+                                        draft?.let { latestWrite(it) }
+                                        mode = hit.curve
+                                        selection = if (group != null) (group.first + shift)..(group.last + shift) else hit.frame..hit.frame
+                                        lastTapPointFrame.longValue = -1L
+                                    } else {
+                                        // Double-tap on an existing point deletes it cleanly; single tap selects it.
+                                        val nowMs = System.currentTimeMillis()
+                                        if (lastTapPointFrame.longValue == hit.frame && (nowMs - lastTapPointMs.longValue) <= 320L) {
+                                            latestWrite(curLane.copy(points = curLane.points.filterNot { it.frame == hit.frame }))
+                                            selection = null
+                                            lastTapPointFrame.longValue = -1L
+                                        } else {
+                                            lastTapPointFrame.longValue = hit.frame
+                                            lastTapPointMs.longValue = nowMs
+                                            mode = hit.curve
+                                            selection = hit.frame..hit.frame
+                                        }
+                                    }
                                 }
-                                else -> {
+                                !moved -> {
+                                    // Clean deliberate tap on empty lane inserts a point (drags pan/scroll instead!)
                                     val f = frame(last.x)
-                                    val nv = target.value(AutomationLayoutMetrics.yToNorm(last.y, ch, pad))
-                                    write(lane.insert(listOf(AutoPoint(f, nv, mode))))
+                                    val nv = curTarget.value(AutomationLayoutMetrics.yToNorm(last.y, ch, pad))
+                                    latestWrite(curLane.insert(listOf(AutoPoint(f, nv, curMode))))
                                     selection = f..f
+                                    lastTapPointFrame.longValue = -1L
                                 }
                             }
                             draft = null

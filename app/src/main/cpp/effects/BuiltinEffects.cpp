@@ -169,6 +169,8 @@ struct Biquad {
 // The four audio ports every built-in ends with, fetched in one go. A unit the
 // host has not fully connected yields the null object, so run() bails on one
 // test.
+void configureBand(Biquad& b, int mode, float hz, float gain, float q, float rate);
+
 struct AudioPorts {
     const float* inL = nullptr;
     const float* inR = nullptr;
@@ -327,13 +329,16 @@ struct Comp : EffectBase<9> {
         kThreshDb, kRatio, kAttackMs, kReleaseMs, kMakeupDb, kInL, kInR, kOutL, kOutR
     };
 
-    float mEnv = 0.0f;  // linear peak envelope of the stereo max
+    float mEnv = 0.0f;    // hybrid peak/RMS envelope
+    float mRmsSq = 0.0f;  // 10 ms mean-square tracker
+    float mRmsCoeff = 0.0f;
     Smooth mThresh, mRatioS, mMakeup;
     float mSetAttack = -1.0f, mSetRelease = -1.0f;
     float mAttackCoeff = 0.0f, mReleaseCoeff = 0.0f;
 
     bool init(float rate) {
         initBase(rate);
+        mRmsCoeff = ballistic(10.0f);
         mThresh.configure(mSmoothCoeff);
         mRatioS.configure(mSmoothCoeff);
         mMakeup.configure(mSmoothCoeff);
@@ -342,7 +347,9 @@ struct Comp : EffectBase<9> {
 
     void activate() {
         mEnv = 0.0f;
+        mRmsSq = 0.0f;
         mSetAttack = mSetRelease = -1.0f;
+        reduction.store(1.f, std::memory_order_relaxed);
         mSnap = true;
     }
 
@@ -365,13 +372,16 @@ struct Comp : EffectBase<9> {
             mSetRelease = releaseMs;
         }
 
+        float blockMinGain = 1.0f;
+        constexpr float kKneeDb = 6.0f;
+        constexpr float kHalfKnee = 3.0f;
+
         for (unsigned long done = 0; done < count;) {
             const unsigned long phase = chunkPhase(done);
             const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
-            const float threshLin = dbToGain(mThresh.step(threshTarget,phase));
-            const float slope = 1.0f - 1.0f / mRatioS.step(ratioTarget,phase);
-            // Makeup is a straight gain, so ramp it per sample. The envelope
-            // ballistics already keep the compression gain itself smooth.
+            const float threshDb = mThresh.step(threshTarget, phase);
+            const float ratioVal = mRatioS.step(ratioTarget, phase);
+            const float slope = 1.0f - 1.0f / ratioVal;
             const float makeupFrom = dbToGain(mMakeup.value(phase));
             const float makeupTo = dbToGain(mMakeup.step(makeupTarget,phase));
             const float makeupInc = (makeupTo - makeupFrom) / rampFrames(n);
@@ -380,22 +390,39 @@ struct Comp : EffectBase<9> {
             for (unsigned long i = done; i < done + n; ++i) {
                 const float l = io.inL[i];
                 const float r = io.inR[i];
-                const float det = std::fmax(std::fabs(l), std::fabs(r));
+                const float pk = std::fmax(std::fabs(l), std::fabs(r));
+                const float sq = 0.5f * (l * l + r * r);
+                mRmsSq = flush(sq + mRmsCoeff * (mRmsSq - sq));
+                // Hybrid peak (65%) + RMS (35%) avoids consonant pumping while catching fast vocal peaks.
+                const float det = 0.65f * pk + 0.35f * std::sqrt(std::fmax(0.0f, mRmsSq) * 2.0f);
                 const float coeff = det > mEnv ? mAttackCoeff : mReleaseCoeff;
                 mEnv = flush(det + coeff * (mEnv - det));
 
-                // At ratio 1:1 slope is 0 and pow(x, -0) is exactly 1, so the
-                // straight-wire case stays bit-exact.
-                float g = makeup;
-                const float gain = mEnv > threshLin ? std::pow(mEnv / threshLin, -slope) : 1.f;
-                g *= gain;
-                if (i+1==count) reduction.store(gain,std::memory_order_relaxed);
+                // At ratio 1:1 slope is 0 -> exact straight-wire unity.
+                float gain = 1.0f;
+                if (slope > 1e-6f && mEnv > 1e-7f) {
+                    const float envDb = 20.0f * std::log10(mEnv);
+                    const float diff = envDb - threshDb;
+                    float overDb = 0.0f;
+                    if (diff >= kHalfKnee) {
+                        overDb = diff;
+                    } else if (diff > -kHalfKnee) {
+                        const float t = diff + kHalfKnee;
+                        overDb = (t * t) / (2.0f * kKneeDb);
+                    }
+                    if (overDb > 0.0f) {
+                        gain = dbToGain(-overDb * slope);
+                    }
+                }
+                if (gain < blockMinGain) blockMinGain = gain;
+                const float g = makeup * gain;
                 io.outL[i] = l * g;
                 io.outR[i] = r * g;
                 makeup += makeupInc;
             }
             done += n;
         }
+        reduction.store(blockMinGain, std::memory_order_relaxed);
     }
 };
 
@@ -525,6 +552,9 @@ struct Reverb : EffectBase<8> {
     unsigned long mPreLen = 0;
     unsigned long mPreWrite = 0;
     unsigned long mTotal = 0;
+    Biquad mInHp, mInLp;
+    unsigned long mErTapL[3] = {1, 1, 1};
+    unsigned long mErTapR[3] = {1, 1, 1};
     Smooth mSize, mDamp, mPredelay, mMix;
 
     ~Reverb() { delete[] mBuf; }
@@ -535,6 +565,9 @@ struct Reverb : EffectBase<8> {
         mDamp.configure(mSmoothCoeff);
         mPredelay.configure(mSmoothCoeff);
         mMix.configure(mSmoothCoeff);
+        // Clean vocal reverb send: keep sub-110 Hz mud and >9 kHz sibilant splash out of the tank.
+        configureBand(mInHp, 3, 110.0f, 0.0f, 0.707f, rate);
+        configureBand(mInLp, 4, 9000.0f, 0.0f, 0.707f, rate);
 
         const float scale = rate / kTuningRate;
         const unsigned long spread =
@@ -556,7 +589,13 @@ struct Reverb : EffectBase<8> {
                 mTotal += mAllpassLen[c][k];
             }
         }
-        mPreLen = static_cast<unsigned long>(kMaxPredelaySec * rate) + 8;
+        mPreLen = static_cast<unsigned long>((kMaxPredelaySec + 0.045f) * rate) + 8;
+        mErTapL[0] = std::max(1ul, static_cast<unsigned long>(0.011f * rate));
+        mErTapL[1] = std::max(2ul, static_cast<unsigned long>(0.019f * rate));
+        mErTapL[2] = std::max(3ul, static_cast<unsigned long>(0.029f * rate));
+        mErTapR[0] = std::max(1ul, static_cast<unsigned long>(0.014f * rate));
+        mErTapR[1] = std::max(2ul, static_cast<unsigned long>(0.023f * rate));
+        mErTapR[2] = std::max(3ul, static_cast<unsigned long>(0.034f * rate));
         mTotal += 2 * mPreLen;
 
         mBuf = new (std::nothrow) float[mTotal];
@@ -589,6 +628,8 @@ struct Reverb : EffectBase<8> {
             }
             for (int k = 0; k < kAllpassCount; ++k) mAllpassIdx[c][k] = 0;
         }
+        mInHp.reset();
+        mInLp.reset();
         mPreWrite = 0;
         mSnap = true;
     }
@@ -620,7 +661,7 @@ struct Reverb : EffectBase<8> {
         const AudioPorts io = ports();
         if (!io.connected() || !mBuf) return;
 
-        const float maxPre = static_cast<float>(mPreLen - 2);
+        const float maxPre = static_cast<float>(mPreLen - mErTapR[2] - 2);
         const float sizeTarget = clampf(ctl(kSizePct) * 0.01f, 0.0f, 1.0f);
         const float dampTarget = clampf(ctl(kDampPct) * 0.01f, 0.0f, 1.0f);
         const float preTarget =
@@ -635,8 +676,6 @@ struct Reverb : EffectBase<8> {
             const unsigned long phase = chunkPhase(done);
             const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
             const float fn = rampFrames(n);
-            // Size and damping are filter coefficients, so chunk rate is enough.
-            // Pre-delay and mix ramp per sample, same as the delay's do.
             const float feedback = mSize.step(sizeTarget,phase) * kRoomScale + kRoomOffset;
             const float damp1 = mDamp.step(dampTarget,phase) * kDampScale;
             const float damp2 = 1.0f - damp1;
@@ -654,15 +693,24 @@ struct Reverb : EffectBase<8> {
 
                 const float l = io.inL[i];
                 const float r = io.inR[i];
+                const float fl = mInLp.process(0, mInHp.process(0, l));
+                const float fr = mInLp.process(1, mInHp.process(1, r));
                 const float pl = tapLine(mPre[0], mPreLen, mPreWrite, pd);
                 const float pr = tapLine(mPre[1], mPreLen, mPreWrite, pd);
-                mPre[0][mPreWrite] = flush(l);
-                mPre[1][mPreWrite] = flush(r);
+                // Subtle stereo early reflections give immediate room density and soften comb ringing.
+                const float erL = 0.075f * tapLine(mPre[0], mPreLen, mPreWrite, pd + static_cast<float>(mErTapL[0]))
+                                - 0.055f * tapLine(mPre[1], mPreLen, mPreWrite, pd + static_cast<float>(mErTapL[1]))
+                                + 0.040f * tapLine(mPre[0], mPreLen, mPreWrite, pd + static_cast<float>(mErTapL[2]));
+                const float erR = 0.075f * tapLine(mPre[1], mPreLen, mPreWrite, pd + static_cast<float>(mErTapR[0]))
+                                - 0.055f * tapLine(mPre[0], mPreLen, mPreWrite, pd + static_cast<float>(mErTapR[1]))
+                                + 0.040f * tapLine(mPre[1], mPreLen, mPreWrite, pd + static_cast<float>(mErTapR[2]));
+                mPre[0][mPreWrite] = flush(fl);
+                mPre[1][mPreWrite] = flush(fr);
                 mPreWrite = wrapInc(mPreWrite, mPreLen);
 
                 const float send = (pl + pr) * kReverbInGain;
-                const float wl = tank(0, send, feedback, damp1, damp2);
-                const float wr = tank(1, send, feedback, damp1, damp2);
+                const float wl = tank(0, send, feedback, damp1, damp2) + erL;
+                const float wr = tank(1, send, feedback, damp1, damp2) + erR;
                 io.outL[i] = l + (wl - l) * mix;
                 io.outR[i] = r + (wr - r) * mix;
             }
@@ -1015,20 +1063,46 @@ void configureBand(Biquad& b, int mode, float hz, float gain, float q, float rat
     } else b.setPeaking(hz,gain,q,rate);
 }
 
+// Constant-0dB-peak bandpass biquad helper for dynamic sidechain detectors.
+void setBandpass(Biquad& b, float hz, float q, float rate) {
+    hz = clampf(hz, 20.f, std::min(20000.f, .475f * rate));
+    q = clampf(q, .3f, 16.f);
+    const float w0 = kTwoPi * hz / rate;
+    const float alpha = std::sin(w0) / (2.f * q);
+    const float cw = std::cos(w0);
+    b.normalise(alpha, 0.f, -alpha, 1.f + alpha, -2.f * cw, 1.f - alpha);
+}
+
 struct StudioEQ : EffectBase<39> {
     Biquad band[7];
     int mode[7];
+    float lastFreq[7]{}, lastGain[7]{}, lastQ[7]{};
     bool init(float rate) { initBase(rate); activate(); return true; }
-    void activate() { for (int i=0;i<7;i++) { band[i].reset(); mode[i]=-1; } }
+    void activate() {
+        for (int i = 0; i < 7; i++) {
+            band[i].reset();
+            mode[i] = -1;
+            lastFreq[i] = lastGain[i] = lastQ[i] = -999.f;
+        }
+    }
     void run(unsigned long count) {
         const auto io=ports();
         if (!io.connected()) return;
         for (int i=0;i<7;i++) {
             int p=i*5;
             int kind=ctl(p)>.5f ? int(ctl(p+1)) : -1;
-            if (kind!=mode[i]) band[i].reset();
+            if (kind!=mode[i]) {
+                band[i].reset();
+                lastFreq[i] = -999.f;
+            }
             mode[i]=kind;
-            if (kind>=0) configureBand(band[i],kind,ctl(p+2),ctl(p+3),ctl(p+4),mRate);
+            if (kind>=0) {
+                const float f = ctl(p+2), g = ctl(p+3), q = ctl(p+4);
+                if (f != lastFreq[i] || g != lastGain[i] || q != lastQ[i]) {
+                    configureBand(band[i], kind, f, g, q, mRate);
+                    lastFreq[i] = f; lastGain[i] = g; lastQ[i] = q;
+                }
+            }
         }
         for (unsigned long j=0;j<count;j++) {
             float l=io.inL[j], r=io.inR[j];
@@ -1042,29 +1116,106 @@ struct StudioEQ : EffectBase<39> {
     }
 };
 
-// Stereo-linked high-band detector drives a dynamic high shelf.
-struct DeEss : EffectBase<7> {
-    Biquad detector, shelf;
-    float envelope=0;
-    bool init(float rate) { initBase(rate); return true; }
-    void activate() { detector.reset(); shelf.reset(); envelope=0; }
+// Frequency-selective split-band vocal de-esser with adjustable detection center, bandwidth (Q),
+// attack/release ballistics, sidechain Listen audition, and live gain-reduction telemetry.
+// Preserves ports 0..2 (Frequency, Threshold, Range) for full backward compatibility.
+struct DeEss : EffectBase<11> {
+    static_assert(std::atomic<float>::is_always_lock_free);
+    std::atomic<float> reduction{1.f};
+    enum Port { kFreq, kThresh, kRange, kQ, kAttackMs, kReleaseMs, kListen, kInL, kInR, kOutL, kOutR };
+
+    Biquad mDetHp, mDetBp, mBell, mShelf;
+    float mEnv = 0.f;
+    float mCutDb = 0.f;
+    float mSetHz = -1.f, mSetQ = -1.f;
+    float mSetAtt = -1.f, mSetRel = -1.f;
+    float mAttCoef = 0.f, mRelCoef = 0.f;
+
+    bool init(float rate) {
+        initBase(rate);
+        activate();
+        return true;
+    }
+    void activate() {
+        mDetHp.reset();
+        mDetBp.reset();
+        mBell.reset();
+        mShelf.reset();
+        mEnv = 0.f;
+        mCutDb = 0.f;
+        mSetHz = mSetQ = mSetAtt = mSetRel = -1.f;
+        reduction.store(1.f, std::memory_order_relaxed);
+    }
     void run(unsigned long count) {
-        auto io=ports();
+        auto io = ports();
         if (!io.connected()) return;
-        float hz=clampf(ctl(0),2500,11500), threshold=ctl(1), range=ctl(2);
-        configureBand(detector,3,hz,0,.707f,mRate);
-        float attack=ballistic(1), release=ballistic(65);
-        for (unsigned long j=0;j<count;j++) {
-            float l=io.inL[j],r=io.inR[j];
-            float x=std::max(std::abs(detector.process(0,l)),std::abs(detector.process(1,r)));
-            envelope=flush(x+(x>envelope ? attack : release)*(envelope-x));
-            if ((j+static_cast<unsigned long>(std::max(mRunPhase,0)))%16==0) {
-                float reduction=clampf((20*std::log10(std::max(envelope,1e-7f))-threshold)*.75f,0,range);
-                shelf.setHighShelf(hz,-reduction,mRate);
-            }
-            io.outL[j]=shelf.process(0,l);
-            io.outR[j]=shelf.process(1,r);
+        const float hz = clampf(ctl(kFreq), 2500.f, 11500.f);
+        const float threshold = clampf(ctl(kThresh), -54.f, -6.f);
+        const float range = clampf(ctl(kRange), 0.f, 18.f);
+        const float q = clampf(ctl(kQ), 0.7f, 6.0f);
+        const float attMs = clampf(ctl(kAttackMs), 0.2f, 15.f);
+        const float relMs = clampf(ctl(kReleaseMs), 10.f, 250.f);
+        const bool listen = ctl(kListen) >= 0.5f;
+
+        if (hz != mSetHz || q != mSetQ) {
+            configureBand(mDetHp, 3, clampf(hz * 0.55f, 1400.f, 6000.f), 0.f, 0.707f, mRate);
+            setBandpass(mDetBp, hz, clampf(q * 0.70f, 0.6f, 4.5f), mRate);
+            mSetHz = hz;
+            mSetQ = q;
         }
+        if (attMs != mSetAtt) {
+            mAttCoef = ballistic(attMs);
+            mSetAtt = attMs;
+        }
+        if (relMs != mSetRel) {
+            mRelCoef = ballistic(relMs);
+            mSetRel = relMs;
+        }
+
+        const float bellQ = clampf(q * 0.58f, 0.65f, 3.8f);
+        const float shelfShare = clampf(0.42f - 0.05f * (q - 1.0f), 0.15f, 0.45f);
+        const float bellShare = 1.0f - shelfShare * 0.65f;
+        float blockMaxCut = 0.f;
+
+        for (unsigned long j = 0; j < count; ++j) {
+            const float l = io.inL[j], r = io.inR[j];
+            const float scL = mDetBp.process(0, mDetHp.process(0, l));
+            const float scR = mDetBp.process(1, mDetHp.process(1, r));
+            const float x = std::max(std::fabs(scL), std::fabs(scR));
+            mEnv = flush(x + (x > mEnv ? mAttCoef : mRelCoef) * (mEnv - x));
+
+            if ((j + static_cast<unsigned long>(std::max(mRunPhase, 0))) % 16 == 0) {
+                const float envDb = 20.f * std::log10(std::max(mEnv, 1e-7f));
+                constexpr float kKnee = 4.f;
+                const float diff = envDb - threshold;
+                float over = 0.f;
+                if (diff > kKnee * 0.5f) over = diff;
+                else if (diff > -kKnee * 0.5f) {
+                    const float t = diff + kKnee * 0.5f;
+                    over = (t * t) / (2.f * kKnee);
+                }
+                const float targetCut = clampf(over * 0.90f, 0.f, range);
+                mCutDb = flush(mCutDb + 0.45f * (targetCut - mCutDb));
+                if (mCutDb > 0.02f) {
+                    mBell.setPeaking(hz, -mCutDb * bellShare, bellQ, mRate);
+                    mShelf.setHighShelf(std::min(hz * 1.12f, 0.45f * mRate), -mCutDb * shelfShare, mRate, 0.707f);
+                } else {
+                    mCutDb = 0.f;
+                    mBell.normalise(1.f, 0.f, 0.f, 1.f, 0.f, 0.f);
+                    mShelf.normalise(1.f, 0.f, 0.f, 1.f, 0.f, 0.f);
+                }
+            }
+            if (mCutDb > blockMaxCut) blockMaxCut = mCutDb;
+
+            if (listen) {
+                io.outL[j] = scL;
+                io.outR[j] = scR;
+            } else {
+                io.outL[j] = mShelf.process(0, mBell.process(0, l));
+                io.outR[j] = mShelf.process(1, mBell.process(1, r));
+            }
+        }
+        reduction.store(dbToGain(-blockMaxCut), std::memory_order_relaxed);
     }
 };
 
@@ -1092,16 +1243,6 @@ struct Saturation : EffectBase<6> {
         }
     }
 };
-
-// Constant-skirt bandpass biquad helper for dynamic sidechain detectors.
-void setBandpass(Biquad& b, float hz, float q, float rate) {
-    hz = clampf(hz, 20.f, std::min(20000.f, .475f * rate));
-    q = clampf(q, .3f, 16.f);
-    const float w0 = kTwoPi * hz / rate;
-    const float alpha = std::sin(w0) / (2.f * q);
-    const float cw = std::cos(w0);
-    b.normalise(alpha, 0.f, -alpha, 1.f + alpha, -2.f * cw, 1.f - alpha);
-}
 
 // 2nd-order all-pass helper for phase-aligned Linkwitz-Riley 3-band crossover.
 void setAllpass2(Biquad& b, float hz, float rate) {
@@ -1407,7 +1548,8 @@ struct HarmonicExciter : EffectBase<9> {
     }
 };
 
-// 14: Stereo Vocal Doubler (asymmetric Haas timing + subtle micro-pitch modulation + mono-safe HPF/LPF).
+// 14: Stereo Vocal Doubler (independent L/R dual-tap Hann-windowed micro-pitch shifters
+// + asymmetric Haas timing + subtle drift modulation + mono-safe 180 Hz HPF/Tone LPF).
 struct VocalDoubler : EffectBase<10> {
     enum Port { kDelayMs, kDetuneCt, kMod, kWidth, kToneHz, kLevel, kInL, kInR, kOutL, kOutR };
     float* mBufL = nullptr;
@@ -1415,6 +1557,7 @@ struct VocalDoubler : EffectBase<10> {
     unsigned long mLen = 0;
     unsigned long mWrite = 0;
     double mPhaseL = 0.0, mPhaseR = 0.37;
+    double mPitchPhaseL = 0.0, mPitchPhaseR = 0.5;
     Biquad mHp, mLp;
     Smooth mDelay, mLevel;
     float mSetTone = -1.f;
@@ -1425,7 +1568,8 @@ struct VocalDoubler : EffectBase<10> {
     }
     bool init(float rate) {
         initBase(rate);
-        mLen = static_cast<unsigned long>(std::ceil(rate * 0.065f)) + 8;
+        // Room for up to 35 ms * 1.25 Haas + 28 ms pitch grain window + 4 ms mod swing.
+        mLen = static_cast<unsigned long>(std::ceil(rate * 0.095f)) + 16;
         mBufL = new (std::nothrow) float[mLen];
         mBufR = new (std::nothrow) float[mLen];
         if (!mBufL || !mBufR) return false;
@@ -1440,13 +1584,24 @@ struct VocalDoubler : EffectBase<10> {
         if (mBufR) std::memset(mBufR, 0, sizeof(float) * mLen);
         mWrite = 0;
         mPhaseL = 0.0; mPhaseR = 0.37;
+        mPitchPhaseL = 0.0; mPitchPhaseR = 0.5;
         mHp.reset(); mLp.reset();
         mSetTone = -1.f;
         mSnap = true;
     }
+    // Dual-tap 50%-overlapped raised-cosine micro-pitch reader (Eventide-style, zero chorus warble).
+    inline float pitchRead(const float* buf, float baseDelaySamp, float grainSamp, double phase, float maxD) const {
+        const float p0 = static_cast<float>(phase);
+        const float p1 = p0 >= 0.5f ? p0 - 0.5f : p0 + 0.5f;
+        const float w0 = 0.5f - 0.5f * std::cos(kTwoPi * p0);
+        const float w1 = 0.5f - 0.5f * std::cos(kTwoPi * p1);
+        const float d0 = clampf(baseDelaySamp + p0 * grainSamp, 1.f, maxD);
+        const float d1 = clampf(baseDelaySamp + p1 * grainSamp, 1.f, maxD);
+        return w0 * tapLine(buf, mLen, mWrite, d0) + w1 * tapLine(buf, mLen, mWrite, d1);
+    }
     void run(unsigned long count) {
         const auto io = ports();
-        if (!io.connected()) return;
+        if (!io.connected() || !mBufL || !mBufR) return;
         const float delayTarget = clampf(ctl(kDelayMs), 5.f, 35.f);
         const float detuneCt = clampf(ctl(kDetuneCt), 0.f, 24.f);
         const float modPct = clampf(ctl(kMod), 0.f, 100.f) * 0.01f;
@@ -1458,22 +1613,28 @@ struct VocalDoubler : EffectBase<10> {
             configureBand(mLp, 4, toneHz, 0.f, 0.707f, mRate);
             mSetTone = toneHz;
         }
-        // Slow subtle drift (0.28..0.68 Hz) keeps doubles lush without chorusy warble.
-        const double incL = (0.28 + 0.34 * modPct) / static_cast<double>(mRate);
-        const double incR = (0.37 + 0.39 * modPct) / static_cast<double>(mRate);
-        const float maxD = static_cast<float>(mLen - 3);
-        // Convert micro-detune (cents) into proportional smooth delay-excursion depth in samples.
-        const float excursionMs = (detuneCt / 24.f) * (1.2f + 1.8f * modPct);
+        // Subtle organic drift only when Modulation > 0% (zero chorus warble at 0%).
+        const double incL = (0.31 + 0.35 * modPct) / static_cast<double>(mRate);
+        const double incR = (0.41 + 0.39 * modPct) / static_cast<double>(mRate);
+        const float maxD = static_cast<float>(mLen - 4);
+        const float modSwingMs = modPct * 1.45f;
+        // True symmetric micro-pitch shift: Left = -detuneCt, Right = +detuneCt via 28 ms window.
+        const float grainSamp = 0.028f * mRate;
+        const double ratioL = std::pow(2.0, -static_cast<double>(detuneCt) / 1200.0);
+        const double ratioR = std::pow(2.0, +static_cast<double>(detuneCt) / 1200.0);
+        // Delay rate = (1 - ratio) samples/sample; phase cycles across grainSamp.
+        const double pitchIncL = (1.0 - ratioL) / static_cast<double>(grainSamp);
+        const double pitchIncR = (1.0 - ratioR) / static_cast<double>(grainSamp);
 
         for (unsigned long done = 0; done < count;) {
             const unsigned long phase = chunkPhase(done);
-            const unsigned long n = std::min<unsigned long>(kChunk-phase, count - done);
-            const float dMs = mDelay.step(delayTarget,phase);
+            const unsigned long n = std::min<unsigned long>(kChunk - phase, count - done);
+            const float dMs = mDelay.step(delayTarget, phase);
             const float lvFrom = mLevel.value(phase);
-            const float lvTo = mLevel.step(levelTarget,phase);
+            const float lvTo = mLevel.step(levelTarget, phase);
             const float lvInc = (lvTo - lvFrom) / rampFrames(n);
-            const float baseL = dMs * 0.82f;
-            const float baseR = dMs * 1.18f;
+            const float baseL = dMs * 0.78f;
+            const float baseR = dMs * 1.22f;
 
             float lv = resumeRamp(lvFrom, lvInc, phase);
             for (unsigned long i = done; i < done + n; ++i) {
@@ -1484,10 +1645,21 @@ struct VocalDoubler : EffectBase<10> {
                 mPhaseL += incL; if (mPhaseL >= 1.0) mPhaseL -= 1.0;
                 mPhaseR += incR; if (mPhaseR >= 1.0) mPhaseR -= 1.0;
 
-                const float tapL = clampf((baseL + excursionMs * modL) * 0.001f * mRate, 1.f, maxD);
-                const float tapR = clampf((baseR + excursionMs * modR) * 0.001f * mRate, 1.f, maxD);
-                const float rawL = tapLine(mBufL, mLen, mWrite, tapL);
-                const float rawR = tapLine(mBufR, mLen, mWrite, tapR);
+                mPitchPhaseL += pitchIncL;
+                if (mPitchPhaseL >= 1.0) mPitchPhaseL -= 1.0;
+                else if (mPitchPhaseL < 0.0) mPitchPhaseL += 1.0;
+                mPitchPhaseR += pitchIncR;
+                if (mPitchPhaseR >= 1.0) mPitchPhaseR -= 1.0;
+                else if (mPitchPhaseR < 0.0) mPitchPhaseR += 1.0;
+
+                const float baseSampL = (baseL + modSwingMs * modL) * 0.001f * mRate;
+                const float baseSampR = (baseR + modSwingMs * modR) * 0.001f * mRate;
+                const float rawL = detuneCt > 0.05f
+                        ? pitchRead(mBufL, baseSampL, grainSamp, mPitchPhaseL, maxD)
+                        : tapLine(mBufL, mLen, mWrite, clampf(baseSampL, 1.f, maxD));
+                const float rawR = detuneCt > 0.05f
+                        ? pitchRead(mBufR, baseSampR, grainSamp, mPitchPhaseR, maxD)
+                        : tapLine(mBufR, mLen, mWrite, clampf(baseSampR, 1.f, maxD));
                 mBufL[mWrite] = flush(mono);
                 mBufR[mWrite] = flush(mono);
                 mWrite = wrapInc(mWrite, mLen);
@@ -1497,8 +1669,9 @@ struct VocalDoubler : EffectBase<10> {
                 const float dR = mLp.process(1, mHp.process(1, rawR));
                 const float mid = 0.5f * (dL + dR);
                 const float side = 0.5f * (dL - dR);
-                const float wideL = mid * (1.f - 0.55f * width) + side * (0.4f + 1.1f * width);
-                const float wideR = mid * (1.f - 0.55f * width) - side * (0.4f + 1.1f * width);
+                // Keep direct center vocal intact and balance stereo side energy cleanly for mono sum.
+                const float wideL = mid * (1.f - 0.50f * width) + side * (0.35f + 1.05f * width);
+                const float wideR = mid * (1.f - 0.50f * width) - side * (0.35f + 1.05f * width);
                 const float blend = lv * 0.72f;
                 io.outL[i] = inL + blend * wideL;
                 io.outR[i] = inR + blend * wideR;
@@ -1887,6 +2060,257 @@ struct DspDecimator : EffectBase<8> {
     }
 };
 
+// 23: NôS Vocal Color (5 genuinely distinct 2x-oversampled coloration modes: Tape, Tube, Drive,
+// Amp, Lo-Fi; frequency-selective band-split preserving lows & preventing sibilance fizz;
+// character tilt; internal parallel blend; optional RMS automatic level compensation).
+struct VocalColor : EffectBase<13> {
+    enum Port {
+        kMode, kDrivePct, kTonePct, kLowCutHz, kHighCutHz, kMixPct,
+        kOutputDb, kAutoLevel, kBandSplit,
+        kInL, kInR, kOutL, kOutR
+    };
+    // LR4 (24 dB/oct, phase-coherent) crossover: HP/LP for saturated band + complementary
+    // low-pass & high-pass bypass paths so lows & sibilance stay clean with 0 dB flat sum.
+    Biquad mHp1, mHp2, mLp1, mLp2;
+    Biquad mLowBypass1, mLowBypass2, mHighBypass1, mHighBypass2;
+    Biquad mToneLow, mToneHigh, mModePre, mModePost, mAaLp;
+    Smooth mDriveS, mMixS, mOutS;
+    float mPrevIn[2]{}, mPrev2x[2]{};
+    float mDcX[2]{}, mDcY[2]{};
+    float mTapeMem[2]{};
+    float mLofiHold[2]{};
+    float mLofiPhase[2]{};
+    float mInRmsSq = 1e-6f, mWetRmsSq = 1e-6f;
+    float mAutoGain = 1.f;
+    float mRmsCoef = 0.f, mAutoCoef = 0.f;
+    int mSetMode = -1;
+    float mSetLo = -1.f, mSetHi = -1.f, mSetTone = -999.f;
+
+    bool init(float rate) {
+        initBase(rate);
+        mDriveS.configure(mSmoothCoeff);
+        mMixS.configure(mSmoothCoeff);
+        mOutS.configure(mSmoothCoeff);
+        mRmsCoef = ballistic(180.f);
+        mAutoCoef = ballistic(65.f);
+        // Gentle anti-aliasing post-filter near 0.42 * Fs keeps 2x harmonics clean without dulling air.
+        configureBand(mAaLp, 4, std::min(19500.f, 0.42f * rate), 0.f, 0.707f, rate);
+        activate();
+        return true;
+    }
+
+    void activate() {
+        mHp1.reset(); mHp2.reset(); mLp1.reset(); mLp2.reset();
+        mLowBypass1.reset(); mLowBypass2.reset();
+        mHighBypass1.reset(); mHighBypass2.reset();
+        mToneLow.reset(); mToneHigh.reset();
+        mModePre.reset(); mModePost.reset();
+        mAaLp.reset();
+        for (int c = 0; c < 2; ++c) {
+            mPrevIn[c] = mPrev2x[c] = 0.f;
+            mDcX[c] = mDcY[c] = 0.f;
+            mTapeMem[c] = 0.f;
+            mLofiHold[c] = mLofiPhase[c] = 0.f;
+        }
+        mInRmsSq = 1e-6f;
+        mWetRmsSq = 1e-6f;
+        mAutoGain = 1.f;
+        mSetMode = -1;
+        mSetLo = mSetHi = -1.f;
+        mSetTone = -999.f;
+        mSnap = true;
+    }
+
+    void configureModeFilters(int mode) {
+        mModePre.reset();
+        mModePost.reset();
+        switch (mode) {
+            case 0: // Tape: warm head-bump (+2 dB @ 120 Hz) and gentle HF self-erasure rolloff
+                mModePre.setPeaking(120.f, 2.0f, 0.9f, mRate);
+                mModePost.setHighShelf(5500.f, -2.5f, mRate, 0.707f);
+                break;
+            case 1: // Tube: lush low-mid bloom (+2.0 dB @ 280 Hz) + airy sheen
+                mModePre.setPeaking(280.f, 2.0f, 0.8f, mRate);
+                mModePost.setHighShelf(6500.f, 1.5f, mRate, 0.707f);
+                break;
+            case 2: // Drive: upper-mid focus push (+3.5 dB @ 1.6 kHz) for shoegaze / alt-rock cut
+                mModePre.setPeaking(1600.f, 3.5f, 0.85f, mRate);
+                mModePost.setHighShelf(7200.f, -1.8f, mRate, 0.707f);
+                break;
+            case 3: // Amp: guitar-preamp mid push (+5.0 dB @ 1.3 kHz) + speaker cab resonance & rolloff
+                mModePre.setPeaking(1300.f, 5.0f, 1.0f, mRate);
+                configureBand(mModePost, 4, 4800.f, 0.f, 0.85f, mRate);
+                break;
+            default: // Lo-Fi: resonant telephone/radio mid focus + warm top rolloff
+                mModePre.setPeaking(1050.f, 4.0f, 1.1f, mRate);
+                configureBand(mModePost, 4, 3600.f, 0.f, 0.75f, mRate);
+                break;
+        }
+        mSetMode = mode;
+    }
+
+    inline float shapeCore(int mode, int ch, float x, float drv) {
+        switch (mode) {
+            case 0: { // Tape: soft hysteresis-inspired saturation (warm rounded peaks, subtle compression)
+                const float g = 1.0f + 4.5f * drv;
+                const float h = mTapeMem[ch];
+                const float u = x * g + 0.18f * drv * h;
+                const float y = std::tanh(u * 0.90f) / (0.90f + 0.30f * drv);
+                mTapeMem[ch] = flush(0.78f * h + 0.22f * y);
+                return y;
+            }
+            case 1: { // Tube: strong triode asymmetric soft knee (rich even 2nd harmonic warmth)
+                const float g = 1.0f + 7.5f * drv;
+                const float bias = 0.42f * drv;
+                const float u = x * g + bias;
+                const float pos = u >= 0.f ? std::tanh(u * 1.25f) : (u / (1.f + std::fabs(u) * 0.45f));
+                const float zero = std::tanh(bias * 1.25f);
+                return (pos - zero) / (1.0f + 0.45f * drv);
+            }
+            case 2: { // Drive: 2-stage cascaded push-pull grit (crunchy odd-harmonic density)
+                const float g = 1.0f + 12.0f * drv * drv + 3.5f * drv;
+                float s = x * g;
+                s = s / std::sqrt(1.f + s * s);
+                const float s2 = s * (1.0f + 2.6f * drv);
+                const float y = std::tanh(s2) - 0.12f * drv * s * s * s;
+                return y / (1.0f + 0.55f * drv);
+            }
+            case 3: { // Amp: asymmetric JFET/pentode dual-stage guitar-like overdrive
+                const float g = 1.0f + 16.0f * drv * drv + 4.5f * drv;
+                float s = x * g + 0.32f * drv;
+                s = s >= 0.f ? std::tanh(s * 1.45f) : std::tanh(s * 0.65f);
+                const float s2 = s * (1.3f + 3.2f * drv);
+                const float y = std::atan(s2) * 0.63661977f;
+                return y / (0.85f + 0.35f * drv);
+            }
+            default: { // Lo-Fi: stepped sample-rate/bit texture + warm transformer grit
+                const float step = 1.0f + 12.0f * drv * drv; // up to ~13x downsample at 2x rate
+                mLofiPhase[ch] += 1.0f;
+                if (mLofiPhase[ch] >= step) {
+                    mLofiPhase[ch] -= step;
+                    const float bits = 11.f - 7.0f * drv; // 11 down to 4.0 bits
+                    const float levels = std::pow(2.f, bits);
+                    const float pre = std::tanh(x * (1.0f + 6.5f * drv));
+                    mLofiHold[ch] = std::round(pre * levels) / levels;
+                }
+                return mLofiHold[ch];
+            }
+        }
+    }
+
+    inline float process2x(int mode, int ch, float x, float drv) {
+        const float mid = 0.5f * (mPrevIn[ch] + x);
+        mPrevIn[ch] = flush(x);
+        const float y0 = shapeCore(mode, ch, mid, drv);
+        const float y1 = shapeCore(mode, ch, x, drv);
+        // 3-tap half-band-like average (0.25, 0.5, 0.25) attenuates 2x Nyquist alias images cleanly.
+        const float down = 0.25f * mPrev2x[ch] + 0.5f * y0 + 0.25f * y1;
+        mPrev2x[ch] = flush(y1);
+        // 20 Hz DC blocker removes asymmetric bias offset cleanly.
+        const float dc = flush(down - mDcX[ch] + 0.995f * mDcY[ch]);
+        mDcX[ch] = flush(down);
+        mDcY[ch] = dc;
+        return mAaLp.process(ch, dc);
+    }
+
+    void run(unsigned long count) {
+        const AudioPorts io = ports();
+        if (!io.connected() || count == 0) return;
+
+        const int mode = clampf(std::round(ctl(kMode)), 0.f, 4.f);
+        const float driveTarget = clampf(ctl(kDrivePct), 0.f, 100.f) * 0.01f;
+        const float tonePct = clampf(ctl(kTonePct), -100.f, 100.f) * 0.01f;
+        const float loHz = clampf(ctl(kLowCutHz), 20.f, 1000.f);
+        const float hiHz = clampf(ctl(kHighCutHz), std::max(1500.f, loHz * 1.6f), std::min(18000.f, 0.45f * mRate));
+        const float mixTarget = clampf(ctl(kMixPct), 0.f, 100.f) * 0.01f;
+        const float outTarget = dbToGain(clampf(ctl(kOutputDb), -18.f, 12.f));
+        const bool autoLevel = ctl(kAutoLevel) >= 0.5f;
+        const bool bandSplit = ctl(kBandSplit) >= 0.5f;
+
+        snapAll({{&mDriveS, driveTarget}, {&mMixS, mixTarget}, {&mOutS, outTarget}});
+        if (mode != mSetMode) configureModeFilters(mode);
+        if (loHz != mSetLo) {
+            configureBand(mHp1, 3, loHz, 0.f, 0.707f, mRate);
+            configureBand(mHp2, 3, loHz, 0.f, 0.707f, mRate);
+            configureBand(mLowBypass1, 4, loHz, 0.f, 0.707f, mRate);
+            configureBand(mLowBypass2, 4, loHz, 0.f, 0.707f, mRate);
+            mSetLo = loHz;
+        }
+        if (hiHz != mSetHi) {
+            configureBand(mLp1, 4, hiHz, 0.f, 0.707f, mRate);
+            configureBand(mLp2, 4, hiHz, 0.f, 0.707f, mRate);
+            configureBand(mHighBypass1, 3, hiHz, 0.f, 0.707f, mRate);
+            configureBand(mHighBypass2, 3, hiHz, 0.f, 0.707f, mRate);
+            mSetHi = hiHz;
+        }
+        if (tonePct != mSetTone) {
+            // Smooth tilt EQ: negative warms/darkens, positive adds bite/presence.
+            mToneLow.setLowShelf(280.f, -tonePct * 4.5f, mRate, 0.707f);
+            mToneHigh.setHighShelf(2800.f, tonePct * 4.5f, mRate, 0.707f);
+            mSetTone = tonePct;
+        }
+
+        for (unsigned long done = 0; done < count;) {
+            const unsigned long phase = chunkPhase(done);
+            const unsigned long n = std::min<unsigned long>(kChunk - phase, count - done);
+            const float fn = rampFrames(n);
+            const float drv = mDriveS.step(driveTarget, phase);
+            float mix = mMixS.value(phase);
+            const float mixInc = (mMixS.step(mixTarget, phase) - mix) / fn;
+            mix = resumeRamp(mix, mixInc, phase);
+            float outG = mOutS.value(phase);
+            const float outInc = (mOutS.step(outTarget, phase) - outG) / fn;
+            outG = resumeRamp(outG, outInc, phase);
+
+            for (unsigned long i = done; i < done + n; ++i) {
+                const float inL = std::isfinite(io.inL[i]) ? clampf(io.inL[i], -4.f, 4.f) : 0.f;
+                const float inR = std::isfinite(io.inR[i]) ? clampf(io.inR[i], -4.f, 4.f) : 0.f;
+
+                // LR4 (24 dB/oct) frequency-selective crossover:
+                // Saturated band passes through [loHz..hiHz]; when bandSplit is On, untouched lows
+                // (< loHz) and untouched highs (> hiHz) bypass distortion cleanly with 0-degree phase sum!
+                const float hpL = mHp2.process(0, mHp1.process(0, inL));
+                const float hpR = mHp2.process(1, mHp1.process(1, inR));
+                const float bandL = mLp2.process(0, mLp1.process(0, hpL));
+                const float bandR = mLp2.process(1, mLp1.process(1, hpR));
+                const float lowDryL = mLowBypass2.process(0, mLowBypass1.process(0, inL));
+                const float lowDryR = mLowBypass2.process(1, mLowBypass1.process(1, inR));
+                const float hiDryL = mHighBypass2.process(0, mHighBypass1.process(0, hpL));
+                const float hiDryR = mHighBypass2.process(1, mHighBypass1.process(1, hpR));
+                const float passL = bandSplit ? (lowDryL + hiDryL) : 0.f;
+                const float passR = bandSplit ? (lowDryR + hiDryR) : 0.f;
+
+                const float preL = mModePre.process(0, bandL);
+                const float preR = mModePre.process(1, bandR);
+                const float shL = mModePost.process(0, process2x(mode, 0, preL, drv));
+                const float shR = mModePost.process(1, process2x(mode, 1, preR, drv));
+                const float colL = mToneHigh.process(0, mToneLow.process(0, shL)) + passL;
+                const float colR = mToneHigh.process(1, mToneLow.process(1, shR)) + passR;
+
+                // Smooth RMS automatic level compensation (clamped to [-12, +9] dB, silence-gated)
+                const float inSq = 0.5f * (inL * inL + inR * inR);
+                const float wetSq = 0.5f * (colL * colL + colR * colR);
+                mInRmsSq = flush(inSq + mRmsCoef * (mInRmsSq - inSq));
+                mWetRmsSq = flush(wetSq + mRmsCoef * (mWetRmsSq - wetSq));
+                float targetAuto = 1.f;
+                if (autoLevel && mInRmsSq > 1e-6f && mWetRmsSq > 1e-6f) {
+                    targetAuto = clampf(std::sqrt(mInRmsSq / mWetRmsSq), 0.25f, 2.8f);
+                }
+                mAutoGain = flush(targetAuto + mAutoCoef * (mAutoGain - targetAuto));
+                const float comp = autoLevel ? mAutoGain : 1.f;
+
+                const float wL = colL * comp;
+                const float wR = colR * comp;
+                io.outL[i] = flush((inL + (wL - inL) * mix) * outG);
+                io.outR[i] = flush((inR + (wR - inR) * mix) * outG);
+                mix += mixInc;
+                outG += outInc;
+            }
+            done += n;
+        }
+    }
+};
+
 /*** Descriptors ***********************************************************/
 
 constexpr LADSPA_PortDescriptor kCtlIn = LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL;
@@ -2006,9 +2430,18 @@ const LADSPA_PortRangeHint eqH[]={BAND_H,BAND_H,BAND_H,BAND_H,BAND_H,BAND_H,BAND
 #undef BAND_P
 #undef BAND_N
 #undef BAND_H
-const LADSPA_PortDescriptor essP[]={kCtlIn,kCtlIn,kCtlIn,kAudioIn,kAudioIn,kAudioOut,kAudioOut};
-const char* const essN[]={"Frequency (Hz)","Threshold (dB)","Range (dB)","In L","In R","Out L","Out R"};
-const LADSPA_PortRangeHint essH[]={{kBounded|LADSPA_HINT_DEFAULT_MIDDLE,2500,11500},{kBounded|LADSPA_HINT_DEFAULT_MIDDLE,-54,-6},{kBounded|LADSPA_HINT_DEFAULT_MIDDLE,0,16},{},{},{},{}};
+const LADSPA_PortDescriptor essP[]={kCtlIn,kCtlIn,kCtlIn,kCtlIn,kCtlIn,kCtlIn,kCtlIn,kAudioIn,kAudioIn,kAudioOut,kAudioOut};
+const char* const essN[]={"Frequency (Hz)","Threshold (dB)","Range (dB)","Bandwidth (Q)","Attack (ms)","Release (ms)","Listen","In L","In R","Out L","Out R"};
+const LADSPA_PortRangeHint essH[]={
+    {kBounded|LADSPA_HINT_DEFAULT_MIDDLE,2500,11500},
+    {kBounded|LADSPA_HINT_DEFAULT_MIDDLE,-54,-6},
+    {kBounded|LADSPA_HINT_DEFAULT_MIDDLE,0,18},
+    {kBoundedLog|LADSPA_HINT_DEFAULT_MIDDLE,0.7f,6.0f},
+    {kBoundedLog|LADSPA_HINT_DEFAULT_MIDDLE,0.2f,15.0f},
+    {kBoundedLog|LADSPA_HINT_DEFAULT_MIDDLE,10.0f,250.0f},
+    {kBounded|LADSPA_HINT_TOGGLED|LADSPA_HINT_DEFAULT_0,0.0f,1.0f},
+    {},{},{},{}
+};
 const LADSPA_PortDescriptor satP[]={kCtlIn,kCtlIn,kAudioIn,kAudioIn,kAudioOut,kAudioOut};
 const char* const satN[]={"Drive (dB)","Output (dB)","In L","In R","Out L","Out R"};
 const LADSPA_PortRangeHint satH[]={{kBounded|LADSPA_HINT_DEFAULT_LOW,0,24},{kBounded|LADSPA_HINT_DEFAULT_HIGH,-24,0},{},{},{},{}};
@@ -2282,12 +2715,32 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
             {kBounded | LADSPA_HINT_DEFAULT_0, -24.0f, 6.0f},
             {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
 
+    static const LADSPA_PortDescriptor kVocalColorPorts[VocalColor::kPortCount] = {
+            kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn, kCtlIn,
+            kAudioIn, kAudioIn, kAudioOut, kAudioOut};
+    static const char* const kVocalColorNames[VocalColor::kPortCount] = {
+            "Mode", "Drive (%)", "Tone (%)", "Low Cut (Hz)", "High Cut (Hz)", "Mix (%)",
+            "Output (dB)", "Auto Level", "Band Split",
+            "Input L", "Input R", "Output L", "Output R"};
+    static const LADSPA_PortRangeHint kVocalColorHints[VocalColor::kPortCount] = {
+            {kBounded | LADSPA_HINT_INTEGER | LADSPA_HINT_DEFAULT_0, 0.0f, 4.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_LOW, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_0, -100.0f, 100.0f},
+            {kBoundedLog | LADSPA_HINT_DEFAULT_MIDDLE, 20.0f, 1000.0f},
+            {kBoundedLog | LADSPA_HINT_DEFAULT_HIGH, 1500.0f, 18000.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 100.0f},
+            {kBounded | LADSPA_HINT_DEFAULT_0, -18.0f, 12.0f},
+            {kBounded | LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_1, 0.0f, 1.0f},
+            {kBounded | LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_1, 0.0f, 1.0f},
+            {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}, {0, 0.0f, 0.0f}};
+
     static const auto awDrive = describe<AwDrive>(0xD0B12, "aw_drive", "Airwindows Drive", kAwDrivePorts, kAwDriveNames, kAwDriveHints);
     static const auto awDensity3 = describe<AwDensity3>(0xD0B13, "aw_density3", "Airwindows Density3", kAwDensity3Ports, kAwDensity3Names, kAwDensity3Hints);
     static const auto awGalactic = describe<AwGalactic>(0xD0B14, "aw_galactic", "Airwindows Galactic", kAwGalacticPorts, kAwGalacticNames, kAwGalacticHints);
     static const auto awGalVibe = describe<AwGalacticVibe>(0xD0B15, "aw_galactic_vibe", "Airwindows GalacticVibe", kAwGalVibePorts, kAwGalVibeNames, kAwGalVibeHints);
     static const auto dspChorus = describe<DspChorus>(0xD0B16, "dsp_chorus", "DaisySP Chorus", kDspChorusPorts, kDspChorusNames, kDspChorusHints);
     static const auto dspDecimator = describe<DspDecimator>(0xD0B17, "dsp_decimator", "DaisySP Decimator", kDspDecPorts, kDspDecNames, kDspDecHints);
+    static const auto vocalColor = describe<VocalColor>(0xD0B18, "nos_color", "Vocal Color", kVocalColorPorts, kVocalColorNames, kVocalColorHints);
 
     switch (index) {
         case 0: return &kEq3;
@@ -2313,12 +2766,17 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index) {
         case 20: return &awGalVibe;
         case 21: return &dspChorus;
         case 22: return &dspDecimator;
+        case 23: return &vocalColor;
         default: return nullptr;
     }
 }
 
 float compressorGain(LADSPA_Handle h) {
     return static_cast<Comp*>(h)->reduction.load(std::memory_order_relaxed);
+}
+
+float deEsserGain(LADSPA_Handle h) {
+    return static_cast<DeEss*>(h)->reduction.load(std::memory_order_relaxed);
 }
 
 void eqCurve(const float* values, float rate, float* db, int count) {

@@ -503,8 +503,24 @@ inline Result detect(const float* mono, size_t len, int sampleRate,
         const size_t s0 = size_t(left) * kHop;
         const size_t s1 = (end < nFrames) ? std::min(sig.size(), size_t(rightFrames) * kHop) : sig.size();
         const int chunkT = std::max(1, rightFrames - left);
+        const size_t chunkSamples = s1 - s0;
+        // Soft/breathy phrases inside a dynamic take with loud peaks elsewhere can sit below -35 dBFS.
+        // Boost quiet chunks locally (capped at 8x = +18 dB) so SwiftF0 stays in its trained range.
+        float chunkPeak = 0.f;
+        for (size_t i = s0; i < s1; ++i) chunkPeak = std::max(chunkPeak, std::abs(sig[i]));
+        float localGain = 1.f;
+        if (chunkPeak > 5e-4f && chunkPeak < 0.14f) {
+            localGain = std::min(8.f, 0.35f / chunkPeak);
+        }
         std::vector<float> cHz(chunkT, 0.f), cConf(chunkT, 0.f);
-        detail::runChunk(sig.data() + s0, s1 - s0, chunkT, fmin, fmax, silenceFloor, cHz.data(), cConf.data());
+        if (localGain > 1.05f) {
+            std::vector<float> boosted(chunkSamples);
+            for (size_t i = 0; i < chunkSamples; ++i) boosted[i] = sig[s0 + i] * localGain;
+            const float localFloor = std::max(silenceFloor, kSilencePeak * localGain * 0.5f);
+            detail::runChunk(boosted.data(), chunkSamples, chunkT, fmin, fmax, localFloor, cHz.data(), cConf.data());
+        } else {
+            detail::runChunk(sig.data() + s0, chunkSamples, chunkT, fmin, fmax, silenceFloor, cHz.data(), cConf.data());
+        }
         const int off = start - left;
         for (int i = 0; i < end - start; ++i) {
             out.pitchHz[start + i] = cHz[off + i];

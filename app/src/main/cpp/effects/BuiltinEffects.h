@@ -27,7 +27,7 @@
 // All of them are stereo (2 audio in, 2 audio out), in-place safe and hard
 // real-time capable. Control ports come first; see BuiltinEffects.cpp for the
 // port tables, which are the authority the UI renders from.
-constexpr unsigned long kPawBuiltinCount = 23;
+constexpr unsigned long kPawBuiltinCount = 24;
 
 // Descriptor for built-in `index`; nullptr at or past kPawBuiltinCount.
 // Mirrors the LADSPA `ladspa_descriptor` entry point so callers can walk it
@@ -38,4 +38,5 @@ const LADSPA_Descriptor* pawBuiltinDescriptor(unsigned long index);
 // LADSPA run keeps its original stepping and has no automation clock.
 struct BuiltinClock { void (*setPhase)(LADSPA_Handle, int); };
 float compressorGain(LADSPA_Handle);
+float deEsserGain(LADSPA_Handle);
 void eqCurve(const float*,float,float*,int);

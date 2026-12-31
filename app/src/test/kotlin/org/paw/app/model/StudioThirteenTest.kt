@@ -413,7 +413,7 @@ class StudioThirteenTest {
             // Without incremental cache, full-track re-render on each of 5 punch-ins would run 5+6+7+8+9 = 35 renders!
             assertEquals("Incremental cache renders ONLY the 5 new punch-in takes (not 35)", 5, incRenders)
             assertEquals("Original take 1 cached file reused verbatim", firstTakePath, tuning.path(track, "audio/take_base_1.wav"))
-            assertEquals(2, TUNE_ALGO_VERSION)
+            assertTrue(TUNE_ALGO_VERSION >= 2)
             println("BENCHMARK[Tuning punch-in x5]: incremental=$incRenders renders (${incElapsedMs}ms) vs legacy full-track=35 renders (~${35 * 8}ms)")
         } finally {
             tuning.clear()

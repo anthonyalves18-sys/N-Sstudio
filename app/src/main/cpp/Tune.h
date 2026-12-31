@@ -368,7 +368,7 @@ inline bool renderLegacy(const std::string& input, const std::string& output, co
 inline bool renderStudio(const std::string& input, const std::string& output, const float *p,
                          float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled,
                          size_t editCount, bool measureOutput, float formantShiftSt, size_t editOffset,
-                         int engine, bool hfAirSplit = false) {
+                         int engine, bool hfAirSplit = true) {
     if (!std::isfinite(formantShiftSt) || !std::isfinite(mix)) return false;
     formantShiftSt = std::clamp(formantShiftSt, -6.f, 6.f);
     mix = std::clamp(mix, 0.f, 1.f);
@@ -617,7 +617,7 @@ inline bool renderStudio(const std::string& input, const std::string& output, co
 inline bool render(const std::string& input, const std::string& output, const float *p,
                    float mix, std::vector<float>& indicators, const std::function<bool()>& cancelled = {},
                    size_t editCount=0, bool measureOutput=false, float formantShiftSt=0.f,
-                   size_t editOffset=7, int engine = kEngineLegacy, bool hfAirSplit = false) {
+                   size_t editOffset=7, int engine = kEngineLegacy, bool hfAirSplit = true) {
     if (engine == kEngineStudioPsola || engine == kEngineStudioStretch) {
         return renderStudio(input, output, p, mix, indicators, cancelled, editCount,
                             measureOutput, formantShiftSt, editOffset, engine, hfAirSplit);

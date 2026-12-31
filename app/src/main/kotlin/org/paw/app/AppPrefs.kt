@@ -169,6 +169,26 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         prefs.edit().putString(KEY_FX_RECENTS, next.joinToString("\n")).apply()
     }
 
+    /** Monitoring-only backing track attenuation during recording or live monitoring (-24..0 dB). */
+    var recBackingDimDb: Float by mutableStateOf(prefs.getFloat(KEY_REC_BACKING_DIM_DB, 0f).coerceIn(-24f, 0f))
+        private set
+
+    fun updateRecBackingDimDb(db: Float) {
+        val clamped = db.coerceIn(-24f, 0f)
+        recBackingDimDb = clamped
+        prefs.edit().putFloat(KEY_REC_BACKING_DIM_DB, clamped).apply()
+    }
+
+    /** Monitoring-only software mic boost during live monitoring (0..+12 dB). Never alters recorded WAV. */
+    var recMonitorBoostDb: Float by mutableStateOf(prefs.getFloat(KEY_REC_MONITOR_BOOST_DB, 0f).coerceIn(0f, 12f))
+        private set
+
+    fun updateRecMonitorBoostDb(db: Float) {
+        val clamped = db.coerceIn(0f, 12f)
+        recMonitorBoostDb = clamped
+        prefs.edit().putFloat(KEY_REC_MONITOR_BOOST_DB, clamped).apply()
+    }
+
     private fun readStringList(key: String): List<String> =
         prefs.getString(key, "")?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 
@@ -193,6 +213,8 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         private const val KEY_DARK_THEME = "darkTheme"
         private const val KEY_FX_FAVORITES = "fxFavorites"
         private const val KEY_FX_RECENTS = "fxRecents"
+        private const val KEY_REC_BACKING_DIM_DB = "recBackingDimDb"
+        private const val KEY_REC_MONITOR_BOOST_DB = "recMonitorBoostDb"
 
         /** Measured on the reference rig (Pixel 9a + M-Track Duo, ~10 ms @48k). */
         private const val DEFAULT_LATENCY_FRAMES = 480

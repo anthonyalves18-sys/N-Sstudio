@@ -137,7 +137,8 @@ class PluginWindowManager {
             "builtin:nos_doubler" -> 540f to 388f
             "builtin:nos_formant" -> 510f to 345f
             "builtin:nos_sat" -> 460f to 335f
-            "builtin:nos_ess" -> 500f to 340f
+            "builtin:nos_color" -> 560f to 428f
+            "builtin:nos_ess" -> 560f to 396f
             "builtin:paw_limiter" -> 520f to 350f
             "builtin:paw_delay", "builtin:paw_reverb" -> 510f to 350f
             "builtin:aw_drive", "builtin:aw_density3" -> 500f to 355f

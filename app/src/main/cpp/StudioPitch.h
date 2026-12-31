@@ -551,17 +551,17 @@ inline AnalysisResult analyzeStudioHybrid(const float* mono, size_t len, int rat
     for (size_t i = 0; i < N; ++i) {
         const PitchFrame& pf = res.frames[i];
         if (pf.hz < 48.f || pf.hz > 1250.f || pf.rms < silThresh) continue;
-        // Sibilant / unvoiced fricative rejection (/s/, /sh/, /f/, /th/, /ch/)
-        const bool sibilant = (pf.hfRatio > 1.75f && pf.zcr > 0.14f) || (pf.hfRatio > 3.2f);
+        // Sibilant / unvoiced fricative rejection (/s/, /sh/, /f/, /th/, /ch/) while allowing breathy vowels
+        const bool sibilant = (pf.hfRatio > 2.25f && pf.zcr > 0.15f) || (pf.hfRatio > 3.6f);
         if (sibilant) continue;
 
-        if ((pf.conf >= 0.50f && pf.periodicity >= 0.42f && pf.hfRatio < 1.65f) ||
-            (pf.conf >= 0.65f && pf.periodicity >= 0.25f && pf.hfRatio < 1.40f) ||
-            (pf.conf >= 0.38f && pf.periodicity >= 0.78f && pf.hfRatio < 1.35f)) {
+        if ((pf.conf >= 0.48f && pf.periodicity >= 0.38f && pf.hfRatio < 2.15f) ||
+            (pf.conf >= 0.62f && pf.periodicity >= 0.22f && pf.hfRatio < 1.85f) ||
+            (pf.conf >= 0.36f && pf.periodicity >= 0.72f && pf.hfRatio < 1.65f)) {
             strong[i] = 1;
         }
-        if ((pf.conf >= 0.34f && pf.periodicity >= 0.34f && pf.hfRatio < 2.2f && pf.zcr < 0.22f) ||
-            (pf.conf >= 0.55f && pf.hfRatio < 1.6f)) {
+        if ((pf.conf >= 0.30f && pf.periodicity >= 0.28f && pf.hfRatio < 2.55f && pf.zcr < 0.24f) ||
+            (pf.conf >= 0.50f && pf.hfRatio < 1.95f)) {
             weak[i] = 1;
         }
     }
@@ -584,15 +584,15 @@ inline AnalysisResult analyzeStudioHybrid(const float* mono, size_t len, int rat
         while (s < end && (s - pos) < 3) {
             const PitchFrame& pf = res.frames[s];
             const float prevRms = s > 0 ? res.frames[s - 1].rms : 0.f;
-            const bool bursty = (pf.periodicity < 0.55f && (pf.hfRatio > 0.90f || pf.rms > prevRms * 2.2f)) ||
-                                (pf.conf < 0.50f && pf.periodicity < 0.45f);
+            const bool bursty = (pf.periodicity < 0.50f && (pf.hfRatio > 1.15f || pf.rms > prevRms * 2.4f)) ||
+                                (pf.conf < 0.45f && pf.periodicity < 0.40f);
             if (bursty) { voiced[s] = 0; ++s; } else break;
         }
         // Trim trailing breath/consonant smear frames (up to 3 frames = 15 ms)
         size_t e = end;
         while (e > s && (end - e) < 3) {
             const PitchFrame& pf = res.frames[e - 1];
-            if (pf.hfRatio > 1.35f || (pf.conf < 0.50f && pf.periodicity < 0.45f)) {
+            if (pf.hfRatio > 1.75f || (pf.conf < 0.45f && pf.periodicity < 0.40f)) {
                 voiced[e - 1] = 0;
                 --e;
             } else break;
@@ -600,19 +600,21 @@ inline AnalysisResult analyzeStudioHybrid(const float* mono, size_t len, int rat
         pos = end;
     }
 
-    // Bridge only 1-2 frame (5-10 ms) intra-vowel glottal-creak dips when pitch agrees & no HF noise
+    // Bridge brief (up to 4-frame = 20 ms) intra-vowel glottal-creak / breath dips when pitch agrees
     for (size_t i = 1; i + 1 < N; ++i) {
         if (voiced[i]) continue;
         int l = -1, r = -1;
-        if (voiced[i - 1]) l = int(i) - 1;
-        else if (i >= 2 && voiced[i - 2]) l = int(i) - 2;
-        if (voiced[i + 1]) r = int(i) + 1;
-        else if (i + 2 < N && voiced[i + 2]) r = int(i) + 2;
-        if (l >= 0 && r >= 0 && (r - l) <= 3) {
+        for (int back = 1; back <= 4 && int(i) - back >= 0; ++back) {
+            if (voiced[i - back]) { l = int(i) - back; break; }
+        }
+        for (int fwd = 1; fwd <= 4 && i + fwd < N; ++fwd) {
+            if (voiced[i + fwd]) { r = int(i) + fwd; break; }
+        }
+        if (l >= 0 && r >= 0 && (r - l) <= 5) {
             const PitchFrame& pf = res.frames[i];
             const float mL = hzToMidi(res.frames[l].hz);
             const float mR = hzToMidi(res.frames[r].hz);
-            if (std::abs(mL - mR) < 0.85f && pf.hfRatio < 0.80f && pf.rms > silThresh * 2.f) {
+            if (std::abs(mL - mR) < 0.90f && pf.hfRatio < 1.25f && pf.rms > silThresh * 1.5f) {
                 const float frac = float(int(i) - l) / float(r - l);
                 res.frames[i].hz = midiToHz(mL + frac * (mR - mL));
                 res.frames[i].conf = std::max(res.frames[i].conf, 0.45f);
@@ -639,18 +641,34 @@ inline AnalysisResult analyzeStudioHybrid(const float* mono, size_t len, int rat
         pos = end;
     }
 
-    // Finalize voiced flags and 1-frame isolated pitch outlier guard
+    // Finalize voiced flags and repair 1-to-3-frame isolated octave or pitch glitch runs
     for (size_t i = 0; i < N; ++i) {
         res.frames[i].voiced = (voiced[i] != 0);
         if (!res.frames[i].voiced) res.frames[i].hz = 0.f;
     }
     for (size_t i = 1; i + 1 < N; ++i) {
-        if (!res.frames[i].voiced || !res.frames[i - 1].voiced || !res.frames[i + 1].voiced) continue;
+        if (!res.frames[i].voiced || !res.frames[i - 1].voiced) continue;
         const float mL = hzToMidi(res.frames[i - 1].hz);
-        const float mC = hzToMidi(res.frames[i].hz);
-        const float mR = hzToMidi(res.frames[i + 1].hz);
-        if (std::abs(mL - mR) < 0.5f && std::abs(mC - 0.5f * (mL + mR)) > 1.5f) {
-            res.frames[i].hz = midiToHz(0.5f * (mL + mR));
+        // Check 1..3 frame isolated octave/pitch spikes bounded by consistent neighbors
+        for (size_t run = 1; run <= 3 && i + run < N; ++run) {
+            if (!res.frames[i + run].voiced) break;
+            const float mR = hzToMidi(res.frames[i + run].hz);
+            if (std::abs(mL - mR) < 0.70f) {
+                const float midRef = 0.5f * (mL + mR);
+                bool allOutliers = true;
+                for (size_t k = 0; k < run; ++k) {
+                    if (!res.frames[i + k].voiced) { allOutliers = false; break; }
+                    const float diff = std::abs(hzToMidi(res.frames[i + k].hz) - midRef);
+                    if (diff < (run == 1 ? 1.5f : 10.5f)) { allOutliers = false; break; }
+                }
+                if (allOutliers) {
+                    for (size_t k = 0; k < run; ++k) {
+                        const float frac = float(k + 1) / float(run + 1);
+                        res.frames[i + k].hz = midiToHz(mL + frac * (mR - mL));
+                    }
+                    break;
+                }
+            }
         }
     }
     return res;
@@ -740,12 +758,13 @@ inline std::vector<ContourFrame> computeStudioContour(
             out[i].formantHz = out[i].inHz;
         }
 
-        // Pass B: Note segmentation with hysteresis
-        const float hyst = human > 0.f ? 0.16f : 0.08f;
+        // Pass B: Note segmentation with continuous hysteresis
+        const float hyst = 0.08f + 0.10f * human;
         std::vector<int> segNote(islEnd - idx, 0);
         int curNote = 0;
+        const float trendBlend = std::clamp(std::max(human * 2.5f, retuneMs / 8.f), 0.f, 1.f);
         for (size_t k = 0; k < islEnd - idx; ++k) {
-            const float basis = (human > 0.f || retuneMs > 5.f) ? trend[k] : rawMidi[idx + k];
+            const float basis = rawMidi[idx + k] + trendBlend * (trend[k] - rawMidi[idx + k]);
             int cand = scaleTarget(basis, cp.key, cp.scale);
             if (curNote != 0 && cand != curNote) {
                 if (std::abs(basis - float(curNote)) < std::abs(basis - float(cand)) + hyst) {
@@ -764,7 +783,8 @@ inline std::vector<ContourFrame> computeStudioContour(
             segs.push_back({idx + k, idx + e, segNote[k]});
             k = e;
         }
-        const size_t minSegFrames = size_t(std::lround((retuneMs <= 5.f ? 20.f : 45.f) / hopMs));
+        const float minSegMs = 20.f + 25.f * std::clamp(retuneMs / 15.f, 0.f, 1.f);
+        const size_t minSegFrames = size_t(std::lround(minSegMs / hopMs));
         bool merged = true;
         while (merged && segs.size() > 1) {
             merged = false;
@@ -791,31 +811,52 @@ inline std::vector<ContourFrame> computeStudioContour(
             }
         }
 
-        // Pass C: Intra-note offset/drift vs. vibrato separation & per-note engagement (zero cross-note yip!)
+        // Pass C: Separate note-level pitch offset, slow expressive drift, and vibrato.
+        // Preserving slow drift + vibrato proportional to Humanize keeps sustained singing alive
+        // instead of flattening relaxed notes to a robotic horizontal line, while Tolerance
+        // genuinely leaves already in-tune micro-movements untouched.
+        const float effRetuneMs = retuneMs + (retuneMs > 0.5f ? human * 35.f : human * 10.f);
         for (size_t s = 0; s < segs.size(); ++s) {
             const NoteSeg& seg = segs[s];
+            // Confidence-weighted average pitch over the note segment anchors note-level tuning.
+            double wSum = 0.0, mSum = 0.0;
+            for (size_t i = seg.start; i < seg.end; ++i) {
+                const double w = std::max(0.1, double(analysis.frames[i].conf));
+                wSum += w;
+                mSum += w * double(rawMidi[i]);
+            }
+            const float segMeanMidi = wSum > 0.0 ? float(mSum / wSum) : float(seg.target);
+
             for (size_t i = seg.start; i < seg.end; ++i) {
                 out[i].targetNote = seg.target;
                 const float center = tukeySmooth(i, seg.start, seg.end, false);
                 const float vibratoDev = rawMidi[i] - center;
-                const float centerErr = float(seg.target) - center;
+                // Slow intra-note drift around the segment's mean (capped to ±0.45 st so big off-pitch
+                // scoops still get pulled into tune while subtle phrasing/expressive curves breathe).
+                const float slowDrift = std::clamp(center - segMeanMidi, -0.45f, 0.45f);
+                const float anchor = segMeanMidi + slowDrift * (1.f - 0.65f * human);
+                const float centerErr = float(seg.target) - anchor;
 
-                // Continuous soft deadzone on sustained pitch center (avoids step-jump warble)
+                // Continuous soft deadzone applied to BOTH center correction and flattening so
+                // Tolerance genuinely leaves in-tune expressive singing untouched.
                 const float mag = std::abs(centerErr);
                 const float corrCenter = (mag <= tolSt) ? 0.f
                                                         : std::copysign((mag - tolSt) * strength, centerErr);
+                const float tolGate = (tolSt <= 1e-4f)
+                        ? 1.f
+                        : std::clamp((mag - 0.35f * tolSt) / std::max(0.05f, 0.65f * tolSt), 0.f, 1.f);
 
-                // Separate vibrato control: Humanize=100% keeps 100% vibrato; Humanize=0% flattens vibrato
-                const float desired = corrCenter - vibratoDev * strength * (1.f - human);
+                // Keep `human` fraction of vibrato and slow natural drift; at human=0, flatten fully.
+                const float naturalDev = vibratoDev + slowDrift * (0.65f * human);
+                const float desired = corrCenter - naturalDev * strength * (1.f - human) * tolGate;
 
-                // Per-note engagement ramp (preserves natural onset scoop; zero overshoot from prior note!)
+                // Continuous per-note engagement ramp (preserves natural onset scoop; zero cliff).
                 float engage = 1.f;
-                if (retuneMs > 1.f) {
+                if (effRetuneMs > 0.5f) {
                     const float tInNoteMs = float(i - seg.start) * hopMs;
-                    const float tauMs = retuneMs * 0.55f;
+                    const float tauMs = effRetuneMs * 0.55f;
                     engage = (s == 0) ? (1.f - std::exp(-tInNoteMs / std::max(1.f, tauMs)))
                                       : (1.f - std::exp(-(tInNoteMs + hopMs) / std::max(1.f, tauMs * 0.85f)));
-                    // For legato note-to-note transitions, keep minimum continuity so pitch doesn't dip to raw
                     if (s > 0) engage = 0.35f + 0.65f * engage;
                 }
                 autoShift[i] = std::clamp(desired * engage, -12.f, 12.f);
@@ -823,8 +864,8 @@ inline std::vector<ContourFrame> computeStudioContour(
         }
 
         // Pass D: Smooth contiguous note boundaries symmetrically (prevents clicks/steps between legato notes)
-        if (retuneMs > 2.f && segs.size() > 1) {
-            const int transHalf = std::clamp(int(std::lround(retuneMs * 0.30f / hopMs)), 2, 10);
+        if (effRetuneMs > 1.5f && segs.size() > 1) {
+            const int transHalf = std::clamp(int(std::lround(effRetuneMs * 0.30f / hopMs)), 2, 10);
             std::vector<float> blended(autoShift.begin() + idx, autoShift.begin() + islEnd);
             for (size_t s = 1; s < segs.size(); ++s) {
                 const size_t bnd = segs[s].start;
@@ -843,7 +884,7 @@ inline std::vector<ContourFrame> computeStudioContour(
         }
 
         // Pass E: Gentle 3-tap zero-phase polish on natural mode shifts (eliminates frame-grid stair-stepping)
-        if (retuneMs > 5.f && islEnd - idx >= 3) {
+        if (effRetuneMs > 4.f && islEnd - idx >= 3) {
             std::vector<float> sm(islEnd - idx);
             sm[0] = autoShift[idx];
             sm.back() = autoShift[islEnd - 1];

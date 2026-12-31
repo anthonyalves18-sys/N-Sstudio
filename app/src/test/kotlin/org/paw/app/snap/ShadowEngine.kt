@@ -128,6 +128,10 @@ class ShadowEngine {
     fun setInputGain(gain: Float) {
     }
 
+    @Implementation
+    fun setRecordMonitorBalance(backingDimGain: Float, monitorBoostGain: Float) {
+    }
+
     // ---- song scope ----
 
     @Implementation
@@ -451,7 +455,7 @@ class ShadowEngine {
 /** Mirrors EffectHost::catalogJson() for the eight built-ins, ids and names
  *  matching BuiltinEffects.cpp so saved chains resolve. */
 private fun builtinCatalogJson(): String {
-    fun port(name: String, def: Float, min: Float, max: Float, log: Boolean = false, int: Boolean = false) =
+    fun port(name: String, def: Float, min: Float, max: Float, log: Boolean = false, int: Boolean = false, toggle: Boolean = false) =
         JSONObject()
             .put("name", name)
             .put("def", def.toDouble())
@@ -459,7 +463,7 @@ private fun builtinCatalogJson(): String {
             .put("max", max.toDouble())
             .put("log", log)
             .put("int", int)
-            .put("toggle", false)
+            .put("toggle", toggle)
 
     fun plugin(id: String, name: String, ports: List<JSONObject>) =
         JSONObject()
@@ -617,6 +621,43 @@ private fun builtinCatalogJson(): String {
                     port("Bitcrush (%)", 23.75f, 0f, 95f),
                     port("Smooth", 0f, 0f, 1f, int = true),
                     port("Output (dB)", 0f, -24f, 6f),
+                ),
+            ),
+            plugin(
+                "nos_ess", "De-esser",
+                listOf(
+                    port("Frequency (Hz)", 7000f, 2500f, 11500f),
+                    port("Threshold (dB)", -30f, -54f, -6f),
+                    port("Range (dB)", 9f, 0f, 18f),
+                    port("Bandwidth (Q)", 2.05f, 0.7f, 6.0f, log = true),
+                    port("Attack (ms)", 1.73f, 0.2f, 15.0f, log = true),
+                    port("Release (ms)", 50.0f, 10.0f, 250.0f, log = true),
+                    port("Listen", 0f, 0f, 1f, toggle = true),
+                ),
+            ),
+            plugin(
+                "nos_color", "Vocal Color",
+                listOf(
+                    port("Mode", 0f, 0f, 4f, int = true),
+                    port("Drive (%)", 25f, 0f, 100f),
+                    port("Tone (%)", 0f, -100f, 100f),
+                    port("Low Cut (Hz)", 141.4f, 20f, 1000f, log = true),
+                    port("High Cut (Hz)", 9700f, 1500f, 18000f, log = true),
+                    port("Mix (%)", 50f, 0f, 100f),
+                    port("Output (dB)", 0f, -18f, 12f),
+                    port("Auto Level", 1f, 0f, 1f, toggle = true),
+                    port("Band Split", 1f, 0f, 1f, toggle = true),
+                ),
+            ),
+            plugin(
+                "nos_doubler", "Vocal Doubler",
+                listOf(
+                    port("Delay (ms)", 20f, 5f, 35f),
+                    port("Detune (ct)", 6f, 0f, 24f),
+                    port("Modulation (%)", 25f, 0f, 100f),
+                    port("Width (%)", 75f, 0f, 100f),
+                    port("Tone (Hz)", 5656f, 2000f, 16000f, log = true),
+                    port("Double Level (%)", 25f, 0f, 100f),
                 ),
             ),
         ),

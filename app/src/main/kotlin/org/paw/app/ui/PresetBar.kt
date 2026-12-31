@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,27 +75,76 @@ internal fun PresetBar(controller: SongController, trackId: Int, chain: List<Eff
             }
         }
     }
+    var showFactory by remember { mutableStateOf(false) }
     val task = action
     val list = items.orEmpty()
     if (open && task == null) {
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text("FX presets",style=TitleStyle) },
-            properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false),
-            modifier=Modifier.fillMaxWidth(.94f).widthIn(max=820.dp),
+            title = { Text("FX presets", style = TitleStyle) },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth(.94f).widthIn(max = 820.dp),
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    error?.let { Text(it) }
-                    if (items == null && error == null) Text("Loading…")
-                    if (items != null && list.isEmpty()) Text("Save a chain to reuse it in any project.")
-                    PresetBrowser(list,{ start(Action.Load,it) }) { item ->
-                        Row {
-                            TextButton({ start(Action.Rename,item) }) { Text("Rename") }
-                            TextButton({ start(Action.Duplicate,item) }) { Text("Duplicate") }
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AppButton(
+                            "Factory Vocal (${FACTORY_VOCAL_PRESETS.size})",
+                            onClick = { showFactory = true },
+                            modifier = Modifier.weight(1f),
+                            filled = showFactory,
+                            accent = if (showFactory) Colors.accent else Colors.text,
+                            height = 30.dp,
+                            fontSize = 11.sp,
+                            padding = 0.dp,
+                        )
+                        AppButton(
+                            "My Presets (${list.size})",
+                            onClick = { showFactory = false },
+                            modifier = Modifier.weight(1f),
+                            filled = !showFactory,
+                            accent = if (!showFactory) Colors.accent else Colors.text,
+                            height = 30.dp,
+                            fontSize = 11.sp,
+                            padding = 0.dp,
+                        )
+                    }
+                    if (showFactory) {
+                        Text(
+                            "Production-ready vocal chains. Loading keeps any existing Vocal Tune settings and never modifies your saved presets.",
+                            style = DimStyle,
+                            modifier = Modifier.padding(bottom = 10.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FACTORY_VOCAL_PRESETS.forEach { entry ->
+                                val p = entry.preset
+                                Column(Modifier.fillMaxWidth().panel().padding(10.dp)) {
+                                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(p.name, style = NameStyle)
+                                            Text("${entry.style} · ${p.effects.size} FX", style = MonoDimStyle)
+                                        }
+                                        TextButton({ start(Action.Load, p) }) { Text("Load") }
+                                    }
+                                    Text(entry.summary, style = DimStyle)
+                                }
+                            }
                         }
-                        Row {
-                            TextButton({ start(Action.Overwrite,item) },enabled=chain.isNotEmpty()) { Text("Overwrite") }
-                            TextButton({ start(Action.Delete,item) }) { Text("Delete") }
+                    } else {
+                        error?.let { Text(it) }
+                        if (items == null && error == null) Text("Loading…")
+                        if (items != null && list.isEmpty()) Text("Save a chain to reuse it in any project, or switch to Factory Vocal presets above.")
+                        PresetBrowser(list, { start(Action.Load, it) }) { item ->
+                            Row {
+                                TextButton({ start(Action.Rename, item) }) { Text("Rename") }
+                                TextButton({ start(Action.Duplicate, item) }) { Text("Duplicate") }
+                            }
+                            Row {
+                                TextButton({ start(Action.Overwrite, item) }, enabled = chain.isNotEmpty()) { Text("Overwrite") }
+                                TextButton({ start(Action.Delete, item) }) { Text("Delete") }
+                            }
                         }
                     }
                 }

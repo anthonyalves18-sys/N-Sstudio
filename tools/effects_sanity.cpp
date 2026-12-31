@@ -113,6 +113,8 @@ public:
         }
     }
 
+    LADSPA_Handle handle() const { return mHandle; }
+
 private:
     const LADSPA_Descriptor* mDesc;
     LADSPA_Handle mHandle = nullptr;
@@ -875,8 +877,10 @@ void testInPlace() {
             {{0, 55.f}, {1, 60.f}, {2, 35.f}, {3, 70.f}, {4, -3.f}},
             {{0, 50.f}, {1, 0.f}},
             {{0, 1.4f}, {1, 45.f}, {2, 12.f}, {3, 25.f}, {4, 80.f}, {5, 0.f}},
-            {{0, 35.f}, {1, 40.f}, {2, 1.f}, {3, -3.f}}};
+            {{0, 35.f}, {1, 40.f}, {2, 1.f}, {3, -3.f}},
+            {{0, 2.f}, {1, 55.f}, {2, 60.f}, {3, 180.f}, {4, 7500.f}, {5, 65.f}, {6, 0.f}, {7, 1.f}, {8, 1.f}}};
 
+    check(params.size() == kPawBuiltinCount, "in-place params covers all %lu builtins", kPawBuiltinCount);
     for (unsigned long i = 0; i < kPawBuiltinCount; ++i) {
         const LADSPA_Descriptor* d = pawBuiltinDescriptor(i);
         std::vector<float> refL(frames, 0.0f), refR(frames, 0.0f);
@@ -1173,6 +1177,189 @@ void testThirdPartyEffects() {
     }
 }
 
+float toneAmp(const std::vector<float>& v, size_t from, size_t to, float hz, float rate) {
+    double c = 0.0, s = 0.0;
+    const double w = 2.0 * 3.14159265358979323846 * hz / rate;
+    for (size_t i = from; i < to; ++i) {
+        const double ph = w * static_cast<double>(i);
+        c += static_cast<double>(v[i]) * std::cos(ph);
+        s += static_cast<double>(v[i]) * std::sin(ph);
+    }
+    return static_cast<float>(2.0 * std::hypot(c, s) / static_cast<double>(std::max<size_t>(1, to - from)));
+}
+
+void testVocalColorAndUpgradedFx() {
+    const unsigned long rate = 48000;
+    const size_t frames = rate;  // 1 second
+
+    // 1. Vocal Color (index 23): all 5 modes produce distinct harmonic/spectral profiles
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(23);
+        const std::vector<float> in = sine(frames, 440.f, static_cast<float>(rate), 0.30f);
+        std::vector<float> modeOut[5];
+        float h2[5]{}, h3[5]{};
+        for (int m = 0; m < 5; ++m) {
+            modeOut[m].resize(frames);
+            std::vector<float> oR(frames);
+            Fx fx(d, rate);
+            fx.set(0, static_cast<float>(m));  // Mode
+            fx.set(1, 68.f);   // Drive
+            fx.set(2, 0.f);    // Tone
+            fx.set(3, 120.f);  // Low Cut
+            fx.set(4, 9500.f); // High Cut
+            fx.set(5, 100.f);  // Mix
+            fx.set(6, 0.f);    // Output dB
+            fx.set(7, 1.f);    // Auto Level ON
+            fx.set(8, 0.f);    // Full band for clean harmonic measure
+            fx.activate();
+            fx.process(in.data(), in.data(), modeOut[m].data(), oR.data(), frames, 128);
+            const float f1 = toneAmp(modeOut[m], frames / 2, frames, 440.f, static_cast<float>(rate));
+            h2[m] = toneAmp(modeOut[m], frames / 2, frames, 880.f, static_cast<float>(rate)) / std::max(f1, 1e-6f);
+            h3[m] = toneAmp(modeOut[m], frames / 2, frames, 1320.f, static_cast<float>(rate)) / std::max(f1, 1e-6f);
+            check(allFinite(modeOut[m]) && peak(modeOut[m], 0, frames) <= 1.2f && rms(modeOut[m], frames / 2, frames) > 0.05f,
+                  "nos_color mode %d: finite & audible (h2=%.3f, h3=%.3f)", m,
+                  static_cast<double>(h2[m]), static_cast<double>(h3[m]));
+        }
+        // Every pair of modes must differ measurably on a multi-partial vocal-like signal (220 + 880 + 2400 Hz)
+        std::vector<float> vocalTone(frames);
+        for (size_t i = 0; i < frames; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(rate);
+            vocalTone[i] = 0.22f * std::sin(6.2831853f * 220.f * t)
+                         + 0.14f * std::sin(6.2831853f * 880.f * t)
+                         + 0.08f * std::sin(6.2831853f * 2400.f * t);
+        }
+        std::vector<float> multiOut[5];
+        for (int m = 0; m < 5; ++m) {
+            multiOut[m].resize(frames);
+            std::vector<float> oR(frames);
+            Fx fx(d, rate);
+            fx.set(0, static_cast<float>(m));
+            fx.set(1, 68.f); fx.set(2, 0.f); fx.set(3, 120.f); fx.set(4, 9500.f);
+            fx.set(5, 100.f); fx.set(6, 0.f); fx.set(7, 1.f); fx.set(8, 0.f);
+            fx.activate();
+            fx.process(vocalTone.data(), vocalTone.data(), multiOut[m].data(), oR.data(), frames, 128);
+        }
+        float minPairDiff = 1e9f;
+        for (int a = 0; a < 5; ++a) {
+            for (int b = a + 1; b < 5; ++b) {
+                float acc = 0.f;
+                for (size_t i = frames / 2; i < frames; ++i) {
+                    const float df = multiOut[a][i] - multiOut[b][i];
+                    acc += df * df;
+                }
+                const float pairRms = std::sqrt(acc / static_cast<float>(frames / 2));
+                minPairDiff = std::min(minPairDiff, pairRms);
+            }
+        }
+        check(minPairDiff > 0.020f, "nos_color: all 5 modes are sonically distinct (min pairwise RMS diff %.4f)",
+              static_cast<double>(minPairDiff));
+        // Tube (mode 1) asymmetric stage produces meaningful 2nd harmonic
+        check(h2[1] > 0.03f, "nos_color Tube mode generates even 2nd harmonic (h2/f1=%.3f)",
+              static_cast<double>(h2[1]));
+
+        // Auto Level Compensation keeps Drive=10% vs Drive=80% loudness closely matched
+        auto runDriveRms = [&](float drivePct) {
+            std::vector<float> oL(frames), oR(frames);
+            Fx fx(d, rate);
+            fx.set(0, 2.f);       // Drive mode
+            fx.set(1, drivePct);
+            fx.set(2, 0.f);
+            fx.set(3, 120.f);
+            fx.set(4, 10000.f);
+            fx.set(5, 100.f);
+            fx.set(6, 0.f);
+            fx.set(7, 1.f);       // Auto Level ON
+            fx.set(8, 1.f);       // Band Split ON
+            fx.activate();
+            fx.process(in.data(), in.data(), oL.data(), oR.data(), frames, 128);
+            return rms(oL, frames / 2, frames);
+        };
+        const float r10 = runDriveRms(10.f);
+        const float r80 = runDriveRms(80.f);
+        const float deltaDb = std::fabs(20.f * std::log10(std::max(r80, 1e-6f) / std::max(r10, 1e-6f)));
+        check(deltaDb < 2.2f, "nos_color Auto Level matches Drive 10%% vs 80%% loudness (delta %.2f dB)",
+              static_cast<double>(deltaDb));
+
+        // Band Split preserves 80 Hz low-end body below 300 Hz Low Cut cleanly
+        const std::vector<float> lowIn = sine(frames, 80.f, static_cast<float>(rate), 0.30f);
+        std::vector<float> bsL(frames), bsR(frames);
+        Fx fxBs(d, rate);
+        fxBs.set(0, 2.f); fxBs.set(1, 85.f); fxBs.set(2, 0.f);
+        fxBs.set(3, 350.f); fxBs.set(4, 6000.f); fxBs.set(5, 100.f);
+        fxBs.set(6, 0.f); fxBs.set(7, 0.f); fxBs.set(8, 1.f);
+        fxBs.activate();
+        fxBs.process(lowIn.data(), lowIn.data(), bsL.data(), bsR.data(), frames, 128);
+        const float lowGainDb = 20.f * std::log10(rms(bsL, frames / 2, frames) / rms(lowIn, frames / 2, frames));
+        const float lowH3 = toneAmp(bsL, frames / 2, frames, 240.f, static_cast<float>(rate)) /
+                            std::max(toneAmp(bsL, frames / 2, frames, 80.f, static_cast<float>(rate)), 1e-6f);
+        check(std::fabs(lowGainDb) < 2.0f && lowH3 < 0.08f,
+              "nos_color Band Split preserves 80 Hz body cleanly (gain %+.2f dB, h3=%.4f)",
+              static_cast<double>(lowGainDb), static_cast<double>(lowH3));
+    }
+
+    // 2. Upgraded De-esser (index 9): split-band sibilance cut, Listen audition, and live GR telemetry
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(9);
+        const std::vector<float> sib = sine(frames, 7000.f, static_cast<float>(rate), 0.35f);
+        const std::vector<float> body = sine(frames, 250.f, static_cast<float>(rate), 0.35f);
+        std::vector<float> mixIn(frames), outL(frames), outR(frames), lisL(frames), lisR(frames);
+        for (size_t i = 0; i < frames; ++i) mixIn[i] = 0.5f * (sib[i] + body[i]);
+
+        Fx fx(d, rate);
+        fx.set(0, 7000.f); fx.set(1, -32.f); fx.set(2, 12.f);
+        fx.set(3, 2.2f); fx.set(4, 1.5f); fx.set(5, 45.f); fx.set(6, 0.f);
+        fx.activate();
+        fx.process(mixIn.data(), mixIn.data(), outL.data(), outR.data(), frames, 128);
+        const float inSib = toneAmp(mixIn, frames / 2, frames, 7000.f, static_cast<float>(rate));
+        const float outSib = toneAmp(outL, frames / 2, frames, 7000.f, static_cast<float>(rate));
+        const float inBody = toneAmp(mixIn, frames / 2, frames, 250.f, static_cast<float>(rate));
+        const float outBody = toneAmp(outL, frames / 2, frames, 250.f, static_cast<float>(rate));
+        const float sibCutDb = 20.f * std::log10(std::max(outSib, 1e-6f) / std::max(inSib, 1e-6f));
+        const float bodyDeltaDb = 20.f * std::log10(std::max(outBody, 1e-6f) / std::max(inBody, 1e-6f));
+        const float grGain = deEsserGain(fx.handle());
+        check(sibCutDb < -6.0f && std::fabs(bodyDeltaDb) < 0.6f,
+              "nos_ess split-band cuts 7 kHz (%+.2f dB) while sparing 250 Hz (%+.2f dB)",
+              static_cast<double>(sibCutDb), static_cast<double>(bodyDeltaDb));
+        check(grGain < 0.65f, "nos_ess live gain-reduction atomic reports attenuation (gain=%.3f)",
+              static_cast<double>(grGain));
+
+        // Listen mode isolates sidechain sibilance band and rejects 250 Hz body
+        Fx fxLis(d, rate);
+        fxLis.set(0, 7000.f); fxLis.set(1, -32.f); fxLis.set(2, 12.f);
+        fxLis.set(3, 2.2f); fxLis.set(4, 1.5f); fxLis.set(5, 45.f); fxLis.set(6, 1.f);
+        fxLis.activate();
+        fxLis.process(mixIn.data(), mixIn.data(), lisL.data(), lisR.data(), frames, 128);
+        const float lisSib = toneAmp(lisL, frames / 2, frames, 7000.f, static_cast<float>(rate));
+        const float lisBody = toneAmp(lisL, frames / 2, frames, 250.f, static_cast<float>(rate));
+        const float rejectDb = 20.f * std::log10(std::max(lisBody, 1e-6f) / std::max(lisSib, 1e-6f));
+        check(rejectDb < -20.0f, "nos_ess Listen isolates 7 kHz sidechain (250 Hz rejected %.1f dB)",
+              static_cast<double>(rejectDb));
+    }
+
+    // 3. Upgraded Vocal Doubler (index 14): Mod=0% still produces micro-pitch stereo without LFO warble
+    {
+        const LADSPA_Descriptor* d = pawBuiltinDescriptor(14);
+        const std::vector<float> in = sine(frames, 330.f, static_cast<float>(rate), 0.35f);
+        std::vector<float> oL(frames), oR(frames);
+        Fx fx(d, rate);
+        fx.set(0, 16.f); fx.set(1, 10.f); fx.set(2, 0.f);  // Mod=0%, Detune=10 ct
+        fx.set(3, 85.f); fx.set(4, 7000.f); fx.set(5, 40.f);
+        fx.activate();
+        fx.process(in.data(), in.data(), oL.data(), oR.data(), frames, 128);
+        float sideAcc = 0.f, midAcc = 0.f;
+        for (size_t i = frames / 2; i < frames; ++i) {
+            const float m = 0.5f * (oL[i] + oR[i]);
+            const float s = 0.5f * (oL[i] - oR[i]);
+            midAcc += m * m;
+            sideAcc += s * s;
+        }
+        const float sideRatio = std::sqrt(sideAcc / std::max(midAcc, 1e-9f));
+        check(sideRatio > 0.10f && allFinite(oL) && allFinite(oR),
+              "nos_doubler Mod=0%% produces true micro-pitch stereo (side/mid=%.3f)",
+              static_cast<double>(sideRatio));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1190,6 +1377,7 @@ int main() {
     testFilter();
     testVocalProductionFx();
     testThirdPartyEffects();
+    testVocalColorAndUpgradedFx();
     testDenormalFlush();
     testInPlace();
 

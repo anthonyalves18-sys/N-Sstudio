@@ -2,7 +2,7 @@ name: Studio checks
 
 on:
   push:
-    branches: [studio-signing, studio-0.10.0, studio-0.11.0, studio-0.12.0, studio-0.13.0, studio-0.14.0, studio-0.15.0, studio-0.16.0, studio-0.16.1, studio-0.17.0]
+    branches: [studio-signing, studio-0.10.0, studio-0.11.0, studio-0.12.0, studio-0.13.0, studio-0.14.0, studio-0.15.0, studio-0.16.0, studio-0.16.1, studio-0.17.0, studio-0.18.0]
 
 permissions:
   contents: read
@@ -80,6 +80,13 @@ jobs:
           name: Studio-0.16.1-guitar-comparison
           path: build/guitar-compare/
           if-no-files-found: warn
+      - name: Upload 0.18.0 vocal DSP comparison WAV artifact
+        if: hashFiles('build/v018-compare/nos-0.18.0-vocal-comparison.wav') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Studio-0.18.0-audio-comparison
+          path: build/v018-compare/
+          if-no-files-found: warn
 
   previews:
     runs-on: ubuntu-latest
@@ -118,7 +125,7 @@ jobs:
           path: app/snapshots/*.png
 
   kit-device:
-    if: github.ref == 'refs/heads/studio-0.17.0'
+    if: github.ref == 'refs/heads/studio-0.18.0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

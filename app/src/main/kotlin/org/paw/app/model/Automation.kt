@@ -150,7 +150,18 @@ internal fun AutoLane.insert(add: List<AutoPoint>) =
 internal fun AutoLane.move(keys: Set<Long>, delta: Long, transform: (Float) -> Float): AutoLane {
     val (moving, rest) = points.partition { it.frame in keys }
     val offset = maxOf(delta, -(moving.minOfOrNull { it.frame } ?: 0L))
-    return copy(points = rest).insert(moving.map { it.copy(frame = it.frame + offset, value = transform(it.value)) })
+    val occupied = rest.mapTo(HashSet(rest.size)) { it.frame }
+    val nudge = if (delta < 0L) -1L else 1L
+    val shifted = moving.map { pt ->
+        var f = (pt.frame + offset).coerceAtLeast(0L)
+        while (f in occupied) {
+            f = (f + nudge).coerceAtLeast(0L)
+            if (f == 0L && nudge < 0L) break
+        }
+        occupied.add(f)
+        pt.copy(frame = f, value = transform(pt.value))
+    }
+    return copy(points = rest).insert(shifted)
 }
 
 /** A subinterval of a smooth curve is not another complete S. Retain

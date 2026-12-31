@@ -286,6 +286,11 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_setInputGain(JNIEnv*, jobject, jf
     AudioEngine::instance().setInputGain(gain);
 }
 
+JNIEXPORT void JNICALL Java_org_paw_app_Engine_setRecordMonitorBalance(
+        JNIEnv*, jobject, jfloat backingDimGain, jfloat monitorBoostGain) {
+    AudioEngine::instance().setRecordMonitorBalance(backingDimGain, monitorBoostGain);
+}
+
 // Song-scoped mutations all carry the caller's song generation: the engine
 // drops (and counts) anything issued by a controller whose song has been
 // closed. See AudioEngine.h.

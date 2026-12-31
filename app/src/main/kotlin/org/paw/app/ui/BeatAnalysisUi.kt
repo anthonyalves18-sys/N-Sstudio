@@ -103,13 +103,28 @@ internal fun BeatAnalysisCard(
     modifier: Modifier = Modifier,
 ) {
     var selectedBpm by remember(result) { mutableStateOf(result.bpm) }
-    var useAltKey by remember(result) { mutableStateOf(false) }
+    var keyChoice by remember(result) { mutableStateOf(0) } // 0=primary, 1=alt, 2=relative
     var confirmPatternShift by remember(result) { mutableStateOf(false) }
 
-    val activeTonic = if (useAltKey && result.altKeyTonic != null) result.altKeyTonic else result.keyTonic
-    val activeScale = if (useAltKey && result.altKeyScale != null) result.altKeyScale else result.keyScale
-    val activeKeyLabel = if (useAltKey && result.altKeyLabel != null) result.altKeyLabel else result.keyLabel
+    val relPair = result.relativeKey
+    val activeTonic = when (keyChoice) {
+        1 -> result.altKeyTonic ?: result.keyTonic
+        2 -> relPair?.first ?: result.keyTonic
+        else -> result.keyTonic
+    }
+    val activeScale = when (keyChoice) {
+        1 -> result.altKeyScale ?: result.keyScale
+        2 -> relPair?.second ?: result.keyScale
+        else -> result.keyScale
+    }
+    val activeKeyLabel = when (keyChoice) {
+        1 -> result.altKeyLabel ?: result.keyLabel
+        2 -> result.relativeKeyLabel ?: result.keyLabel
+        else -> result.keyLabel
+    }
     val hasPatterns = controller.hasBeatPatterns()
+    val sources = remember(controller.song.tracks) { controller.availableBeatSources() }
+    val analysisMeta = controller.song.analysis
 
     Column(
         modifier
@@ -123,18 +138,57 @@ internal fun BeatAnalysisCard(
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Column(Modifier.weight(1f)) {
                 Text("OFFLINE BEAT ANALYSIS", style = LabelStyle.copy(fontSize = 9.5.sp, color = Colors.accent))
                 Text(
-                    result.sourceLabel,
-                    style = MonoDimStyle.copy(fontSize = 10.sp),
+                    "Source: ${result.sourceLabel}",
+                    style = MonoDimStyle.copy(fontSize = 10.sp, color = Colors.text),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            AppButton(
+                "Reanalyze",
+                accent = Colors.accent,
+                height = 22.dp,
+                fontSize = 10.sp,
+                padding = 7.dp,
+                enabled = !controller.beatAnalysisRunning,
+                onClick = { controller.reanalyzeCurrentBeat() },
+            )
             AppButton("Close", accent = Colors.dim, height = 22.dp, fontSize = 10.sp, padding = 7.dp, onClick = onDismiss)
+        }
+
+        if (sources.size > 1) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                sources.take(6).forEach { src ->
+                    val isCurrent = src.takeRel == result.takeRel &&
+                        src.startFrame == result.startFrame &&
+                        src.frameCount == result.frameCount
+                    AppButton(
+                        if (src.muted) "${src.label} (M)" else src.label,
+                        filled = isCurrent,
+                        accent = if (isCurrent) Colors.accent else Colors.dim,
+                        height = 22.dp,
+                        fontSize = 9.5.sp,
+                        padding = 6.dp,
+                        enabled = !controller.beatAnalysisRunning,
+                        onClick = {
+                            controller.analyzeAudioTake(
+                                takeRel = src.takeRel,
+                                label = src.label,
+                                startFrame = src.startFrame,
+                                frameCount = src.frameCount,
+                            )
+                        },
+                    )
+                }
+            }
         }
 
         if (result.isSilent) {
@@ -159,7 +213,8 @@ internal fun BeatAnalysisCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("KEY", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                        val keyHeader = if (analysisMeta?.keyManual == true) "KEY · MANUAL OVERRIDE ACTIVE" else "KEY"
+                        Text(keyHeader, style = LabelStyle.copy(fontSize = 9.sp, color = if (analysisMeta?.keyManual == true) Colors.warn else Colors.dim))
                         if (activeKeyLabel != null) {
                             Text(
                                 activeKeyLabel,
@@ -192,29 +247,42 @@ internal fun BeatAnalysisCard(
                         )
                     }
                 }
-                if (result.altKeyLabel != null && result.keyLabel != null) {
+                if (result.keyLabel != null && (result.altKeyLabel != null || result.relativeKeyLabel != null)) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         AppButton(
                             result.keyLabel!!,
-                            filled = !useAltKey,
-                            accent = if (!useAltKey) Colors.accent else Colors.dim,
+                            filled = keyChoice == 0,
+                            accent = if (keyChoice == 0) Colors.accent else Colors.dim,
                             height = 22.dp,
                             fontSize = 9.5.sp,
                             padding = 7.dp,
-                            onClick = { useAltKey = false },
+                            onClick = { keyChoice = 0 },
                         )
-                        AppButton(
-                            "Alt: ${result.altKeyLabel}",
-                            filled = useAltKey,
-                            accent = if (useAltKey) Colors.accent else Colors.dim,
-                            height = 22.dp,
-                            fontSize = 9.5.sp,
-                            padding = 7.dp,
-                            onClick = { useAltKey = true },
-                        )
+                        result.altKeyLabel?.let { altLabel ->
+                            AppButton(
+                                "Alt: $altLabel",
+                                filled = keyChoice == 1,
+                                accent = if (keyChoice == 1) Colors.accent else Colors.dim,
+                                height = 22.dp,
+                                fontSize = 9.5.sp,
+                                padding = 7.dp,
+                                onClick = { keyChoice = 1 },
+                            )
+                        }
+                        result.relativeKeyLabel?.let { relLabel ->
+                            AppButton(
+                                "Rel: $relLabel",
+                                filled = keyChoice == 2,
+                                accent = if (keyChoice == 2) Colors.accent else Colors.dim,
+                                height = 22.dp,
+                                fontSize = 9.5.sp,
+                                padding = 7.dp,
+                                onClick = { keyChoice = 2 },
+                            )
+                        }
                     }
                 }
                 if (activeTonic != null && activeScale != null) {
@@ -241,7 +309,8 @@ internal fun BeatAnalysisCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("TEMPO", style = LabelStyle.copy(fontSize = 9.sp, color = Colors.dim))
+                        val bpmHeader = if (analysisMeta?.bpmManual == true) "TEMPO · MANUAL OVERRIDE ACTIVE" else "TEMPO"
+                        Text(bpmHeader, style = LabelStyle.copy(fontSize = 9.sp, color = if (analysisMeta?.bpmManual == true) Colors.warn else Colors.dim))
                         if (selectedBpm != null) {
                             Text(
                                 "${formatBpmValue(selectedBpm!!)} BPM",

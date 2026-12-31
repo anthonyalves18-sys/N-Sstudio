@@ -13,8 +13,8 @@ android {
         applicationId = "com.anthonyalves.nosstudio"
         minSdk = 31
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.17.0"
+        versionCode = 28
+        versionName = "0.18.0"
 
         // arm64-v8a only; widen before a wider release.
         ndk { abiFilters += if (providers.gradleProperty("kitEmulator").isPresent) "x86_64" else "arm64-v8a" }

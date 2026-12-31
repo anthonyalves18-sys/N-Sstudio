@@ -219,9 +219,12 @@ internal fun TracksView(
                     val wanted = ui.scrollLane ?: return@LaunchedEffect
                     val t = song.track(wanted.id) ?: return@LaunchedEffect
                     val i = song.tracks.indexOf(t)
-                    val previous = t.copy(automation = t.automation.takeWhile { it.key(t.id) != wanted })
-                    val y = if (i < 0) 0f else offsets[i] + with(density) { heights[i].toPx() }
-                    laneScroll.animateScrollTo((y + with(density) { ui.autoHeight(previous).toPx() }).toInt())
+                    val trackTop = if (i < 0) 0f else offsets[i] + with(density) { heights[i].toPx() }
+                    val extraOffsetDp = if (t.id in ui.expandedExtraLanes && ui.activeAutoKey(t) != wanted) {
+                        val extraIdx = ui.extraAutoLanes(t).indexOfFirst { it.key(t.id) == wanted }
+                        if (extraIdx >= 0) AutomationLayoutMetrics.ACTIVE_LANE_DP + extraIdx * AutomationLayoutMetrics.EXTRA_LANE_DP else 0
+                    } else 0
+                    laneScroll.animateScrollTo((trackTop + with(density) { extraOffsetDp.dp.toPx() }).toInt().coerceAtLeast(0))
                     ui.scrollLane = null
                 }
                 song.tracks.forEachIndexed { index, track ->

@@ -340,18 +340,23 @@ internal fun DesktopMenu(
                         }
                     }
                 }
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Ceramic.cyan.copy(alpha=.1f))
-                        .border(1.dp, Ceramic.cyan.copy(alpha=.65f), RoundedCornerShape(2.dp))
-                        .clickable(onClickLabel = "Mix Analysis") { ui.analyzing = true }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(if (wide) "Mix Analysis" else "Analyze", style = MonoStyle.copy(color = Ceramic.cyan, fontSize = 10.sp))
+                if (wide) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Ceramic.cyan.copy(alpha = .1f))
+                            .border(1.dp, Ceramic.cyan.copy(alpha = .65f), RoundedCornerShape(2.dp))
+                            .clickable(onClickLabel = "Mix Analysis") { ui.analyzing = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text("Mix Analysis", style = MonoStyle.copy(color = Ceramic.cyan, fontSize = 10.sp))
+                    }
+                    Text(
+                        "A/B",
+                        Modifier.clickable { ui.comparing = true }.padding(horizontal = 6.dp, vertical = 4.dp),
+                        style = MonoStyle.copy(color = Ceramic.cyan, fontSize = 11.sp),
+                    )
                 }
-                Text("A/B", Modifier.clickable { ui.comparing = true }.padding(horizontal=6.dp,vertical=4.dp),
-                    style=MonoStyle.copy(color=Ceramic.cyan,fontSize=11.sp))
                 Text(
                     c.song.name,
                     Modifier.weight(1f).padding(horizontal = 8.dp),

@@ -114,6 +114,16 @@ internal fun TransportBar(
                 if (controller.retrospectiveAvailable) {
                     KeyCap("Keep", true) { controller.keepLastPhrase() }
                 }
+                val monitorDimActive = controller.recBackingDimDb < -0.5f &&
+                    song.tracks.any {
+                        it.armed && it.inputMode != org.paw.app.model.INPUT_NONE &&
+                            (status.recording || it.monitor)
+                    }
+                if (monitorDimActive) {
+                    KeyCap("Dim ${controller.recBackingDimDb.toInt()}dB", true) {
+                        ui.open(SongPanel.Io)
+                    }
+                }
                 Tool(R.drawable.lc_repeat, "Loop", song.loopEnabled, ink = Colors.text, size = 26.dp) {
                     toggleLoop(controller)
                 }

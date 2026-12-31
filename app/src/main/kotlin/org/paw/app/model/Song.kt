@@ -236,6 +236,62 @@ data class Track(
 
 )
 
+/**
+ * Persisted source-identity and manual-override metadata for the project's
+ * beat/BPM/key analysis. Omitted in older project files; safe to ignore by
+ * older versions.
+ */
+data class SongAnalysis(
+    val sourceTake: String = "",
+    val sourceLabel: String = "",
+    val sourceFileSize: Long = 0L,
+    val sourceLastModifiedMs: Long = 0L,
+    val startFrame: Long = 0L,
+    val frameCount: Long = 0L,
+    val detectedBpm: Float? = null,
+    val bpmConfidence: Float = 0f,
+    val detectedKeyTonic: Int? = null,
+    val detectedKeyScale: Int? = null,
+    val keyConfidence: Float = 0f,
+    val bpmManual: Boolean = false,
+    val keyManual: Boolean = false,
+) {
+    internal fun toJson(): JSONObject = JSONObject().apply {
+        put("sourceTake", sourceTake)
+        put("sourceLabel", sourceLabel)
+        put("sourceFileSize", sourceFileSize)
+        put("sourceLastModifiedMs", sourceLastModifiedMs)
+        put("startFrame", startFrame)
+        put("frameCount", frameCount)
+        detectedBpm?.let { put("detectedBpm", it.toDouble()) }
+        put("bpmConfidence", bpmConfidence.toDouble())
+        detectedKeyTonic?.let { put("detectedKeyTonic", it) }
+        detectedKeyScale?.let { put("detectedKeyScale", it) }
+        put("keyConfidence", keyConfidence.toDouble())
+        if (bpmManual) put("bpmManual", true)
+        if (keyManual) put("keyManual", true)
+    }
+}
+
+internal fun songAnalysisFromJson(o: JSONObject?): SongAnalysis? {
+    if (o == null) return null
+    return SongAnalysis(
+        sourceTake = o.optString("sourceTake", ""),
+        sourceLabel = o.optString("sourceLabel", ""),
+        sourceFileSize = o.optLong("sourceFileSize", 0L),
+        sourceLastModifiedMs = o.optLong("sourceLastModifiedMs", 0L),
+        startFrame = o.optLong("startFrame", 0L),
+        frameCount = o.optLong("frameCount", 0L),
+        detectedBpm = if (o.has("detectedBpm") && !o.isNull("detectedBpm")) o.optDouble("detectedBpm").toFloat().takeIf { it.isFinite() && it in 30f..300f } else null,
+        bpmConfidence = o.optDouble("bpmConfidence", 0.0).toFloat().coerceIn(0f, 1f),
+        detectedKeyTonic = if (o.has("detectedKeyTonic") && !o.isNull("detectedKeyTonic")) o.optInt("detectedKeyTonic", -1).takeIf { it in 0..11 } else null,
+        detectedKeyScale = if (o.has("detectedKeyScale") && !o.isNull("detectedKeyScale")) o.optInt("detectedKeyScale", -1).takeIf { it in 1..2 } else null,
+        keyConfidence = o.optDouble("keyConfidence", 0.0).toFloat().coerceIn(0f, 1f),
+        bpmManual = o.optBoolean("bpmManual", false),
+        keyManual = o.optBoolean("keyManual", false),
+    )
+}
+
 data class Song(
     val name: String,
     val sampleRate: Int = SAMPLE_RATE,
@@ -261,6 +317,7 @@ data class Song(
     val projectKey: Int = 0,
     val projectScale: Int = 0,
     val songNotes: SongNotes = SongNotes(),
+    val analysis: SongAnalysis? = null,
 ) {
     val endFrame: Long
         get() = tracks.maxOfOrNull { t ->
@@ -503,6 +560,7 @@ fun Song.toJson(): JSONObject = JSONObject().apply {
     if (songNotes.lyrics.isNotEmpty() || songNotes.notes.isNotEmpty() || songNotes.fontSizeSp != 15) {
         put("songNotes", songNotes.toJson())
     }
+    analysis?.let { put("analysis", it.toJson()) }
     // Older manifests may carry a "trash" array. It is ignored on load, which
     // orphans those clip references but no audio.
 }
@@ -715,5 +773,6 @@ fun songFromJson(o: JSONObject, legacy: Song = Song(name = "")): Song {
         micBoostDb = o.optDouble("micBoostDb", legacy.micBoostDb.toDouble()).toFloat(),
         takeOrigins = origins?.keys()?.asSequence()?.associateWith { origins.getLong(it) } ?: emptyMap(),
         songNotes = songNotesFromJson(o.optJSONObject("songNotes")),
+        analysis = songAnalysisFromJson(o.optJSONObject("analysis")),
     )
 }

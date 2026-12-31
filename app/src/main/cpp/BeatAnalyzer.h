@@ -87,7 +87,8 @@ struct BpmEstimate {
 inline KeyEstimate scoreChroma36(const std::array<double, 36>& chroma36,
                                  const std::vector<std::array<double, 12>>& sectionChromas,
                                  double meanFlatness,
-                                 int tonalFrames) {
+                                 int tonalFrames,
+                                 const std::array<double, 12>* bassChroma = nullptr) {
     KeyEstimate est;
     if (tonalFrames < 12) return est;
 
@@ -108,16 +109,20 @@ inline KeyEstimate scoreChroma36(const std::array<double, 36>& chroma36,
     const double phase = std::atan2(cy, cx);  // -pi..pi maps to -50..+50 cents
     est.tuningCents = static_cast<float>(std::clamp(phase / kTwoPi * 100.0, -50.0, 50.0));
 
-    // Fold 36 bins into 12 pitch classes centered on the detected tuning offset.
-    int bestSub = 1;
-    if (subEnergy[0] > subEnergy[bestSub]) bestSub = 0;
-    if (subEnergy[2] > subEnergy[bestSub]) bestSub = 2;
+    // Fold 36 bins continuously centered on the circular tuning offset so detuned tracks stay aligned.
+    const double centerShift = 1.0 + (static_cast<double>(est.tuningCents) / 100.0) * 3.0;
+    auto sample36 = [&](double pos) {
+        double p = std::fmod(pos, 36.0);
+        if (p < 0.0) p += 36.0;
+        const int i0 = static_cast<int>(std::floor(p)) % 36;
+        const int i1 = (i0 + 1) % 36;
+        const double frac = p - std::floor(p);
+        return chroma36[i0] * (1.0 - frac) + chroma36[i1] * frac;
+    };
     std::array<double, 12> chroma{};
     for (int pc = 0; pc < 12; ++pc) {
-        const int cIdx = pc * 3 + bestSub;
-        const int lIdx = (cIdx + 35) % 36;
-        const int rIdx = (cIdx + 1) % 36;
-        chroma[pc] = 0.65 * chroma36[cIdx] + 0.175 * chroma36[lIdx] + 0.175 * chroma36[rIdx];
+        const double cPos = static_cast<double>(pc * 3) + centerShift;
+        chroma[pc] = 0.65 * sample36(cPos) + 0.175 * sample36(cPos - 1.0) + 0.175 * sample36(cPos + 1.0);
     }
 
     // Check chroma contrast and harmonic richness so drums-only / single-drum-body
@@ -148,7 +153,7 @@ inline KeyEstimate scoreChroma36(const std::array<double, 36>& chroma36,
         return est;
     }
 
-    // Temperley-inspired major and natural minor profiles (C = index 0).
+    // Temperley major and modified natural-minor profiles (C = index 0).
     static constexpr double kMaj[12] = {
         5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0
     };
@@ -176,6 +181,16 @@ inline KeyEstimate scoreChroma36(const std::array<double, 36>& chroma36,
         return den > 1e-12 ? (num / den) : -1.0;
     };
 
+    // Normalized bass-register chroma (65..280 Hz) helps disambiguate relative major/minor roots.
+    double bassMean = 0.0, bassMax = 0.0;
+    if (bassChroma) {
+        for (double v : *bassChroma) {
+            bassMean += v;
+            bassMax = std::max(bassMax, v);
+        }
+        bassMean /= 12.0;
+    }
+
     struct Cand {
         int tonic;
         int scale;  // 1 = Maj, 2 = Min
@@ -184,11 +199,14 @@ inline KeyEstimate scoreChroma36(const std::array<double, 36>& chroma36,
     std::vector<Cand> cands;
     cands.reserve(24);
     for (int t = 0; t < 12; ++t) {
-        // Gentle tonic presence tie-breaker (helps separate relative major/minor on real beats).
-        const double majRootBonus = 0.06 * ((chroma[t] - mean) / std::max(maxVal - mean, 1e-9));
-        const double minRootBonus = 0.06 * ((chroma[t] - mean) / std::max(maxVal - mean, 1e-9));
-        cands.push_back({t, 1, corr(chroma, kMaj, t) + majRootBonus});
-        cands.push_back({t, 2, corr(chroma, kMin, t) + minRootBonus});
+        const double chromaRoot = (chroma[t] - mean) / std::max(maxVal - mean, 1e-9);
+        const double bassRoot = (bassChroma && bassMax > bassMean + 1e-9)
+                ? ((*bassChroma)[t] - bassMean) / (bassMax - bassMean)
+                : chromaRoot;
+        // Tonic root + bass register weighting separates relative major/minor cleanly.
+        const double rootBonus = 0.055 * chromaRoot + 0.045 * bassRoot;
+        cands.push_back({t, 1, corr(chroma, kMaj, t) + rootBonus});
+        cands.push_back({t, 2, corr(chroma, kMin, t) + rootBonus});
     }
     std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
         return a.score > b.score;
@@ -247,20 +265,22 @@ inline KeyEstimate scoreChroma36(const std::array<double, 36>& chroma36,
     est.confidence = static_cast<float>(conf);
     est.uncertain = (best.score < 0.42 || conf < 0.35);
 
-    // Expose plausible alternative when runner-up or relative key is close.
-    if (!est.uncertain && (best.score - second.score) < 0.16) {
-        est.altTonic = second.tonic;
-        est.altScale = second.scale;
-    } else if (!est.uncertain) {
-        // Also check relative key explicitly if close.
+    // Prioritize relative major/minor alternative if close, otherwise expose runner-up.
+    if (!est.uncertain) {
         const int relTonic = (best.scale == 1) ? (best.tonic + 9) % 12 : (best.tonic + 3) % 12;
         const int relScale = (best.scale == 1) ? 2 : 1;
+        bool foundRel = false;
         for (const auto& c : cands) {
             if (c.tonic == relTonic && c.scale == relScale && (best.score - c.score) < 0.20) {
                 est.altTonic = c.tonic;
                 est.altScale = c.scale;
+                foundRel = true;
                 break;
             }
+        }
+        if (!foundRel && (best.score - second.score) < 0.16) {
+            est.altTonic = second.tonic;
+            est.altScale = second.scale;
         }
     }
     return est;
@@ -382,17 +402,17 @@ inline double estimateSectionBpm(const std::vector<float>& onset,
         }
     }
 
-    // Check exact half and double tempos directly with pulse alignment.
+    // Check exact half and double tempos with the same 0.65 comb / 0.35 pulse formula as main.
     const double pMain = frameRate * 60.0 / refinedBpm;
     const double alignMain = pulseAlignmentScore(onset, start, len, pMain);
-    outStrength = std::clamp(bestComb * 0.65 + alignMain * 0.35, 0.0, 1.0);
+    outStrength = std::clamp(combAt(refinedBpm) * 0.65 + alignMain * 0.35, 0.0, 1.0);
     if (refinedBpm * 0.5 >= 50.0) {
-        outHalfScore = combAt(refinedBpm * 0.5) * 0.6 +
-                       pulseAlignmentScore(onset, start, len, pMain * 2.0) * 0.4;
+        outHalfScore = combAt(refinedBpm * 0.5) * 0.65 +
+                       pulseAlignmentScore(onset, start, len, pMain * 2.0) * 0.35;
     }
     if (refinedBpm * 2.0 <= 210.0) {
-        outDoubleScore = combAt(refinedBpm * 2.0) * 0.6 +
-                         pulseAlignmentScore(onset, start, len, pMain * 0.5) * 0.4;
+        outDoubleScore = combAt(refinedBpm * 2.0) * 0.65 +
+                         pulseAlignmentScore(onset, start, len, pMain * 0.5) * 0.35;
     }
     return refinedBpm;
 }
@@ -442,42 +462,72 @@ inline BpmEstimate estimateBpm(const std::vector<float>& onset,
     const int spanLen = std::min(activeLen, maxSpan);
 
     double mainStrength = 0.0, halfScore = 0.0, doubleScore = 0.0;
-    const double globalBpm = estimateSectionBpm(cleanOnset, spanStart, spanLen, frameRate,
-                                                mainStrength, halfScore, doubleScore);
+    double globalBpm = estimateSectionBpm(cleanOnset, spanStart, spanLen, frameRate,
+                                          mainStrength, halfScore, doubleScore);
+
+    // Multi-region analysis across up to 5 overlapping windows handles long ambient intros,
+    // breakdown bridges, and dense distorted guitar tracks cleanly.
+    double agreeRatio = 1.0;
+    if (activeLen >= static_cast<int>(frameRate * 10.0)) {
+        const int numSec = activeLen >= static_cast<int>(frameRate * 20.0) ? 5 : 3;
+        const int secLen = std::max(static_cast<int>(frameRate * 6.0), activeLen / (numSec == 5 ? 3 : 2));
+        struct SecRes { double bpm, strength, hs, ds; };
+        std::vector<SecRes> secs;
+        secs.reserve(numSec);
+        for (int s = 0; s < numSec; ++s) {
+            const int sStart = firstActive + (s * std::max(0, activeLen - secLen)) / std::max(1, numSec - 1);
+            const int sLen = std::min(secLen, lastActive - sStart + 1);
+            double st = 0.0, hs = 0.0, ds = 0.0;
+            const double sb = estimateSectionBpm(cleanOnset, sStart, sLen, frameRate, st, hs, ds);
+            if (sb > 0.0 && st >= 0.14) secs.push_back({sb, st, hs, ds});
+        }
+        // If global span was diluted by a long quiet/arhythmic intro, adopt the strongest
+        // rhythmic region consensus when multiple sections agree tightly with higher strength.
+        if (secs.size() >= 2) {
+            int bestIdx = -1;
+            double bestClusterScore = -1.0;
+            for (size_t i = 0; i < secs.size(); ++i) {
+                double clusterW = 0.0;
+                for (size_t j = 0; j < secs.size(); ++j) {
+                    const double r = secs[j].bpm / secs[i].bpm;
+                    if (std::abs(r - 1.0) < 0.03) clusterW += secs[j].strength;
+                }
+                if (clusterW > bestClusterScore) {
+                    bestClusterScore = clusterW;
+                    bestIdx = static_cast<int>(i);
+                }
+            }
+            if (bestIdx >= 0 && (globalBpm <= 0.0 || secs[bestIdx].strength > mainStrength * 1.18)) {
+                const double rGlob = globalBpm > 0.0 ? secs[bestIdx].bpm / globalBpm : 0.0;
+                if (std::abs(rGlob - 1.0) >= 0.03) {
+                    globalBpm = secs[bestIdx].bpm;
+                    mainStrength = secs[bestIdx].strength;
+                    halfScore = secs[bestIdx].hs;
+                    doubleScore = secs[bestIdx].ds;
+                }
+            }
+            int agree = 0;
+            for (const auto& sc : secs) {
+                const double r = sc.bpm / globalBpm;
+                const bool close = std::abs(r - 1.0) < 0.035 ||
+                                   std::abs(r - 2.0) < 0.07 ||
+                                   std::abs(r - 0.5) < 0.025;
+                if (close) agree++;
+            }
+            agreeRatio = static_cast<double>(agree) / static_cast<double>(secs.size());
+            if (agreeRatio < 0.55) est.unstable = true;
+        }
+    }
+
     if (globalBpm <= 0.0 || mainStrength < 0.16) {
         est.uncertain = true;
         est.confidence = static_cast<float>(std::clamp(mainStrength, 0.0, 0.25));
         return est;
     }
 
-    // Multi-section stability check when active audio >= 10 seconds.
-    double agreeRatio = 1.0;
-    if (activeLen >= static_cast<int>(frameRate * 10.0)) {
-        const int numSec = 3;
-        const int secLen = activeLen / 2;
-        int agree = 0;
-        int valid = 0;
-        for (int s = 0; s < numSec; ++s) {
-            const int sStart = firstActive + (s * (activeLen - secLen)) / (numSec - 1);
-            double st = 0.0, hs = 0.0, ds = 0.0;
-            const double sb = estimateSectionBpm(cleanOnset, sStart, secLen, frameRate, st, hs, ds);
-            if (sb <= 0.0 || st < 0.12) continue;
-            valid++;
-            const double r = sb / globalBpm;
-            const bool close = std::abs(r - 1.0) < 0.035 ||
-                               std::abs(r - 2.0) < 0.07 ||
-                               std::abs(r - 0.5) < 0.025;
-            if (close) agree++;
-        }
-        if (valid >= 2) {
-            agreeRatio = static_cast<double>(agree) / static_cast<double>(valid);
-            if (agreeRatio < 0.6) est.unstable = true;
-        }
-    }
-
     const double mainScore = mainStrength;
     const double altBest = std::max(halfScore, doubleScore);
-    est.halfDoubleAmb = (altBest >= mainScore * 0.68);
+    est.halfDoubleAmb = (altBest >= mainScore * 0.70);
 
     double conf = std::clamp(mainStrength * 1.15 * (0.45 + 0.55 * agreeRatio), 0.0, 0.99);
     if (est.unstable) conf *= 0.65;
@@ -555,6 +605,7 @@ inline bool analyze(const std::string& path,
     frameRms.reserve(estHops);
 
     std::array<double, 36> chroma36{};
+    std::array<double, 12> bassChroma{};
     constexpr int kSections = 3;
     std::vector<std::array<double, 12>> secChromas(kSections);
     for (auto& sc : secChromas) sc.fill(0.0);
@@ -606,7 +657,7 @@ inline bool analyze(const std::string& path,
 
                 fftRadix2(re, im);
 
-                // Multi-band spectral flux for BPM onset envelope.
+                // Multi-band log-compressed spectral flux for BPM onset envelope (cuts through dense guitars).
                 double fluxLow = 0.0, fluxMid = 0.0, fluxHigh = 0.0;
                 const bool isActive = rms > 2.0e-3f;
                 const bool doChroma = isActive && ((hopCount % 4) == 0);
@@ -617,7 +668,7 @@ inline bool analyze(const std::string& path,
                 for (int k = 1; k < bHighEnd; ++k) {
                     const float mag = std::sqrt(re[k] * re[k] + im[k] * im[k]);
                     magBuf[k] = mag;
-                    const float lm = std::log1pf(10.0f * mag);
+                    const float lm = std::log1pf(18.0f * mag);
                     const float diff = std::max(0.0f, lm - prevLogMag[k]);
                     prevLogMag[k] = lm;
                     if (k < bLowEnd) fluxLow += diff;
@@ -625,8 +676,8 @@ inline bool analyze(const std::string& path,
                     else fluxHigh += diff;
                 }
                 const float flux = static_cast<float>(
-                        1.4 * (fluxLow / std::max(1, bLowEnd - 1)) +
-                        1.0 * (fluxMid / std::max(1, bMidEnd - bLowEnd)) +
+                        1.45 * (fluxLow / std::max(1, bLowEnd - 1)) +
+                        1.05 * (fluxMid / std::max(1, bMidEnd - bLowEnd)) +
                         0.45 * (fluxHigh / std::max(1, bHighEnd - bMidEnd)));
                 onset.push_back(flux);
 
@@ -673,6 +724,9 @@ inline bool analyze(const std::string& path,
                             const double wMag = std::sqrt(prom * static_cast<double>(mC)) * bandW * tonalGate;
                             chroma36[c36] += wMag;
                             secChromas[secIdx][c36 / 3] += wMag;
+                            if (hz <= 280.0) {
+                                bassChroma[c36 / 3] += wMag;
+                            }
                         }
                     }
                 }
@@ -703,7 +757,7 @@ inline bool analyze(const std::string& path,
     }
 
     const double meanFlatness = tonalFrames > 0 ? (flatnessSum / static_cast<double>(tonalFrames)) : 1.0;
-    const KeyEstimate key = scoreChroma36(chroma36, secChromas, meanFlatness, tonalFrames);
+    const KeyEstimate key = scoreChroma36(chroma36, secChromas, meanFlatness, tonalFrames, &bassChroma);
     const BpmEstimate bpm = estimateBpm(onset, frameRms, frameRate);
 
     if (key.uncertain) flags |= kFlagKeyUncertain;

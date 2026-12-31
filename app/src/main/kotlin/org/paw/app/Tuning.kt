@@ -11,7 +11,22 @@ import org.paw.app.model.*
 
 internal const val TUNE = "builtin:nos_tune"
 /** Incremented whenever Vocal Tune DSP note selection / synthesis changes to invalidate stale renders. */
-internal const val TUNE_ALGO_VERSION = 2
+internal const val TUNE_ALGO_VERSION = 3
+
+internal data class TunePreset(
+    val name: String,
+    val strength: Float,
+    val retuneMs: Float,
+    val humanize: Float,
+    val toleranceCt: Float,
+)
+
+internal val TUNE_PRESETS = listOf(
+    TunePreset("Natural", strength = 62f, retuneMs = 110f, humanize = 78f, toleranceCt = 16f),
+    TunePreset("Balanced", strength = 85f, retuneMs = 45f, humanize = 45f, toleranceCt = 8f),
+    TunePreset("Tight", strength = 98f, retuneMs = 16f, humanize = 22f, toleranceCt = 3f),
+    TunePreset("Hard Tune", strength = 100f, retuneMs = 0f, humanize = 0f, toleranceCt = 0f),
+)
 
 internal val notes = listOf("C","C♯/D♭","D","D♯/E♭","E","F","F♯/G♭","G","G♯/A♭","A","A♯/B♭","B")
 internal val scales = listOf("Chromatic","Major","Natural minor")
@@ -21,7 +36,7 @@ private fun option(name: String, def: Int, max: Int, discrete: Boolean = false) 
 
 internal val tuningPlugin = PluginInfo(TUNE, "Vocal Tune · experimental", true, listOf(
     option("Key", 0, 11, true), option("Scale", 0, 2, true), option("Strength (%)", 85, 100),
-    option("Retune (ms)", 45, 400), option("Humanize (%)", 40, 100),
+    option("Retune (ms)", 45, 400), option("Humanize (%)", 45, 100),
     option("Tolerance (ct)", 8, 50), option("Formants", 1, 1, true),
     PluginPort("Formant Shift (st)", 0f, -6f, 6f, false, false, false),
     option("Engine", 1, 2, true),

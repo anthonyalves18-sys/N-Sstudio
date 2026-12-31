@@ -515,8 +515,10 @@ void EffectChain::process(float* stereoInterleaved, int frames, int64_t timeline
 
 float EffectChain::compressorLevel(size_t sourceIndex) const {
     for (auto& u : mUnits) {
-        if (u->sourceIndex==sourceIndex && u->info->descriptor==pawBuiltinDescriptor(1)
-            && u->wetTarget.load(std::memory_order_relaxed)>0) return compressorGain(u->handleL);
+        if (u->sourceIndex == sourceIndex && u->wetTarget.load(std::memory_order_relaxed) > 0) {
+            if (u->info->descriptor == pawBuiltinDescriptor(1)) return compressorGain(u->handleL);
+            if (u->info->descriptor == pawBuiltinDescriptor(9)) return deEsserGain(u->handleL);
+        }
     }
     return 1;
 }

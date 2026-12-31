@@ -338,6 +338,7 @@ class SongController(
         selectedTrack = selectedTrack?.takeIf { s.track(it) != null }
         canUndo = undoStack.isNotEmpty()
         canRedo = redoStack.isNotEmpty()
+        invalidateBeatAnalysisIfStale()
     }
 
     // ---- device routing ----
@@ -412,7 +413,12 @@ class SongController(
     val followSmooth: Boolean get() = prefs.followSmooth
 
     /** Tempo in quarter notes per minute. Undoable, one step per call. */
-    fun setTempo(bpm: Float, beatsPerBar: Int = song.beatsPerBar, fromClock: Boolean = false) {
+    fun setTempo(
+        bpm: Float,
+        beatsPerBar: Int = song.beatsPerBar,
+        fromClock: Boolean = false,
+        fromAnalysis: Boolean = false,
+    ) {
         val tempo = bpm.coerceIn(30f, 300f)
         val bpb = beatsPerBar.coerceIn(1, 12)
         if (tempo == song.tempoBpm && bpb == song.beatsPerBar) return
@@ -428,7 +434,8 @@ class SongController(
                 else it.copy(start = it.start.scaled(), srcStart = it.srcStart.scaled(), length = it.length.scaled())
             })
         }
-        saveSettings(song.copy(tempoBpm = tempo, beatsPerBar = bpb, tracks = tracks))
+        val nextAnalysis = song.analysis?.copy(bpmManual = !fromAnalysis)
+        saveSettings(song.copy(tempoBpm = tempo, beatsPerBar = bpb, tracks = tracks, analysis = nextAnalysis))
         syncMetronome()
         syncSampler()
         midiHost.clock.onTempoChanged(tempo)
@@ -525,6 +532,26 @@ class SongController(
     fun setMicBoost(db: Float) {
         saveSettings(song.copy(micBoostDb = db))
         if (currentInput == InputDevice.Mic) Engine.setInputGain(10f.pow(db / 20f))
+    }
+
+    val recBackingDimDb: Float get() = prefs.recBackingDimDb
+    val recMonitorBoostDb: Float get() = prefs.recMonitorBoostDb
+
+    fun setRecBackingDimDb(db: Float) {
+        prefs.updateRecBackingDimDb(db)
+        syncRecordMonitorBalance()
+    }
+
+    fun setRecMonitorBoostDb(db: Float) {
+        prefs.updateRecMonitorBoostDb(db)
+        syncRecordMonitorBalance()
+    }
+
+    internal fun syncRecordMonitorBalance() {
+        Engine.setRecordMonitorBalance(
+            10f.pow(prefs.recBackingDimDb / 20f),
+            10f.pow(prefs.recMonitorBoostDb / 20f),
+        )
     }
 
     fun deviceMatches(track: Track): Boolean = track.inputMode != INPUT_NONE &&
@@ -739,6 +766,8 @@ class SongController(
     fun stop() {
         if (midiRecording) finishMidiRecordingPass()
         finishAllAutoPasses(dropWriteToRead = true)
+        cancelBeatAnalysis()
+        beatAnalysisResult = null
         midiHost.stop()
         Engine.panicInstruments()
         // Kills every job this controller started (poll, saves, take sweep,
@@ -778,6 +807,7 @@ class SongController(
         }
         activeOutputRoute = outputRoute
         Engine.setInputGain(if (isMic) 10f.pow(micBoostDb / 20f) else 1f)
+        syncRecordMonitorBalance()
         currentInput = input
         // Effective input modes depend on the open device; resync them all.
         for (t in song.tracks) syncParams(t)
@@ -1077,12 +1107,14 @@ class SongController(
             return
         }
         prevTransportForAuto = transport
-        // In Write mode, continuously stamp active volume/pan while rolling.
+        // In Write mode, continuously stamp the current live (previewed or static) volume/pan while rolling.
         for ((trackId, mode) in autoModes.toMap()) {
             if (mode == AutoRecordMode.Write) {
                 val t = song.track(trackId) ?: continue
-                recordLiveAutomation(trackId, AUTO_GAIN, value = t.gain, frame = playheadFrame)
-                recordLiveAutomation(trackId, AUTO_PAN, value = t.pan, frame = playheadFrame)
+                val liveGain = liveAutoPreview[AutoPassKey(trackId, AUTO_GAIN, -1, -1)] ?: t.gain
+                val livePan = liveAutoPreview[AutoPassKey(trackId, AUTO_PAN, -1, -1)] ?: t.pan
+                recordLiveAutomation(trackId, AUTO_GAIN, value = liveGain, frame = playheadFrame)
+                recordLiveAutomation(trackId, AUTO_PAN, value = livePan, frame = playheadFrame)
             }
         }
         // In Touch mode, smoothly release after ~240 ms of no gesture movement.
@@ -1098,6 +1130,8 @@ class SongController(
             commitPassUndoIfIdle()
         }
     }
+
+    private val liveAutoPreview = mutableMapOf<AutoPassKey, Float>()
 
     private fun applyLivePassToSong(pass: ActiveAutoPass, finalize: Boolean, smoothReturn: Boolean = false) {
         val track = song.track(pass.key.trackId) ?: return
@@ -1124,7 +1158,11 @@ class SongController(
         }
         val updated = track.copy(automation = lanes)
         song = song.withTrack(updated)
-        saveFlow.value = song
+        // Only persist to disk on finalize to avoid 30 Hz JSON serialization churn during passes.
+        if (finalize) {
+            saveFlow.value = song
+            liveAutoPreview.remove(pass.key)
+        }
         syncAutomation(updated)
     }
 
@@ -1151,6 +1189,7 @@ class SongController(
             }
             commitPassUndoIfIdle()
         }
+        liveAutoPreview.clear()
         if (dropWriteToRead) {
             val writeTracks = autoModes.filterValues { it == AutoRecordMode.Write }.keys.toList()
             for (tid in writeTracks) autoModes.remove(tid)
@@ -1170,11 +1209,13 @@ class SongController(
     }
 
     fun previewTrackGain(trackId: Int, gain: Float) {
+        liveAutoPreview[AutoPassKey(trackId, AUTO_GAIN, -1, -1)] = gain
         previewParams(trackId, gain = gain)
         recordLiveAutomation(trackId, AUTO_GAIN, value = gain)
     }
 
     fun previewTrackPan(trackId: Int, pan: Float) {
+        liveAutoPreview[AutoPassKey(trackId, AUTO_PAN, -1, -1)] = pan
         previewParams(trackId, pan = pan)
         recordLiveAutomation(trackId, AUTO_PAN, value = pan)
     }
@@ -1487,6 +1528,7 @@ class SongController(
         if (selectedClip?.first == trackId) selectedClip = null
         if (selectedMidiClip?.first == trackId) selectedMidiClip = null
         if (selectedTrack == trackId) selectedTrack = nextTracks.firstOrNull()?.id
+        invalidateBeatAnalysisIfStale()
         message = "Deleted \"${target.name}\" (Undo available)"
         return true
     }
@@ -1689,6 +1731,7 @@ class SongController(
         markRemovedTakesReclaimable(before, next)
         commit(next, updated)
         if (selectedClip == trackId to clipId) selectedClip = null
+        invalidateBeatAnalysisIfStale()
     }
 
     // ---- recordings ----
@@ -1887,7 +1930,13 @@ class SongController(
 
     // Linked tracks carry concrete port values so old readers and copied
     // presets still have an explicit scale. Only opt-in tracks follow changes.
-    internal fun setHarmony(id:Int, follow:Boolean, key:Int=song.projectKey, scale:Int=song.projectScale) {
+    internal fun setHarmony(
+        id: Int,
+        follow: Boolean,
+        key: Int = song.projectKey,
+        scale: Int = song.projectScale,
+        fromAnalysis: Boolean = false,
+    ) {
         require(key in 0..11 && scale in 0..2)
         val before=song
         val tracks=before.tracks.map { t ->
@@ -1898,7 +1947,9 @@ class SongController(
                 t.copy(followKey=linked,effects=listOf(head)+t.effects.drop(1))
             }
         }
-        val next=before.copy(tracks=tracks,projectKey=key,projectScale=scale)
+        val keyChanged = key != before.projectKey || scale != before.projectScale
+        val nextAnalysis = if (keyChanged || fromAnalysis) before.analysis?.copy(keyManual = !fromAnalysis) else before.analysis
+        val next=before.copy(tracks=tracks,projectKey=key,projectScale=scale,analysis=nextAnalysis)
         if(next==before) return
         pushUndo()
         commit(next)
@@ -2011,11 +2062,16 @@ class SongController(
     }
 
     /** Live tweak: writes the running chain's control directly, no rebuild. */
-    fun setEffectValue(trackId: Int, effectIndex: Int, portIndex: Int, value: Float) {
+    fun setEffectValue(trackId: Int, effectIndex: Int, portIndex: Int, value: Float, undoable: Boolean = false) {
         val track = song.track(trackId) ?: return
         val effect = track.effects.getOrNull(effectIndex) ?: return
+        val info = plugin(effect.pluginId)
         val values = effect.values.toMutableList()
+        if (info != null && values.size < info.ports.size) {
+            for (p in values.size until info.ports.size) values.add(info.ports[p].def)
+        }
         if (portIndex !in values.indices) return
+        if (undoable) pushUndo()
         values[portIndex] = value
         val updated = track.copy(
             effects = track.effects.mapIndexed { i, e ->
@@ -2527,6 +2583,10 @@ class SongController(
                     val rel = "audio/" + f.name
                     val display = f.name.removePrefix("import_").removeSuffix(".wav")
                     beatAnalysisOffer = rel to display
+                    // Clear any previous instrumental's cached display card when a new beat arrives
+                    if (beatAnalysisResult != null && beatAnalysisResult?.takeRel != rel) {
+                        beatAnalysisResult = null
+                    }
                 }
                 message = when {
                     lastError == null -> if (done == 1) "Imported 1 recording" else "Imported $done recordings"
@@ -2543,6 +2603,7 @@ class SongController(
 
     private val beatCache = mutableMapOf<BeatAnalysisKey, BeatAnalysisResult>()
     private var beatAnalysisJob: kotlinx.coroutines.Job? = null
+    private var beatAnalysisGen: Long = 0L
     internal var beatAnalysisRunning by mutableStateOf(false)
         private set
     internal var beatAnalysisTargetLabel by mutableStateOf<String?>(null)
@@ -2562,6 +2623,7 @@ class SongController(
     }
 
     internal fun cancelBeatAnalysis() {
+        beatAnalysisGen++
         beatAnalysisJob?.cancel()
         beatAnalysisJob = null
         beatAnalysisRunning = false
@@ -2572,35 +2634,115 @@ class SongController(
         song.tracks.any { t -> t.clips.any { it.isPattern } }
 
     /**
+     * Lists all non-pattern audio clips in the project (newest/active first) so the
+     * user can switch between multiple imported instrumentals independently.
+     */
+    internal fun availableBeatSources(): List<BeatAnalysisSource> {
+        val out = mutableListOf<BeatAnalysisSource>()
+        for (t in song.tracks) {
+            for (clip in t.clips) {
+                if (clip.isPattern) continue
+                val base = clip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
+                val label = if (t.name.equals(base, ignoreCase = true)) base else "${t.name} · $base"
+                out += BeatAnalysisSource(
+                    trackId = t.id,
+                    trackName = t.name,
+                    clipId = clip.id,
+                    takeRel = clip.take,
+                    label = label,
+                    startFrame = clip.srcStart.coerceAtLeast(0L),
+                    frameCount = clip.length.coerceAtLeast(0L),
+                    muted = t.mute,
+                )
+            }
+        }
+        return out.sortedWith(
+            compareBy<BeatAnalysisSource> { it.muted }
+                .thenByDescending { it.takeRel.startsWith("audio/import_") }
+                .thenByDescending { it.clipId ?: 0 },
+        )
+    }
+
+    /**
+     * Clears displayed beat analysis if its source clip was removed, replaced, or its
+     * underlying audio file changed on disk, preventing stale results from lingering.
+     */
+    internal fun invalidateBeatAnalysisIfStale() {
+        val cur = beatAnalysisResult
+        if (cur != null) {
+            val inProject = song.tracks.any { t ->
+                t.clips.any { !it.isPattern && it.take == cur.takeRel }
+            }
+            val file = File(projectDir, cur.takeRel)
+            val fileChanged = !file.isFile ||
+                (cur.fileSize > 0L && file.length() != cur.fileSize) ||
+                (cur.lastModifiedMs > 0L && file.lastModified() != cur.lastModifiedMs)
+            val isPendingOffer = beatAnalysisOffer?.first == cur.takeRel
+            if ((!inProject && !isPendingOffer) || fileChanged) {
+                beatAnalysisResult = null
+            }
+        }
+        val saved = song.analysis
+        if (saved != null && saved.sourceTake.isNotBlank()) {
+            val inProject = song.tracks.any { t ->
+                t.clips.any { !it.isPattern && it.take == saved.sourceTake }
+            }
+            val file = File(projectDir, saved.sourceTake)
+            val fileChanged = !file.isFile ||
+                (saved.sourceFileSize > 0L && file.length() != saved.sourceFileSize) ||
+                (saved.sourceLastModifiedMs > 0L && file.lastModified() != saved.sourceLastModifiedMs)
+            if (!inProject || fileChanged) {
+                saveSettings(song.copy(analysis = null))
+            }
+        }
+    }
+
+    /**
      * Analyzes [takeRel] locally off UI/audio threads, caching by audio identity + scope
      * (file size, mtime, startFrame, frameCount) so unchanged audio returns instantly and
-     * edited/replaced files invalidate automatically.
+     * edited/replaced files invalidate automatically. Uses a monotonic generation token so
+     * older asynchronous results can never overwrite newer ones.
      */
     internal fun analyzeAudioTake(
         takeRel: String,
         label: String = takeRel.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav"),
         startFrame: Long = 0L,
         frameCount: Long = 0L,
+        forceReanalyze: Boolean = false,
     ) {
         val file = File(projectDir, takeRel)
         if (!file.isFile) {
             message = "Audio file not found"
             return
         }
+        val fileSize = file.length()
+        val lastModified = file.lastModified()
+        val normStart = startFrame.coerceAtLeast(0L)
+        val normCount = frameCount.coerceAtLeast(0L)
         val key = BeatAnalysisKey(
             takeRel = takeRel,
-            fileSize = file.length(),
-            lastModifiedMs = file.lastModified(),
-            startFrame = startFrame.coerceAtLeast(0L),
-            frameCount = frameCount.coerceAtLeast(0L),
+            fileSize = fileSize,
+            lastModifiedMs = lastModified,
+            startFrame = normStart,
+            frameCount = normCount,
         )
-        beatCache[key]?.let { cached ->
-            beatAnalysisRunning = false
-            beatAnalysisTargetLabel = label
-            beatAnalysisResult = cached
-            return
+        if (forceReanalyze) {
+            beatCache.remove(key)
+        } else {
+            beatCache[key]?.let { cached ->
+                // Cancel any older in-flight job and bump generation so it cannot overwrite this hit!
+                beatAnalysisGen++
+                beatAnalysisJob?.cancel()
+                beatAnalysisJob = null
+                beatAnalysisRunning = false
+                beatAnalysisTargetLabel = label
+                beatAnalysisResult = cached.copy(sourceLabel = label)
+                recordAnalysisMetadata(cached.copy(sourceLabel = label))
+                return
+            }
         }
         val s = scope ?: return
+        val myGen = ++beatAnalysisGen
         beatAnalysisJob?.cancel()
         beatAnalysisRunning = true
         beatAnalysisTargetLabel = label
@@ -2608,58 +2750,159 @@ class SongController(
         beatAnalysisJob = s.launch {
             try {
                 val raw = withContext(Dispatchers.IO) {
-                    Engine.analyzeBeat(file.absolutePath, key.startFrame, key.frameCount) { !isActive }
+                    Engine.analyzeBeat(file.absolutePath, key.startFrame, key.frameCount) {
+                        !isActive || myGen != beatAnalysisGen
+                    }
                 }
                 ensureActive()
-                val parsed = raw?.let { parseBeatAnalysis(takeRel, label, it) }
+                if (myGen != beatAnalysisGen) return@launch
+                val parsed = raw?.let {
+                    parseBeatAnalysis(
+                        takeRel = takeRel,
+                        sourceLabel = label,
+                        raw = it,
+                        startFrame = key.startFrame,
+                        frameCount = key.frameCount,
+                        fileSize = key.fileSize,
+                        lastModifiedMs = key.lastModifiedMs,
+                    )
+                }
+                if (myGen != beatAnalysisGen) return@launch
                 if (parsed != null) {
                     beatCache[key] = parsed
                     beatAnalysisResult = parsed
+                    recordAnalysisMetadata(parsed)
                 } else {
                     message = "Could not analyze audio"
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = "Beat analysis failed"
+                if (myGen == beatAnalysisGen) {
+                    message = "Beat analysis failed"
+                }
             } finally {
-                beatAnalysisRunning = false
+                if (myGen == beatAnalysisGen) {
+                    beatAnalysisRunning = false
+                }
             }
         }
     }
 
-    /** Analyzes the currently selected audio clip (exact clip bounds), or falls back to
-     *  the first imported/longest instrumental audio clip in the project. */
-    internal fun analyzeSelectedOrInstrumental(): Boolean {
+    /** Re-runs analysis on the currently displayed source (bypassing cache). */
+    internal fun reanalyzeCurrentBeat(): Boolean {
+        val cur = beatAnalysisResult
+        if (cur != null) {
+            analyzeAudioTake(
+                takeRel = cur.takeRel,
+                label = cur.sourceLabel,
+                startFrame = cur.startFrame,
+                frameCount = cur.frameCount,
+                forceReanalyze = true,
+            )
+            return true
+        }
+        return analyzeSelectedOrInstrumental(forceReanalyze = true)
+    }
+
+    private fun recordAnalysisMetadata(res: BeatAnalysisResult) {
+        val prev = song.analysis
+        val sameSource = prev != null &&
+            prev.sourceTake == res.takeRel &&
+            prev.sourceFileSize == res.fileSize &&
+            prev.sourceLastModifiedMs == res.lastModifiedMs
+        val meta = SongAnalysis(
+            sourceTake = res.takeRel,
+            sourceLabel = res.sourceLabel,
+            sourceFileSize = res.fileSize,
+            sourceLastModifiedMs = res.lastModifiedMs,
+            startFrame = res.startFrame,
+            frameCount = res.frameCount,
+            detectedBpm = res.bpm,
+            bpmConfidence = res.bpmConfidence,
+            detectedKeyTonic = res.keyTonic,
+            detectedKeyScale = res.keyScale,
+            keyConfidence = res.keyConfidence,
+            bpmManual = if (sameSource) prev!!.bpmManual else false,
+            keyManual = if (sameSource) prev!!.keyManual else false,
+        )
+        if (song.analysis != meta) {
+            saveSettings(song.copy(analysis = meta))
+        }
+    }
+
+    /**
+     * Analyzes the currently selected audio clip, or the active/newest unmuted instrumental
+     * in the project — never stuck on the first imported clip after a beat is replaced.
+     */
+    internal fun analyzeSelectedOrInstrumental(forceReanalyze: Boolean = false): Boolean {
+        fun labelFor(track: Track, clip: Clip): String {
+            val base = clip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
+            return if (track.name.equals(base, ignoreCase = true)) base else "${track.name} · $base"
+        }
+        // 1. Explicitly selected non-pattern audio clip.
         selectedClip?.let { (tid, cid) ->
-            val clip = song.track(tid)?.clips?.find { it.id == cid && !it.isPattern }
-            if (clip != null) {
-                val label = clip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
-                analyzeAudioTake(clip.take, label, clip.srcStart, clip.length)
+            val track = song.track(tid)
+            val clip = track?.clips?.find { it.id == cid && !it.isPattern }
+            if (track != null && clip != null) {
+                analyzeAudioTake(clip.take, labelFor(track, clip), clip.srcStart, clip.length, forceReanalyze)
                 return true
             }
         }
-        val importedClip = song.tracks
-            .flatMap { it.clips }
-            .firstOrNull { !it.isPattern && it.take.startsWith("audio/import_") }
-        if (importedClip != null) {
-            val label = importedClip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
-            analyzeAudioTake(importedClip.take, label, importedClip.srcStart, importedClip.length)
+        // 2. Selected track's audio clip under the playhead, else newest clip on that track.
+        selectedTrack?.let { tid ->
+            val track = song.track(tid)
+            if (track != null && track.id != MASTER_TRACK_ID) {
+                val ph = playheadFrame
+                val atPh = track.clips.firstOrNull { !it.isPattern && ph in it.start until it.end }
+                val chosen = atPh ?: track.clips.filterNot { it.isPattern }.maxByOrNull { it.id }
+                if (chosen != null) {
+                    analyzeAudioTake(chosen.take, labelFor(track, chosen), chosen.srcStart, chosen.length, forceReanalyze)
+                    return true
+                }
+            }
+        }
+        // 3. Unmuted audio clip under the playhead (preferring imported instrumentals).
+        val ph = playheadFrame
+        val unmutedAtPlayhead = song.tracks
+            .filterNot { it.mute }
+            .flatMap { t -> t.clips.filter { !it.isPattern && ph in it.start until it.end }.map { t to it } }
+            .sortedWith(compareByDescending<Pair<Track, Clip>> { it.second.take.startsWith("audio/import_") }.thenByDescending { it.second.id })
+            .firstOrNull()
+        if (unmutedAtPlayhead != null) {
+            val (t, c) = unmutedAtPlayhead
+            analyzeAudioTake(c.take, labelFor(t, c), c.srcStart, c.length, forceReanalyze)
             return true
         }
-        val longestClip = song.tracks
-            .flatMap { it.clips }
-            .filterNot { it.isPattern }
-            .maxByOrNull { it.length }
-        if (longestClip != null) {
-            val label = longestClip.take.substringAfterLast('/').removePrefix("import_").removeSuffix(".wav")
-            analyzeAudioTake(longestClip.take, label, longestClip.srcStart, longestClip.length)
+        // 4. Most recently added unmuted imported instrumental (NOT firstOrNull in track order!).
+        val newestUnmutedImport = song.tracks
+            .filterNot { it.mute }
+            .flatMap { t -> t.clips.filter { !it.isPattern && it.take.startsWith("audio/import_") }.map { t to it } }
+            .maxByOrNull { it.second.id }
+        if (newestUnmutedImport != null) {
+            val (t, c) = newestUnmutedImport
+            analyzeAudioTake(c.take, labelFor(t, c), c.srcStart, c.length, forceReanalyze)
             return true
         }
+        // 5. Most recently added unmuted audio clip (or any clip if all muted).
+        val anyClip = song.tracks
+            .flatMap { t -> t.clips.filterNot { it.isPattern }.map { t to it } }
+            .sortedWith(compareBy<Pair<Track, Clip>> { it.first.mute }.thenByDescending { it.second.id })
+            .firstOrNull()
+        if (anyClip != null) {
+            val (t, c) = anyClip
+            analyzeAudioTake(c.take, labelFor(t, c), c.srcStart, c.length, forceReanalyze)
+            return true
+        }
+        // 6. Only if the project has zero audio clips on tracks, allow analyzing a freshly imported file.
         val importedFile = audioDir.listFiles { f -> f.isFile && f.name.startsWith("import_") && f.name.endsWith(".wav") }
             ?.maxByOrNull { it.lastModified() }
         if (importedFile != null) {
-            analyzeAudioTake("audio/" + importedFile.name, importedFile.name.removePrefix("import_").removeSuffix(".wav"))
+            analyzeAudioTake(
+                takeRel = "audio/" + importedFile.name,
+                label = importedFile.name.removePrefix("import_").removeSuffix(".wav"),
+                forceReanalyze = forceReanalyze,
+            )
             return true
         }
         message = "Import or select an audio clip to analyze"
@@ -2669,14 +2912,14 @@ class SongController(
     /** Applies analyzed Key to the project and only tracks set to follow the project key. */
     internal fun applyAnalyzedKey(tonic: Int, scale: Int) {
         if (tonic !in 0..11 || scale !in 1..2) return
-        setHarmony(MASTER_TRACK_ID, follow = false, key = tonic, scale = scale)
+        setHarmony(MASTER_TRACK_ID, follow = false, key = tonic, scale = scale, fromAnalysis = true)
         message = "Project key set to ${formatKeyLabel(tonic, scale)}"
     }
 
     /** Applies analyzed BPM without stretching or re-pitching audio clips (undoable). */
     internal fun applyAnalyzedBpm(bpm: Float) {
         val clamped = bpm.coerceIn(30f, 300f)
-        setTempo(clamped)
+        setTempo(clamped, fromAnalysis = true)
         message = "Project tempo set to ${formatBpmValue(clamped)} BPM"
     }
 

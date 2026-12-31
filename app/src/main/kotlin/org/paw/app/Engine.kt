@@ -38,6 +38,10 @@ object Engine {
     /** Linear input gain (monitoring, meters, and recorded samples; 1.0 = bit-perfect). */
     external fun setInputGain(gain: Float)
 
+    /** Monitoring-only recording balance: dims non-armed backing tracks & boosts live mic monitoring
+     *  without altering recorded takes or offline mixdown. */
+    external fun setRecordMonitorBalance(backingDimGain: Float, monitorBoostGain: Float)
+
     // ---- song scope ----
     //
     // The engine is a process singleton that outlives song switches (rotation

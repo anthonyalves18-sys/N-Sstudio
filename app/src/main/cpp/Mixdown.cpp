@@ -166,10 +166,10 @@ std::string renderMixdown(const std::vector<MixdownTrack>& tracks, const Mixdown
             const MixdownTrack& t = *st.model;
             if (t.mute || (anySolo && !t.solo)) continue;
             processBus(st.buf.data(), mixBuf.data(), frames, pos, t.gain, t.pan, false, true,
-                       st.chain.get(), &t.automation, st.left, st.right, true);
+                       st.chain.get(), &t.automation, st.left, st.right, true, -1, -1, sampleRate);
         }
         processBus(mixBuf.data(), mixBuf.data(), frames, pos, master.gain, master.pan, false,
-                   false, masterChain.get(), &master.automation, masterL, masterR, true);
+                   false, masterChain.get(), &master.automation, masterL, masterR, true, -1, -1, sampleRate);
 
         const int first = static_cast<int>(std::clamp<int64_t>(options.from-pos, 0, frames));
         for (int i = first; i < frames; ++i) {
