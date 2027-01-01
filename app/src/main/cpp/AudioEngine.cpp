@@ -131,7 +131,7 @@ void AudioEngine::shutdown() {
 // ---------------------------------------------------------------- streams --
 
 std::string AudioEngine::openStreams(int inputDeviceId, int outputDeviceId, int sampleRate,
-                                     bool builtinMic) {
+                                     bool builtinMic, bool preferMediaOutput) {
     PAW_ASSERT_CONTROL();
     std::lock_guard<std::mutex> lock(mControlMutex);
     mTransport.store(kTransportStopped, std::memory_order_relaxed);
@@ -140,49 +140,92 @@ std::string AudioEngine::openStreams(int inputDeviceId, int outputDeviceId, int 
 
     mSampleRate.store(sampleRate, std::memory_order_relaxed);
 
-    oboe::AudioStreamBuilder outB;
-    outB.setDirection(oboe::Direction::Output)
-            ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-            ->setSharingMode(oboe::SharingMode::Exclusive)
-            ->setUsage(oboe::Usage::Media)
-            ->setFormat(oboe::AudioFormat::Float)
-            ->setFormatConversionAllowed(true)
-            ->setSampleRate(sampleRate)
-            ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
-            ->setChannelCount(2)
-            ->setDeviceId(outputDeviceId)
-            ->setDataCallback(this)
-            ->setErrorCallback(this);
-    oboe::Result r = outB.openStream(mOutStream);
-    if (r != oboe::Result::OK) {
-        outB.setSharingMode(oboe::SharingMode::Shared);
-        r = outB.openStream(mOutStream);
+    auto openOut = [&](oboe::PerformanceMode perf, oboe::SharingMode sharing) -> oboe::Result {
+        oboe::AudioStreamBuilder outB;
+        outB.setDirection(oboe::Direction::Output)
+                ->setPerformanceMode(perf)
+                ->setSharingMode(sharing)
+                ->setUsage(oboe::Usage::Media)
+                ->setContentType(oboe::ContentType::Music)
+                ->setFormat(oboe::AudioFormat::Float)
+                ->setFormatConversionAllowed(true)
+                ->setSampleRate(sampleRate)
+                ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::High)
+                ->setChannelCount(2)
+                ->setDeviceId(outputDeviceId)
+                ->setDataCallback(this)
+                ->setErrorCallback(this);
+        return outB.openStream(mOutStream);
+    };
+
+    oboe::Result r = oboe::Result::ErrorUnavailable;
+    if (preferMediaOutput) {
+        // Bluetooth A2DP / BLE media outputs reject LowLatency/Exclusive or reroute away
+        // from the requested Bluetooth sink. Shared Music/Media keeps stereo A2DP intact
+        // without ever entering call/SCO mode.
+        r = openOut(oboe::PerformanceMode::None, oboe::SharingMode::Shared);
+    } else {
+        r = openOut(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive);
+        if (r != oboe::Result::OK) {
+            r = openOut(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared);
+        }
+        // If Android accepted LowLatency but silently ignored an explicit outputDeviceId,
+        // retry with PerformanceMode::None + Shared so the requested device is honored.
+        if (r == oboe::Result::OK && outputDeviceId != 0 && mOutStream &&
+            mOutStream->getDeviceId() != outputDeviceId) {
+            mOutStream->close();
+            mOutStream.reset();
+            oboe::Result r2 = openOut(oboe::PerformanceMode::None, oboe::SharingMode::Shared);
+            if (r2 == oboe::Result::OK) {
+                r = r2;
+            } else {
+                r = openOut(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared);
+            }
+        }
     }
     if (r != oboe::Result::OK)
         return std::string("output stream open failed: ") + oboe::convertToText(r);
 
+    const int actualOutRate = mOutStream->getSampleRate() > 0 ? mOutStream->getSampleRate() : sampleRate;
+    mSampleRate.store(actualOutRate, std::memory_order_relaxed);
+    mOutDeviceId.store(mOutStream->getDeviceId(), std::memory_order_relaxed);
+
     if (inputDeviceId != 0) {
-        oboe::AudioStreamBuilder inB;
-        inB.setDirection(oboe::Direction::Input)
-                ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-                ->setSharingMode(oboe::SharingMode::Exclusive)
-                ->setInputPreset(builtinMic ? oboe::InputPreset::Camcorder
-                                            : oboe::InputPreset::Unprocessed)
-                ->setSampleRate(mOutStream->getSampleRate())
-                ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
-                ->setChannelCount(2)
-                ->setDeviceId(inputDeviceId);
-        r = inB.openStream(mInStream);
-        if (r != oboe::Result::OK) {
-            inB.setSharingMode(oboe::SharingMode::Shared);
-            r = inB.openStream(mInStream);
+        auto openIn = [&](oboe::PerformanceMode perf, oboe::SharingMode sharing, int ch) -> oboe::Result {
+            oboe::AudioStreamBuilder inB;
+            inB.setDirection(oboe::Direction::Input)
+                    ->setPerformanceMode(perf)
+                    ->setSharingMode(sharing)
+                    ->setInputPreset(builtinMic ? oboe::InputPreset::Camcorder
+                                                : oboe::InputPreset::Unprocessed)
+                    ->setSampleRate(actualOutRate)
+                    ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::High)
+                    ->setChannelCount(ch)
+                    ->setDeviceId(inputDeviceId);
+            return inB.openStream(mInStream);
+        };
+        // Progressive fallback preserves explicit USB/wired inputDeviceId across mono & stereo mics.
+        r = openIn(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, 2);
+        if (r != oboe::Result::OK)
+            r = openIn(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, 2);
+        if (r == oboe::Result::OK && mInStream && mInStream->getDeviceId() != inputDeviceId) {
+            mInStream->close();
+            mInStream.reset();
+            r = oboe::Result::ErrorUnavailable;
         }
+        if (r != oboe::Result::OK)
+            r = openIn(oboe::PerformanceMode::None, oboe::SharingMode::Shared, 2);
+        if (r != oboe::Result::OK)
+            r = openIn(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, 1);
+        if (r != oboe::Result::OK)
+            r = openIn(oboe::PerformanceMode::None, oboe::SharingMode::Shared, 1);
         if (r != oboe::Result::OK) {
             mOutStream->close();
             mOutStream.reset();
+            mOutDeviceId.store(0, std::memory_order_relaxed);
             return std::string("input stream open failed: ") + oboe::convertToText(r);
         }
-        // Interfaces give 2 channels; the phone's own mic may give 1.
+        // Interfaces give 1 or 2 channels; mono USB/phone mics may give 1.
         const int inCh = mInStream->getChannelCount();
         mInChannels.store(inCh, std::memory_order_relaxed);
         if (inCh < 1 || inCh > 2) {
@@ -192,6 +235,7 @@ std::string AudioEngine::openStreams(int inputDeviceId, int outputDeviceId, int 
             mOutStream->close();
             mInStream.reset();
             mOutStream.reset();
+            mOutDeviceId.store(0, std::memory_order_relaxed);
             return msg;
         }
         mInFormat = mInStream->getFormat();
@@ -212,6 +256,9 @@ std::string AudioEngine::openStreams(int inputDeviceId, int outputDeviceId, int 
         // Written in place, with the streams stopped: the callback reads both.
         mInBuf.fill(0);
         mInFloat.fill(0.0f);
+    } else {
+        mInChannels.store(0, std::memory_order_relaxed);
+        mInDeviceId.store(0, std::memory_order_relaxed);
     }
 
     mInDrainReadsLeft = kMaxDrainReads;
@@ -241,8 +288,11 @@ std::string AudioEngine::openStreams(int inputDeviceId, int outputDeviceId, int 
     mInputOpen.store(mInStream != nullptr, std::memory_order_release);
     mStreamsOpen.store(true, std::memory_order_release);
     wakeDiskLocked();  // there is a consumer again
-    LOGI("streams open: rate=%d in=%s", mOutStream->getSampleRate(),
-         mInStream ? "yes" : "no");
+    LOGI("streams open: rate=%d outDev=%d inDev=%d in=%s media=%s", actualOutRate,
+         mOutDeviceId.load(std::memory_order_relaxed),
+         mInDeviceId.load(std::memory_order_relaxed),
+         mInStream ? "yes" : "no",
+         preferMediaOutput ? "yes" : "no");
     return "";
 }
 
@@ -261,6 +311,8 @@ void AudioEngine::closeStreamsLocked() {
     }
     mBuiltinMic = false;
     clearCapturingLocked();
+    mOutDeviceId.store(0, std::memory_order_relaxed);
+    mInDeviceId.store(0, std::memory_order_relaxed);
     mInputOpen.store(false, std::memory_order_release);
     mStreamsOpen.store(false, std::memory_order_release);
     PAW_RT_FORGET_THREAD();  // that callback thread is gone
@@ -284,6 +336,52 @@ int AudioEngine::routeLatencyFrames() {
     }
     if (ms <= 0.0) return -1;
     return static_cast<int>(ms * rate / 1000.0 + 0.5);
+}
+
+void AudioEngine::routeDiagnostics(float* out12) {
+    PAW_ASSERT_CONTROL();
+    for (int i = 0; i < kDiagSlots; ++i) out12[i] = -1.0f;
+    out12[0] = 0.0f;
+    out12[1] = 0.0f;
+    out12[11] = 0.0f;
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    double outLat = -1.0;
+    double inLat = -1.0;
+    if (mOutStream) {
+        const int dev = mOutStream->getDeviceId();
+        mOutDeviceId.store(dev, std::memory_order_relaxed);
+        out12[0] = static_cast<float>(dev);
+        out12[2] = static_cast<float>(mOutStream->getSampleRate());
+        out12[3] = static_cast<float>(mOutStream->getHardwareSampleRate());
+        out12[6] = static_cast<float>(mOutStream->getFramesPerBurst());
+        auto lat = mOutStream->calculateLatencyMillis();
+        if (lat && lat.value() > 0.0) {
+            outLat = lat.value();
+            out12[8] = static_cast<float>(outLat);
+        }
+    }
+    if (mInStream) {
+        const int dev = mInStream->getDeviceId();
+        mInDeviceId.store(dev, std::memory_order_relaxed);
+        out12[1] = static_cast<float>(dev);
+        out12[4] = static_cast<float>(mInStream->getSampleRate());
+        out12[5] = static_cast<float>(mInStream->getHardwareSampleRate());
+        out12[7] = static_cast<float>(mInStream->getFramesPerBurst());
+        auto lat = mInStream->calculateLatencyMillis();
+        if (lat && lat.value() > 0.0) {
+            inLat = lat.value();
+            out12[9] = static_cast<float>(inLat);
+        }
+    }
+    if (outLat > 0.0) {
+        out12[10] = static_cast<float>(outLat + (inLat > 0.0 ? inLat : 0.0));
+    }
+    const int64_t recOut = mRecOutFrames.load(std::memory_order_relaxed);
+    const int64_t recIn = mRecFramesCaptured.load(std::memory_order_relaxed);
+    const int rate = mSampleRate.load(std::memory_order_relaxed);
+    if (recOut >= rate && recIn > 0) {
+        out12[11] = static_cast<float>(static_cast<double>(recIn - recOut) * 1e6 / static_cast<double>(recOut));
+    }
 }
 
 void AudioEngine::closeStreams() {
@@ -394,44 +492,56 @@ void AudioEngine::captureInput(oboe::AudioStream* in, bool countInDone) {
         return;
     }
 
-    auto res = in->read(mInBuf.data(), kInBufFrames, 0);
-    if (!res) {
-        if (res.error() == oboe::Result::ErrorDisconnected)
-            mDeviceLost.store(true, std::memory_order_relaxed);
-        return;
-    }
-    const int32_t got = res.value();
-    if (got <= 0) return;
-    mInFramesThisBurst = got;
-
     float pl = 0.0f, pr = 0.0f;
     const float inGain = mInputGain.load(std::memory_order_relaxed);
     const bool fl = mInFormat == oboe::AudioFormat::Float;
     const int inCh = mInChannels.load(std::memory_order_relaxed);
-    for (int32_t f = 0; f < got; ++f) {  // mono duplicated to both channels
-        const uint8_t* frame = mInBuf.data() + f * mInBytesPerFrame;
-        const float l = inGain * pcmSampleToFloat(frame, mInBytesPerSample, fl);
-        const float r = inCh > 1 ? inGain * pcmSampleToFloat(frame + mInBytesPerSample,
-                                                             mInBytesPerSample, fl)
-                                 : l;
-        mInFloat[2 * f] = l;
-        mInFloat[2 * f + 1] = r;
-        pl = std::max(pl, std::fabs(l));
-        pr = std::max(pr, std::fabs(r));
-    }
-    mInPeak[0].store(pl, std::memory_order_relaxed);
-    mInPeak[1].store(pr, std::memory_order_relaxed);
+    const bool capturing = mRecCapture.load(std::memory_order_acquire) && countInDone;
 
-    if (!mRecCapture.load(std::memory_order_acquire) || !countInDone) return;
-    if (mRecStartFrame.load(std::memory_order_relaxed) < 0) {
-        mRecStartFrame.store(mPlayhead.load(std::memory_order_relaxed),
-                             std::memory_order_release);
+    // Independent capture/playback clocks (e.g., USB mic + Bluetooth A2DP output) can
+    // queue >1 burst on the input stream during a longer output callback interval.
+    // Bounded non-blocking drain (timeout 0) keeps RT timing safe while avoiding drops.
+    constexpr int kMaxCaptureReadsPerCallback = 4;
+    for (int iter = 0; iter < kMaxCaptureReadsPerCallback; ++iter) {
+        auto res = in->read(mInBuf.data(), kInBufFrames, 0);
+        if (!res) {
+            if (res.error() == oboe::Result::ErrorDisconnected)
+                mDeviceLost.store(true, std::memory_order_relaxed);
+            break;
+        }
+        const int32_t got = res.value();
+        if (got <= 0) break;
+        mInFramesThisBurst = got;
+
+        for (int32_t f = 0; f < got; ++f) {  // mono duplicated to both channels
+            const uint8_t* frame = mInBuf.data() + f * mInBytesPerFrame;
+            const float l = inGain * pcmSampleToFloat(frame, mInBytesPerSample, fl);
+            const float r = inCh > 1 ? inGain * pcmSampleToFloat(frame + mInBytesPerSample,
+                                                                 mInBytesPerSample, fl)
+                                     : l;
+            mInFloat[2 * f] = l;
+            mInFloat[2 * f + 1] = r;
+            pl = std::max(pl, std::fabs(l));
+            pr = std::max(pr, std::fabs(r));
+        }
+
+        if (capturing) {
+            if (mRecStartFrame.load(std::memory_order_relaxed) < 0) {
+                mRecStartFrame.store(mPlayhead.load(std::memory_order_relaxed),
+                                     std::memory_order_release);
+            }
+            const auto frames = static_cast<size_t>(got);
+            if (mRecRing->write(mInBuf.data(), frames * mInBytesPerFrame)) {
+                mRecFramesCaptured.fetch_add(static_cast<int64_t>(frames), std::memory_order_relaxed);
+            } else {
+                mRecDropped.fetch_add(static_cast<int64_t>(frames), std::memory_order_relaxed);
+            }
+        }
+        if (got < kInBufFrames) break;
     }
-    const auto frames = static_cast<size_t>(got);
-    if (mRecRing->write(mInBuf.data(), frames * mInBytesPerFrame)) {
-        mRecFramesCaptured.fetch_add(static_cast<int64_t>(frames), std::memory_order_relaxed);
-    } else {
-        mRecDropped.fetch_add(static_cast<int64_t>(frames), std::memory_order_relaxed);
+    if (mInFramesThisBurst > 0) {
+        mInPeak[0].store(pl, std::memory_order_relaxed);
+        mInPeak[1].store(pr, std::memory_order_relaxed);
     }
 }
 
@@ -751,6 +861,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream* stream, vo
         if (pair && pair->mix(out,frames)) return oboe::DataCallbackResult::Continue;
     }
     const bool recActive = mRecCapture.load(std::memory_order_acquire) && countdown == 0;
+    if (recActive) mRecOutFrames.fetch_add(frames, std::memory_order_relaxed);
     mixTracks(frames, rolling, in != nullptr, recActive);
 
     // Master bus: its own chain, automation, and control surface.
@@ -1441,6 +1552,7 @@ std::string AudioEngine::startRecordLocked(const std::string& dir, const std::st
     mRecResultReady.store(false, std::memory_order_release);
     mRecStartFrame.store(-1, std::memory_order_relaxed);
     mRecFramesCaptured.store(0, std::memory_order_relaxed);
+    mRecOutFrames.store(0, std::memory_order_relaxed);
     mRecDropped.store(0, std::memory_order_relaxed);
     // Capture is linear; the controller re-syncs the loop after collecting.
     mLoopEnabled.store(false, std::memory_order_release);
@@ -1863,6 +1975,7 @@ void AudioEngine::stateSnapshot(int64_t* out) {
     out[kStMidiDropped] = static_cast<int64_t>(mLiveMidi.droppedCount());
     out[kStCallbackUs] = mCallbackUsPub.load(std::memory_order_relaxed);
     out[kStXruns] = mXrunsPub.load(std::memory_order_relaxed);
+    out[kStOutDeviceId] = open ? mOutDeviceId.load(std::memory_order_relaxed) : 0;
 }
 
 int AudioEngine::meterSnapshot(int* ids, float* peaks, int cap) {

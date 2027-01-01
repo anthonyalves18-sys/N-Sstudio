@@ -267,10 +267,10 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL Java_org_paw_app_Engine_openStreams(
         JNIEnv* env, jobject, jint inputDeviceId, jint outputDeviceId, jint sampleRate,
-        jboolean builtinMic) {
+        jboolean builtinMic, jboolean preferMediaOutput) {
     return env->NewStringUTF(AudioEngine::instance()
                                      .openStreams(inputDeviceId, outputDeviceId, sampleRate,
-                                                  builtinMic)
+                                                  builtinMic, preferMediaOutput)
                                      .c_str());
 }
 
@@ -280,6 +280,14 @@ JNIEXPORT void JNICALL Java_org_paw_app_Engine_closeStreams(JNIEnv*, jobject) {
 
 JNIEXPORT jint JNICALL Java_org_paw_app_Engine_routeLatencyFrames(JNIEnv*, jobject) {
     return AudioEngine::instance().routeLatencyFrames();
+}
+
+JNIEXPORT jfloatArray JNICALL Java_org_paw_app_Engine_routeDiagnostics(JNIEnv* env, jobject) {
+    float buf[AudioEngine::kDiagSlots];
+    AudioEngine::instance().routeDiagnostics(buf);
+    jfloatArray out = env->NewFloatArray(AudioEngine::kDiagSlots);
+    if (out) env->SetFloatArrayRegion(out, 0, AudioEngine::kDiagSlots, buf);
+    return out;
 }
 
 JNIEXPORT void JNICALL Java_org_paw_app_Engine_setInputGain(JNIEnv*, jobject, jfloat gain) {

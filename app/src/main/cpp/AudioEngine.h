@@ -127,7 +127,8 @@ public:
     static constexpr int kStMidiDropped = 18;
     static constexpr int kStCallbackUs = 19;
     static constexpr int kStXruns = 20;
-    static constexpr int kStateSlots = 21;
+    static constexpr int kStOutDeviceId = 21;
+    static constexpr int kStateSlots = 22;
 
     // Meter slots the callback publishes each burst, plus one for the master.
     static constexpr int kMaxMeters = 64;
@@ -147,15 +148,25 @@ public:
     // Streams. outputDeviceId 0 = system default; inputDeviceId 0 = no input.
     // builtinMic selects the Camcorder input preset (platform gain for the
     // phone's own mic) instead of Unprocessed (bit-perfect, interfaces).
+    // preferMediaOutput opens output in shared Music/Media mode (never SCO/call
+    // mode) so Bluetooth A2DP stereo outputs honor explicit device routing.
     // Stops the transport. Returns "" on success.
     std::string openStreams(int inputDeviceId, int outputDeviceId, int sampleRate,
-                            bool builtinMic);
+                            bool builtinMic, bool preferMediaOutput = false);
     void closeStreams();
 
     // Round-trip latency of the currently open route, in frames, or -1 while
     // the streams cannot report one. Bluetooth output runs 15-30x the USB
     // figure, so the loopback-measured constant cannot cover every route.
     int routeLatencyFrames();
+
+    // Live diagnostics for the open streams (control thread only):
+    // [0] outDeviceId, [1] inDeviceId, [2] outSampleRate, [3] outHwSampleRate,
+    // [4] inSampleRate, [5] inHwSampleRate, [6] outBurstFrames, [7] inBurstFrames,
+    // [8] outLatencyMs (-1 if unknown), [9] inLatencyMs (-1 if unknown),
+    // [10] totalLatencyMs (-1 if unknown), [11] driftPpm (0 if not recording).
+    static constexpr int kDiagSlots = 12;
+    void routeDiagnostics(float* out12);
 
     // Linear gain applied to the input everywhere it goes: monitoring,
     // meters, and the samples written into takes. Exactly 1.0 bypasses the
@@ -480,6 +491,8 @@ private:
     std::atomic<int> mSampleRate{48000};
     std::atomic<int> mInChannels{0};  // 1 (phone mic) or 2 (interface)
     std::atomic<int> mInDeviceId{0};
+    std::atomic<int> mOutDeviceId{0};
+    std::atomic<int64_t> mRecOutFrames{0};
     int mInBytesPerFrame = 0;
     int mInBytesPerSample = 0;
     oboe::AudioFormat mInFormat = oboe::AudioFormat::Invalid;

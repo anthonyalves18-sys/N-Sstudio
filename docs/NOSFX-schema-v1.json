@@ -1,0 +1,2023 @@
+{
+  "$schema": "https:\/\/json-schema.org\/draft\/2020-12\/schema",
+  "$id": "https:\/\/github.com\/anthonyalves18-sys\/N-Sstudio\/blob\/studio-0.18.1\/docs\/NOSFX-schema-v1.json",
+  "title": "NôS Studio FX Chain Format (NOSFX v1)",
+  "description": "Versioned offline FX chain exchange schema generated from NôS Studio v0.18.1 built-in catalog.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "effects"
+  ],
+  "properties": {
+    "format": {
+      "const": "NOSFX"
+    },
+    "version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "effects": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_eq3"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "low_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 24,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Low"
+                  },
+                  "mid_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 24,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Mid"
+                  },
+                  "mid_freq_hz": {
+                    "type": "number",
+                    "minimum": 125,
+                    "maximum": 8000,
+                    "default": 1000,
+                    "x-unit": "Hz",
+                    "title": "Mid Freq"
+                  },
+                  "high_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 24,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "High"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_comp"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "threshold_db": {
+                    "type": "number",
+                    "minimum": -60,
+                    "maximum": 0,
+                    "default": -15,
+                    "x-unit": "dB",
+                    "title": "Threshold"
+                  },
+                  "ratio": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 16,
+                    "default": 4,
+                    "x-unit": ":1",
+                    "title": "Ratio"
+                  },
+                  "attack_ms": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 10,
+                    "x-unit": "ms",
+                    "title": "Attack"
+                  },
+                  "release_ms": {
+                    "type": "number",
+                    "minimum": 10,
+                    "maximum": 1000,
+                    "default": 100,
+                    "x-unit": "ms",
+                    "title": "Release"
+                  },
+                  "makeup_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 24,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Makeup"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_delay"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "time_ms": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 2000,
+                    "default": 200,
+                    "x-unit": "ms",
+                    "title": "Time"
+                  },
+                  "feedback_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 95,
+                    "default": 23.75,
+                    "x-unit": "%",
+                    "title": "Feedback"
+                  },
+                  "mix_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Mix"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_reverb"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "size_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Size"
+                  },
+                  "damping_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Damping"
+                  },
+                  "predelay_ms": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 200,
+                    "default": 0,
+                    "x-unit": "ms",
+                    "title": "Pre-delay"
+                  },
+                  "mix_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Mix"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_chorus"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "rate_hz": {
+                    "type": "number",
+                    "minimum": 0.05,
+                    "maximum": 10,
+                    "default": 0.7071,
+                    "x-unit": "Hz",
+                    "title": "Rate"
+                  },
+                  "depth_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Depth"
+                  },
+                  "mix_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Mix"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_gate"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "threshold_db": {
+                    "type": "number",
+                    "minimum": -80,
+                    "maximum": 0,
+                    "default": -60,
+                    "x-unit": "dB",
+                    "title": "Threshold"
+                  },
+                  "attack_ms": {
+                    "type": "number",
+                    "minimum": 0.1,
+                    "maximum": 100,
+                    "default": 0.5623,
+                    "x-unit": "ms",
+                    "title": "Attack"
+                  },
+                  "hold_ms": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 500,
+                    "default": 125,
+                    "x-unit": "ms",
+                    "title": "Hold"
+                  },
+                  "release_ms": {
+                    "type": "number",
+                    "minimum": 10,
+                    "maximum": 1000,
+                    "default": 100,
+                    "x-unit": "ms",
+                    "title": "Release"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_limiter"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "threshold_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 0,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Threshold"
+                  },
+                  "ceiling_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 0,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Ceiling"
+                  },
+                  "release_ms": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "default": 31.62,
+                    "x-unit": "ms",
+                    "title": "Release"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:paw_filter"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "LowPass",
+                      "HighPass"
+                    ],
+                    "default": "LowPass",
+                    "title": "Mode"
+                  },
+                  "cutoff_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 20000,
+                    "x-unit": "Hz",
+                    "title": "Cutoff"
+                  },
+                  "resonance_q": {
+                    "type": "number",
+                    "minimum": 0.707,
+                    "maximum": 16,
+                    "default": 0.707,
+                    "x-unit": "Q",
+                    "title": "Resonance (Q)"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_eq7"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "b1_enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band 1 Enabled"
+                  },
+                  "b1_type": {
+                    "type": "string",
+                    "enum": [
+                      "Bell",
+                      "LowShelf",
+                      "HighShelf",
+                      "HighPass",
+                      "LowPass"
+                    ],
+                    "default": "Bell",
+                    "title": "Band 1 Type"
+                  },
+                  "b1_freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 60,
+                    "x-unit": "Hz",
+                    "title": "Band 1 Frequency"
+                  },
+                  "b1_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 18,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Band 1 Gain"
+                  },
+                  "b1_q": {
+                    "type": "number",
+                    "minimum": 0.3,
+                    "maximum": 10,
+                    "default": 1,
+                    "x-unit": "Q",
+                    "title": "Band 1 Q"
+                  },
+                  "b2_enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band 2 Enabled"
+                  },
+                  "b2_type": {
+                    "type": "string",
+                    "enum": [
+                      "Bell",
+                      "LowShelf",
+                      "HighShelf",
+                      "HighPass",
+                      "LowPass"
+                    ],
+                    "default": "Bell",
+                    "title": "Band 2 Type"
+                  },
+                  "b2_freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 150,
+                    "x-unit": "Hz",
+                    "title": "Band 2 Frequency"
+                  },
+                  "b2_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 18,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Band 2 Gain"
+                  },
+                  "b2_q": {
+                    "type": "number",
+                    "minimum": 0.3,
+                    "maximum": 10,
+                    "default": 1,
+                    "x-unit": "Q",
+                    "title": "Band 2 Q"
+                  },
+                  "b3_enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band 3 Enabled"
+                  },
+                  "b3_type": {
+                    "type": "string",
+                    "enum": [
+                      "Bell",
+                      "LowShelf",
+                      "HighShelf",
+                      "HighPass",
+                      "LowPass"
+                    ],
+                    "default": "Bell",
+                    "title": "Band 3 Type"
+                  },
+                  "b3_freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 400,
+                    "x-unit": "Hz",
+                    "title": "Band 3 Frequency"
+                  },
+                  "b3_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 18,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Band 3 Gain"
+                  },
+                  "b3_q": {
+                    "type": "number",
+                    "minimum": 0.3,
+                    "maximum": 10,
+                    "default": 1,
+                    "x-unit": "Q",
+                    "title": "Band 3 Q"
+                  },
+                  "b4_enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band 4 Enabled"
+                  },
+                  "b4_type": {
+                    "type": "string",
+                    "enum": [
+                      "Bell",
+                      "LowShelf",
+                      "HighShelf",
+                      "HighPass",
+                      "LowPass"
+                    ],
+                    "default": "Bell",
+                    "title": "Band 4 Type"
+                  },
+                  "b4_freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 1000,
+                    "x-unit": "Hz",
+                    "title": "Band 4 Frequency"
+                  },
+                  "b4_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 18,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Band 4 Gain"
+                  },
+                  "b4_q": {
+                    "type": "number",
+                    "minimum": 0.3,
+                    "maximum": 10,
+                    "default": 1,
+                    "x-unit": "Q",
+                    "title": "Band 4 Q"
+                  },
+                  "b5_enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band 5 Enabled"
+                  },
+                  "b5_type": {
+                    "type": "string",
+                    "enum": [
+                      "Bell",
+                      "LowShelf",
+                      "HighShelf",
+                      "HighPass",
+                      "LowPass"
+                    ],
+                    "default": "Bell",
+                    "title": "Band 5 Type"
+                  },
+                  "b5_freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 2500,
+                    "x-unit": "Hz",
+                    "title": "Band 5 Frequency"
+                  },
+                  "b5_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 18,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Band 5 Gain"
+                  },
+                  "b5_q": {
+                    "type": "number",
+                    "minimum": 0.3,
+                    "maximum": 10,
+                    "default": 1,
+                    "x-unit": "Q",
+                    "title": "Band 5 Q"
+                  },
+                  "b6_enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band 6 Enabled"
+                  },
+                  "b6_type": {
+                    "type": "string",
+                    "enum": [
+                      "Bell",
+                      "LowShelf",
+                      "HighShelf",
+                      "HighPass",
+                      "LowPass"
+                    ],
+                    "default": "Bell",
+                    "title": "Band 6 Type"
+                  },
+                  "b6_freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 6000,
+                    "x-unit": "Hz",
+                    "title": "Band 6 Frequency"
+                  },
+                  "b6_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 18,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Band 6 Gain"
+                  },
+                  "b6_q": {
+                    "type": "number",
+                    "minimum": 0.3,
+                    "maximum": 10,
+                    "default": 1,
+                    "x-unit": "Q",
+                    "title": "Band 6 Q"
+                  },
+                  "b7_enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band 7 Enabled"
+                  },
+                  "b7_type": {
+                    "type": "string",
+                    "enum": [
+                      "Bell",
+                      "LowShelf",
+                      "HighShelf",
+                      "HighPass",
+                      "LowPass"
+                    ],
+                    "default": "Bell",
+                    "title": "Band 7 Type"
+                  },
+                  "b7_freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 12000,
+                    "x-unit": "Hz",
+                    "title": "Band 7 Frequency"
+                  },
+                  "b7_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 18,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Band 7 Gain"
+                  },
+                  "b7_q": {
+                    "type": "number",
+                    "minimum": 0.3,
+                    "maximum": 10,
+                    "default": 1,
+                    "x-unit": "Q",
+                    "title": "Band 7 Q"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_ess"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "freq_hz": {
+                    "type": "number",
+                    "minimum": 2500,
+                    "maximum": 11500,
+                    "default": 7000,
+                    "x-unit": "Hz",
+                    "title": "Frequency"
+                  },
+                  "threshold_db": {
+                    "type": "number",
+                    "minimum": -54,
+                    "maximum": -6,
+                    "default": -30,
+                    "x-unit": "dB",
+                    "title": "Threshold"
+                  },
+                  "range_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 18,
+                    "default": 9,
+                    "x-unit": "dB",
+                    "title": "Range"
+                  },
+                  "bandwidth_q": {
+                    "type": "number",
+                    "minimum": 0.7,
+                    "maximum": 6,
+                    "default": 2.049,
+                    "x-unit": "Q",
+                    "title": "Bandwidth (Q)"
+                  },
+                  "attack_ms": {
+                    "type": "number",
+                    "minimum": 0.2,
+                    "maximum": 15,
+                    "default": 1.732,
+                    "x-unit": "ms",
+                    "title": "Attack"
+                  },
+                  "release_ms": {
+                    "type": "number",
+                    "minimum": 10,
+                    "maximum": 250,
+                    "default": 50,
+                    "x-unit": "ms",
+                    "title": "Release"
+                  },
+                  "listen": {
+                    "type": "boolean",
+                    "default": false,
+                    "title": "Listen Sibilance"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_sat"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "drive_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 24,
+                    "default": 6,
+                    "x-unit": "dB",
+                    "title": "Drive"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 0,
+                    "default": -6,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_dyneq"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "freq_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 20000,
+                    "default": 3557,
+                    "x-unit": "Hz",
+                    "title": "Frequency"
+                  },
+                  "q": {
+                    "type": "number",
+                    "minimum": 0.4,
+                    "maximum": 12,
+                    "default": 2.191,
+                    "x-unit": "Q",
+                    "title": "Q"
+                  },
+                  "max_gain_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Max Gain"
+                  },
+                  "threshold_db": {
+                    "type": "number",
+                    "minimum": -60,
+                    "maximum": 0,
+                    "default": -30,
+                    "x-unit": "dB",
+                    "title": "Threshold"
+                  },
+                  "attack_ms": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 100,
+                    "default": 7.071,
+                    "x-unit": "ms",
+                    "title": "Attack"
+                  },
+                  "release_ms": {
+                    "type": "number",
+                    "minimum": 10,
+                    "maximum": 500,
+                    "default": 70.71,
+                    "x-unit": "ms",
+                    "title": "Release"
+                  },
+                  "response_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Response"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_soothe"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "intensity_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Intensity"
+                  },
+                  "min_freq_hz": {
+                    "type": "number",
+                    "minimum": 80,
+                    "maximum": 4000,
+                    "default": 212.7,
+                    "x-unit": "Hz",
+                    "title": "Min Freq"
+                  },
+                  "max_freq_hz": {
+                    "type": "number",
+                    "minimum": 1500,
+                    "maximum": 16000,
+                    "default": 8853,
+                    "x-unit": "Hz",
+                    "title": "Max Freq"
+                  },
+                  "sensitivity_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Sensitivity"
+                  },
+                  "selectivity_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Selectivity"
+                  },
+                  "attack_ms": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 80,
+                    "default": 8.944,
+                    "x-unit": "ms",
+                    "title": "Attack"
+                  },
+                  "release_ms": {
+                    "type": "number",
+                    "minimum": 15,
+                    "maximum": 400,
+                    "default": 77.46,
+                    "x-unit": "ms",
+                    "title": "Release"
+                  },
+                  "max_cut_db": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 18,
+                    "default": 9,
+                    "x-unit": "dB",
+                    "title": "Max Cut"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_air"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "mid_air_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Mid Air"
+                  },
+                  "high_air_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "High Air"
+                  },
+                  "harmonic_drive_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Harmonic Drive"
+                  },
+                  "de_harsh_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "De-Harsh"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_doubler"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "delay_ms": {
+                    "type": "number",
+                    "minimum": 5,
+                    "maximum": 35,
+                    "default": 20,
+                    "x-unit": "ms",
+                    "title": "Delay"
+                  },
+                  "detune_ct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 24,
+                    "default": 6,
+                    "x-unit": "cents",
+                    "title": "Detune"
+                  },
+                  "modulation_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Modulation"
+                  },
+                  "width_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 75,
+                    "x-unit": "%",
+                    "title": "Width"
+                  },
+                  "tone_hz": {
+                    "type": "number",
+                    "minimum": 2000,
+                    "maximum": 16000,
+                    "default": 5657,
+                    "x-unit": "Hz",
+                    "title": "Tone"
+                  },
+                  "double_level_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Double Level"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_formant"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "shift_st": {
+                    "type": "number",
+                    "minimum": -6,
+                    "maximum": 6,
+                    "default": 0,
+                    "x-unit": "semitones",
+                    "title": "Formant Shift"
+                  },
+                  "character_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Character"
+                  },
+                  "warmth_db": {
+                    "type": "number",
+                    "minimum": -6,
+                    "maximum": 6,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Warmth"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_mbcomp"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "low_xover_hz": {
+                    "type": "number",
+                    "minimum": 80,
+                    "maximum": 600,
+                    "default": 219.1,
+                    "x-unit": "Hz",
+                    "title": "Low Crossover"
+                  },
+                  "high_xover_hz": {
+                    "type": "number",
+                    "minimum": 1200,
+                    "maximum": 8000,
+                    "default": 3098,
+                    "x-unit": "Hz",
+                    "title": "High Crossover"
+                  },
+                  "low_thresh_db": {
+                    "type": "number",
+                    "minimum": -48,
+                    "maximum": 0,
+                    "default": -12,
+                    "x-unit": "dB",
+                    "title": "Low Threshold"
+                  },
+                  "low_ratio": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "default": 1.778,
+                    "x-unit": ":1",
+                    "title": "Low Ratio"
+                  },
+                  "low_gain_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Low Gain"
+                  },
+                  "mid_thresh_db": {
+                    "type": "number",
+                    "minimum": -48,
+                    "maximum": 0,
+                    "default": -12,
+                    "x-unit": "dB",
+                    "title": "Mid Threshold"
+                  },
+                  "mid_ratio": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "default": 1.778,
+                    "x-unit": ":1",
+                    "title": "Mid Ratio"
+                  },
+                  "mid_gain_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Mid Gain"
+                  },
+                  "high_thresh_db": {
+                    "type": "number",
+                    "minimum": -48,
+                    "maximum": 0,
+                    "default": -12,
+                    "x-unit": "dB",
+                    "title": "High Threshold"
+                  },
+                  "high_ratio": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "default": 1.778,
+                    "x-unit": ":1",
+                    "title": "High Ratio"
+                  },
+                  "high_gain_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "High Gain"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:aw_drive"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "drive_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Drive"
+                  },
+                  "highpass_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Highpass"
+                  },
+                  "output_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 75,
+                    "x-unit": "%",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:aw_density3"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "density": {
+                    "type": "number",
+                    "minimum": -1,
+                    "maximum": 4,
+                    "default": 1,
+                    "title": "Density"
+                  },
+                  "highpass_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 0,
+                    "x-unit": "%",
+                    "title": "Highpass"
+                  },
+                  "output_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 75,
+                    "x-unit": "%",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:aw_galactic"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "replace_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 75,
+                    "x-unit": "%",
+                    "title": "Replace"
+                  },
+                  "brightness_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Brightness"
+                  },
+                  "detune_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Detune"
+                  },
+                  "bigness_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Bigness"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 6,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:aw_galactic_vibe"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "drift_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Drift"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 6,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:dsp_chorus"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "lfo_rate_hz": {
+                    "type": "number",
+                    "minimum": 0.1,
+                    "maximum": 10,
+                    "default": 0.3162,
+                    "x-unit": "Hz",
+                    "title": "LFO Rate"
+                  },
+                  "lfo_depth_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "LFO Depth"
+                  },
+                  "delay_ms": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 32,
+                    "default": 4,
+                    "x-unit": "ms",
+                    "title": "Delay"
+                  },
+                  "feedback_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 85,
+                    "default": 21.25,
+                    "x-unit": "%",
+                    "title": "Feedback"
+                  },
+                  "stereo_width_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 75,
+                    "x-unit": "%",
+                    "title": "Stereo Width"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -12,
+                    "maximum": 6,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:dsp_decimator"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "downsample_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Downsample"
+                  },
+                  "bitcrush_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 95,
+                    "default": 23.75,
+                    "x-unit": "%",
+                    "title": "Bitcrush"
+                  },
+                  "smooth_crush": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Smooth Crush"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -24,
+                    "maximum": 6,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "const": "builtin:nos_color"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "wet_pct": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 100
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "Tape",
+                      "Tube",
+                      "Drive",
+                      "Amp",
+                      "Lo-Fi"
+                    ],
+                    "default": "Tape",
+                    "title": "Mode"
+                  },
+                  "drive_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 25,
+                    "x-unit": "%",
+                    "title": "Drive"
+                  },
+                  "tone_pct": {
+                    "type": "number",
+                    "minimum": -100,
+                    "maximum": 100,
+                    "default": 0,
+                    "x-unit": "%",
+                    "title": "Tone"
+                  },
+                  "low_cut_hz": {
+                    "type": "number",
+                    "minimum": 20,
+                    "maximum": 1000,
+                    "default": 141.4,
+                    "x-unit": "Hz",
+                    "title": "Low Cut"
+                  },
+                  "high_cut_hz": {
+                    "type": "number",
+                    "minimum": 1500,
+                    "maximum": 18000,
+                    "default": 9671,
+                    "x-unit": "Hz",
+                    "title": "High Cut"
+                  },
+                  "mix_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 50,
+                    "x-unit": "%",
+                    "title": "Mix"
+                  },
+                  "output_db": {
+                    "type": "number",
+                    "minimum": -18,
+                    "maximum": 12,
+                    "default": 0,
+                    "x-unit": "dB",
+                    "title": "Output"
+                  },
+                  "auto_level": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Auto Level"
+                  },
+                  "band_split": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Band Split"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "vocal_tune": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "wet_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 100
+        },
+        "follow_project_key": {
+          "type": "boolean"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "C",
+                "C#",
+                "D",
+                "D#",
+                "E",
+                "F",
+                "F#",
+                "G",
+                "G#",
+                "A",
+                "A#",
+                "B"
+              ],
+              "default": "C",
+              "title": "Key"
+            },
+            "scale": {
+              "type": "string",
+              "enum": [
+                "Chromatic",
+                "Major",
+                "NaturalMinor"
+              ],
+              "default": "Chromatic",
+              "title": "Scale"
+            },
+            "strength_pct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100,
+              "default": 85,
+              "x-unit": "%",
+              "title": "Strength"
+            },
+            "retune_ms": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 400,
+              "default": 45,
+              "x-unit": "ms",
+              "title": "Retune Speed"
+            },
+            "humanize_pct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100,
+              "default": 45,
+              "x-unit": "%",
+              "title": "Humanize"
+            },
+            "tolerance_ct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 50,
+              "default": 8,
+              "x-unit": "cents",
+              "title": "Tolerance"
+            },
+            "preserve_formants": {
+              "type": "boolean",
+              "default": true,
+              "title": "Preserve Formants"
+            },
+            "formant_shift_st": {
+              "type": "number",
+              "minimum": -6,
+              "maximum": 6,
+              "default": 0,
+              "x-unit": "semitones",
+              "title": "Formant Shift"
+            },
+            "engine": {
+              "type": "string",
+              "enum": [
+                "Legacy",
+                "StudioPSOLA",
+                "StudioStretch"
+              ],
+              "default": "StudioPSOLA",
+              "title": "Engine"
+            }
+          }
+        }
+      }
+    },
+    "vocal_pocket": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "Presence",
+            "Broadband"
+          ]
+        },
+        "depth_db": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "source_track_name": {
+          "type": "string",
+          "maxLength": 80
+        }
+      }
+    }
+  }
+}

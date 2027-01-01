@@ -210,26 +210,35 @@ class MainActivity : ComponentActivity() {
                         }
                 }
 
-                // The input stream follows the armed tracks' chosen device;
-                // the output follows the master-screen choice.
+                // Track-level legacy input options + Audio I/O independent input/output selectors.
                 val inputOptions = remember(devices) {
                     usbInputs.map { InputOption(InputDevice.Usb(it.name), it.name) } +
                         InputOption(InputDevice.Mic, "Phone mic")
                 }
-                // Wired and Bluetooth are monitoring paths like any other, so
-                // every connected playback endpoint is listed, not only the
-                // interfaces.
-                val outputOptions = remember(endpoints.outputs) {
-                    endpoints.outputs.map { DeviceOption(it.key, it.name) }
+                val inputRouteOptions = remember(endpoints.inputs) {
+                    endpoints.inputs.map { ep ->
+                        val spec = buildList {
+                            if (ep.channelCounts.isNotEmpty()) add("${ep.channelCounts.max()} ch")
+                            if (ep.sampleRates.isNotEmpty()) add("${ep.sampleRates.max() / 1000}k")
+                        }.joinToString(" · ")
+                        DeviceOption(ep.key, ep.label, detail = spec, deviceId = ep.id, ambiguous = ep.ambiguous)
+                    }
                 }
-                LaunchedEffect(controller, inputOptions, outputOptions) {
+                // Wired and Bluetooth stereo media are first-class playback paths alongside USB and speaker.
+                val outputOptions = remember(endpoints.outputs) {
+                    endpoints.outputs.map { ep ->
+                        val spec = if (ep.sampleRates.isNotEmpty()) "${ep.sampleRates.max() / 1000}k" else ""
+                        DeviceOption(ep.key, ep.label, detail = spec, deviceId = ep.id, ambiguous = ep.ambiguous)
+                    }
+                }
+                LaunchedEffect(controller, inputOptions, inputRouteOptions, outputOptions) {
                     controller?.inputOptions = inputOptions
+                    controller?.inputRouteOptions = inputRouteOptions
                     controller?.outputOptions = outputOptions
                 }
 
-                // A track's saved device resolves against what is actually
-                // connected; AnyUsb takes the first interface.
-                fun resolve(dev: InputDevice): InputDevice? = when (dev) {
+                // Track-level fallback when Recording Input is on System Default ("").
+                fun resolveTrackInput(dev: InputDevice): InputDevice? = when (dev) {
                     InputDevice.Mic -> InputDevice.Mic
                     InputDevice.AnyUsb, is InputDevice.Usb -> usbInputs.firstOrNull {
                         dev == InputDevice.AnyUsb || dev == InputDevice.Usb(it.name)
@@ -237,45 +246,114 @@ class MainActivity : ComponentActivity() {
                     InputDevice.None -> null
                 }
 
-                val chosenInput = controller?.let { c ->
-                    c.song.tracks
-                        .filter { it.armed && it.inputDevice != InputDevice.None && it.inputMode != 0 }
-                        .firstNotNullOfOrNull { resolve(it.inputDevice) }
-                } ?: usbInputs.firstOrNull()?.let { InputDevice.Usb(it.name) } ?: InputDevice.Mic
+                val inPref = controller?.inputRoute ?: ""
+                val (matchedInputEp, inAmbiguous) = matchEndpointByKey(inPref, endpoints.inputs) { it.key }
+                val inputMissing = inPref.isNotEmpty() && matchedInputEp == null
 
-                // The saved route resolves against what is connected; AUTO
-                // takes the first in preference order (interface, wired,
-                // Bluetooth, then the speaker). A route that has gone away
-                // falls back to AUTO rather than to the speaker.
-                val outPref = controller?.outputDevice ?: ""
-                val outDevice = endpoints.outputs.firstOrNull { it.key == outPref }
-                    ?: endpoints.outputs.firstOrNull()
-
-                fun reopenStreams(c: SongController) {
-                    val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
-                    // Explicit ids only: Android routes "default" to whatever
-                    // USB device is attached, which is what a user picking
-                    // their headphones means to override.
-                    val outId = outDevice?.id ?: builtinSpeakerId(am)
-                    val inId = if (chosenInput == InputDevice.Mic) builtinMicId(am)
-                    else usbInputs.first { InputDevice.Usb(it.name) == chosenInput }.id
-                    c.openStreams(inId, outId, chosenInput, outDevice?.key ?: "phone")
+                val defaultInputEp = remember(endpoints.inputs, controller?.song?.tracks) {
+                    val trackPreferred = controller?.let { c ->
+                        c.song.tracks
+                            .filter { it.armed && it.inputDevice != InputDevice.None && it.inputMode != 0 }
+                            .firstNotNullOfOrNull { resolveTrackInput(it.inputDevice) }
+                    }
+                    when (trackPreferred) {
+                        InputDevice.Mic -> endpoints.inputs.firstOrNull { it.kind == InputKind.BuiltinMic }
+                        is InputDevice.Usb -> endpoints.inputs.firstOrNull { it.kind == InputKind.Usb && it.name == trackPreferred.name }
+                        else -> null
+                    }
+                        ?: endpoints.inputs.firstOrNull { it.kind == InputKind.Usb }
+                        ?: endpoints.inputs.firstOrNull { it.kind == InputKind.Wired }
+                        ?: endpoints.inputs.firstOrNull { it.kind == InputKind.BuiltinMic }
                 }
-                val deviceIds = remember(devices) { devices.map { it.id } }
+                val resolvedInputEp = if (inPref.isNotEmpty()) matchedInputEp else defaultInputEp
+
+                val outPref = controller?.outputDevice ?: ""
+                val (matchedOutEp, outAmbiguous) = matchEndpointByKey(outPref, endpoints.outputs) { it.key }
+                val outputMissing = outPref.isNotEmpty() && matchedOutEp == null
+                val resolvedOutEp = matchedOutEp ?: endpoints.outputs.firstOrNull()
+
+                fun reopenStreams(c: SongController, fromDisconnect: Boolean = false) {
+                    val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                    val fallingBackToSpeaker = resolvedOutEp?.kind == OutputKind.Speaker
+                    if (fromDisconnect || c.status.recording || c.status.recPending) {
+                        c.handleDeviceDisconnect(fallbackToSpeaker = fallingBackToSpeaker)
+                    }
+                    val outId = if (outPref.isEmpty() && resolvedOutEp == null) 0
+                    else (resolvedOutEp?.id ?: builtinSpeakerId(am))
+                    val outKey = resolvedOutEp?.key ?: "phone"
+
+                    val inId = when {
+                        inputMissing -> 0 // NEVER silently fall back to phone/BT mic when explicit USB/wired input is missing!
+                        resolvedInputEp != null -> resolvedInputEp.id
+                        else -> builtinMicId(am)
+                    }
+                    val inKey = resolvedInputEp?.key ?: if (inputMissing) "" else "mic"
+                    val chosenInputDevice: InputDevice = when {
+                        inputMissing -> InputDevice.None
+                        resolvedInputEp?.kind == InputKind.Usb -> InputDevice.Usb(resolvedInputEp.name)
+                        resolvedInputEp?.kind == InputKind.BuiltinMic -> InputDevice.Mic
+                        resolvedInputEp != null -> InputDevice.Usb(resolvedInputEp.name)
+                        else -> InputDevice.Mic
+                    }
+
+                    val reqInLabel = when {
+                        inPref.isEmpty() -> "System Default"
+                        matchedInputEp != null -> matchedInputEp.label
+                        else -> inPref.substringAfter(':').substringBefore('#').ifBlank { inPref }
+                    }
+                    val reqOutLabel = when {
+                        outPref.isEmpty() -> "System Default"
+                        matchedOutEp != null -> matchedOutEp.label
+                        else -> outPref.substringAfter(':').substringBefore('#').ifBlank { outPref }
+                    }
+                    val resolveLabel: (Int, Boolean) -> String = { id, isIn ->
+                        if (id <= 0) "Not open"
+                        else if (isIn) endpoints.inputs.find { it.id == id }?.label ?: "Input #$id"
+                        else endpoints.outputs.find { it.id == id }?.label ?: "Output #$id"
+                    }
+
+                    c.openStreams(
+                        inputDeviceId = inId,
+                        outputDeviceId = outId,
+                        input = chosenInputDevice,
+                        outputRoute = outKey,
+                        inputRouteKey = inKey,
+                        requestedInputKey = inPref,
+                        requestedInputLabel = reqInLabel,
+                        requestedOutputKey = outPref,
+                        requestedOutputLabel = reqOutLabel,
+                        missingInput = inputMissing,
+                        missingOutput = outputMissing,
+                        inputAmbiguous = inAmbiguous,
+                        outputAmbiguous = outAmbiguous,
+                        resolveDeviceLabel = resolveLabel,
+                    )
+                }
+
+                val endpointSignature = remember(endpoints) {
+                    endpoints.inputs.map { it.id to it.key } to endpoints.outputs.map { it.id to it.key }
+                }
                 LaunchedEffect(
-                    controller, chosenInput, outDevice?.id, hasMic, deviceIds, foregroundEpoch,
+                    controller,
+                    inPref,
+                    outPref,
+                    resolvedInputEp?.id,
+                    resolvedOutEp?.id,
+                    hasMic,
+                    endpointSignature,
+                    foregroundEpoch,
+                    controller?.routeReopenTick,
                 ) {
                     val c = controller ?: return@LaunchedEffect
                     if (!hasMic) {
                         permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         return@LaunchedEffect
                     }
-                    reopenStreams(c)
-                    // A yanked cable flags deviceLost; reopen on the devices we
-                    // still have. Watched as a flow, not as a composition read:
-                    // this is the nav root, and it must not re-execute per poll.
+                    reopenStreams(c, fromDisconnect = false)
+                    // A yanked cable or BT disconnect flags deviceLost; protect the take first,
+                    // avoid speaker blast, and reopen cleanly on surviving/reconnected devices.
                     snapshotFlow { c.status.deviceLost }.collect { lost ->
-                        if (lost) reopenStreams(c)
+                        if (lost) reopenStreams(c, fromDisconnect = true)
                     }
                 }
                 LaunchedEffect(controller?.lastExport) {

@@ -432,12 +432,24 @@ private fun EffectCard(controller: SongController, ui: SongUi, trackId: Int, ind
             enabled = index < track.effects.lastIndex,
         ) { controller.moveEffect(trackId, index, 1) }
         androidx.compose.foundation.layout.Box {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
             Tool(R.drawable.lc_ellipsis, "Effect menu", ink = Colors.dim, size = 20.dp) { more = true }
             androidx.compose.material3.DropdownMenu(more, { more = false }, containerColor = Colors.panel) {
                 androidx.compose.material3.DropdownMenuItem(text = { Text("Open window", style = BodyStyle) }, onClick = {
                     more = false
                     if (plugin != null) ui.windows.open(OpenFx(trackId, index, effect.pluginId))
                 })
+                if (effect.pluginId != TUNE && org.paw.app.model.NosFxCatalog.byId.containsKey(effect.pluginId)) {
+                    androidx.compose.material3.DropdownMenuItem(text = { Text("Copy FX JSON", style = BodyStyle) }, onClick = {
+                        more = false
+                        val json = controller.exportTrackNosFx(trackId, singleSlotIndex = index)
+                        if (json != null) {
+                            val ok = copyTextToClipboard(ctx, "NôS Studio FX", json)
+                            val label = plugin?.let { effectName(it.name) } ?: effect.pluginId
+                            controller.message = if (ok) "Copied $label as NOSFX JSON" else "Clipboard unavailable"
+                        }
+                    })
+                }
                 androidx.compose.material3.DropdownMenuItem(text = { Text("Remove", style = BodyStyle.copy(color = Colors.red)) }, onClick = {
                     more = false
                     controller.removeEffect(trackId, index)

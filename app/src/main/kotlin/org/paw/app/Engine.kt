@@ -24,6 +24,7 @@ object Engine {
         outputDeviceId: Int,
         sampleRate: Int,
         builtinMic: Boolean,
+        preferMediaOutput: Boolean,
     ): String
 
     external fun closeStreams()
@@ -34,6 +35,13 @@ object Engine {
      * rig never measured, Bluetooth above all.
      */
     external fun routeLatencyFrames(): Int
+
+    /**
+     * Live diagnostics for the open streams:
+     * [outDevId, inDevId, outRate, outHwRate, inRate, inHwRate, outBurst, inBurst,
+     *  outLatMs, inLatMs, totalLatMs, driftPpm]. Unavailable latencies are -1.
+     */
+    external fun routeDiagnostics(): FloatArray
 
     /** Linear input gain (monitoring, meters, and recorded samples; 1.0 = bit-perfect). */
     external fun setInputGain(gain: Float)
@@ -432,7 +440,8 @@ const val ST_ACTIVE_VOICES = 17
 const val ST_MIDI_DROPPED = 18
 const val ST_CALLBACK_US = 19
 const val ST_XRUNS = 20
-const val ENGINE_STATE_SLOTS = 21
+const val ST_OUT_DEVICE_ID = 21
+const val ENGINE_STATE_SLOTS = 22
 
 // What toggleRecordSession() did; mirrors AudioEngine.h's kRecToggle* codes.
 const val REC_TOGGLE_ERROR = 0
@@ -464,6 +473,7 @@ data class EngineStatus(
     val inputOpen: Boolean = false,
     val inChannels: Int = 0,
     val inDeviceId: Int = 0,
+    val outDeviceId: Int = 0,
     val deviceLost: Boolean = false,
     val recording: Boolean = false,
     val recPending: Boolean = false,

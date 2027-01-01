@@ -347,6 +347,7 @@ class SongController(
 
     /** Connected input/output endpoints, refreshed by the activity. */
     var inputOptions: List<InputOption> by mutableStateOf(emptyList())
+    var inputRouteOptions: List<DeviceOption> by mutableStateOf(emptyList())
     var outputOptions: List<DeviceOption> by mutableStateOf(emptyList())
 
     /** The input stream that is actually open. */
@@ -354,19 +355,104 @@ class SongController(
         private set
     val inputIsUsb: Boolean get() = currentInput.isUsb
 
-    /** Output route preference: "" = auto, else an OutputDevice key. */
+    /** Independent Recording Input preference: "" = System Default, else stable InputEndpoint.key. */
+    private var _inputRoute: String by PrefState(prefs.inputDevice) { prefs.inputDevice = it }
+    val inputRoute: String get() = _inputRoute
+
+    /** Output route preference: "" = System Default, else an OutputDevice key. */
     var outputDevice: String by PrefState(prefs.outputDevice) { prefs.outputDevice = it }
         private set
 
-    /**
-     * The route the open output stream actually landed on. AUTO resolves to a
-     * concrete one, and latency compensation is per route.
-     */
+    /** Concrete resolved input & output route keys currently active. */
+    var activeInputRoute: String by mutableStateOf("")
+        private set
     var activeOutputRoute: String by mutableStateOf("")
         private set
 
+    /** Requested-vs-actual route verification and live timing diagnostics. */
+    var routeState: RouteDiagnosticsSnapshot by mutableStateOf(RouteDiagnosticsSnapshot())
+        private set
+
+    /** Incremented when the user taps Retry Route so MainActivity reopens streams cleanly. */
+    var routeReopenTick: Int by mutableStateOf(0)
+        private set
+
+    /** Track (trackId, clipId) pairs from the most recent recording pass for reversible alignment nudge. */
+    var lastRecordedClips: List<Pair<Int, Int>> by mutableStateOf(emptyList())
+        private set
+    var lastRecordedAppliedOffsetMs: Float by mutableFloatStateOf(0f)
+        private set
+    var lastRecordedPairKey: String by mutableStateOf("")
+        private set
+
+    /** Bumped on manual offset edits so Audio I/O recomposes immediately. */
+    var manualOffsetVersion: Int by mutableStateOf(0)
+        private set
+
+    private var deviceLabelResolver: (Int, Boolean) -> String = { id, isInput ->
+        val list = if (isInput) inputRouteOptions else outputOptions
+        list.find { it.deviceId == id && id != 0 }?.label
+            ?: if (id == 0) "Not open" else "Device #$id"
+    }
+
+    fun setInputRoute(key: String) {
+        _inputRoute = key
+    }
+
     fun setOutputRoute(key: String) {
         outputDevice = key
+    }
+
+    fun retryAudioRoute() {
+        routeReopenTick++
+    }
+
+    fun currentRoutePairKey(): String =
+        routePairKey(activeInputRoute.ifEmpty { inputRoute }, activeOutputRoute.ifEmpty { outputDevice })
+
+    fun manualOffsetMsForCurrentRoute(): Float {
+        manualOffsetVersion // read to observe changes in Compose
+        return prefs.manualOffsetMs(currentRoutePairKey())
+    }
+
+    fun setManualOffsetMsForCurrentRoute(ms: Float) {
+        val pair = currentRoutePairKey()
+        prefs.setManualOffsetMs(pair, ms)
+        manualOffsetVersion++
+        refreshRouteDiagnostics()
+    }
+
+    fun resetManualOffsetForCurrentRoute() {
+        setManualOffsetMsForCurrentRoute(0f)
+    }
+
+    /**
+     * Non-destructively shifts the most recently recorded take clip(s) on the timeline
+     * by [deltaMs] (negative = earlier, positive = later) as one undoable edit.
+     * Original WAV samples are preserved untouched.
+     */
+    fun applyOffsetDeltaToLastTake(deltaMs: Float): Boolean {
+        if (lastRecordedClips.isEmpty() || kotlin.math.abs(deltaMs) < 0.05f) return false
+        val deltaFrames = kotlin.math.round(deltaMs * song.sampleRate / 1000.0).toLong()
+        if (deltaFrames == 0L) return false
+        var next = song
+        val touched = mutableListOf<Track>()
+        for ((tid, cid) in lastRecordedClips) {
+            val tr = next.track(tid) ?: continue
+            val clip = tr.clips.find { it.id == cid } ?: continue
+            val newStart = (clip.start + deltaFrames).coerceAtLeast(0L)
+            if (newStart == clip.start) continue
+            val updated = tr.copy(clips = tr.clips.map { if (it.id == cid) it.copy(start = newStart) else it })
+            next = next.withTrack(updated)
+            touched += updated
+        }
+        if (touched.isEmpty()) return false
+        pushUndo()
+        commit(next)
+        for (t in touched) syncClips(t)
+        lastRecordedAppliedOffsetMs += deltaMs
+        message = "Shifted last take %+.1f ms (original audio preserved)".format(deltaMs)
+        return true
     }
 
     // ---- per-song settings ----
@@ -554,18 +640,24 @@ class SongController(
         )
     }
 
-    fun deviceMatches(track: Track): Boolean = track.inputMode != INPUT_NONE &&
-        when (val device = track.inputDevice) {
+    fun deviceMatches(track: Track): Boolean {
+        if (track.inputMode == INPUT_NONE) return false
+        if (inputRoute.isNotEmpty()) {
+            return routeState.inputStatus != RouteMatchStatus.Missing &&
+                currentInput != InputDevice.None
+        }
+        return when (val device = track.inputDevice) {
             InputDevice.None -> false
             InputDevice.Mic -> currentInput == InputDevice.Mic
             InputDevice.AnyUsb -> currentInput is InputDevice.Usb
             is InputDevice.Usb -> currentInput == device
         }
+    }
 
     /** The channel mode the engine should use for this track right now. */
     fun effectiveMode(track: Track): Int = when {
         !deviceMatches(track) -> INPUT_NONE
-        track.inputDevice == InputDevice.Mic -> INPUT_CH1  // mic is one mono stream
+        currentInput == InputDevice.Mic || status.inChannels == 1 -> INPUT_CH1  // mono stream
         else -> track.inputMode
     }
 
@@ -675,7 +767,7 @@ class SongController(
      *  ended (punch-out, stop, or the interface unplugged mid-song): the record
      *  thread finalizes it and parks the result, and this tick places it on the
      *  timeline. Teardown drains the same result through stop(). */
-    private fun pollEngine() {
+    internal fun pollEngine() {
         Engine.engineState(stateBuf)
         lastEnginePollNs = System.nanoTime()
         if (stateBuf[ST_REC_RESULT_READY] != 0L) placeRecordedTakes()
@@ -689,6 +781,7 @@ class SongController(
             inputOpen = stateBuf[ST_INPUT_OPEN] != 0L,
             inChannels = stateBuf[ST_IN_CHANNELS].toInt(),
             inDeviceId = stateBuf[ST_IN_DEVICE_ID].toInt(),
+            outDeviceId = stateBuf[ST_OUT_DEVICE_ID].toInt(),
             deviceLost = stateBuf[ST_DEVICE_LOST] != 0L,
             recording = stateBuf[ST_RECORDING] != 0L,
             recPending = stateBuf[ST_REC_PENDING] != 0L,
@@ -705,7 +798,15 @@ class SongController(
         if (status.missingTakes == 0L && next.missingTakes > 0L) {
             message = "${next.missingTakes} recording(s) missing on disk"
         }
+        val prevStatus = status
         if (next != status) status = next
+        if ((prevStatus.transport == TRANSPORT_STOPPED && next.transport != TRANSPORT_STOPPED) ||
+            prevStatus.inDeviceId != next.inDeviceId ||
+            prevStatus.outDeviceId != next.outDeviceId ||
+            (!prevStatus.recording && next.recording)
+        ) {
+            refreshRouteDiagnostics()
+        }
         tickLiveAutomation(next.transport)
         if (midiRecording && next.transport != TRANSPORT_STOPPED) {
             val (wrappedSong, wrappedChanged) = midiRecorder.commitLoopPassIfWrapped(
@@ -793,24 +894,208 @@ class SongController(
         }
     }
 
+    /**
+     * Protects any in-progress recording before closing/reopening streams on
+     * USB/Bluetooth disconnect, stops playback to prevent unexpected speaker blast,
+     * and disables software monitoring if output falls back to phone speaker.
+     */
+    fun handleDeviceDisconnect(fallbackToSpeaker: Boolean = false) {
+        val wasRecording = status.recording || status.recPending
+        if (wasRecording) {
+            if (Engine.finishRecordSync(false)) placeRecordedTakes()
+        }
+        if (midiRecording) finishMidiRecordingPass()
+        Engine.transportStopAll()
+        if (fallbackToSpeaker) {
+            var next = song
+            var changed = false
+            for (t in next.tracks) {
+                if (t.monitor) {
+                    next = next.withTrack(t.copy(monitor = false))
+                    changed = true
+                }
+            }
+            if (changed) {
+                song = next
+                saveFlow.value = next
+                for (t in next.tracks) syncParams(t)
+            }
+        }
+        if (wasRecording) {
+            message = "Audio device disconnected — recorded take saved"
+        }
+    }
+
     fun openStreams(
         inputDeviceId: Int,
         outputDeviceId: Int,
         input: InputDevice,
         outputRoute: String,
+        inputRouteKey: String = "",
+        requestedInputKey: String = inputRoute,
+        requestedInputLabel: String = if (requestedInputKey.isEmpty()) "System Default" else requestedInputKey,
+        requestedOutputKey: String = outputDevice,
+        requestedOutputLabel: String = if (requestedOutputKey.isEmpty()) "System Default" else requestedOutputKey,
+        missingInput: Boolean = false,
+        missingOutput: Boolean = false,
+        inputAmbiguous: Boolean = false,
+        outputAmbiguous: Boolean = false,
+        resolveDeviceLabel: ((Int, Boolean) -> String)? = null,
     ) {
+        if (resolveDeviceLabel != null) deviceLabelResolver = resolveDeviceLabel
         val isMic = input == InputDevice.Mic
-        val err = Engine.openStreams(inputDeviceId, outputDeviceId, SAMPLE_RATE, isMic)
+        val preferMediaOutput = isBluetoothOutputKey(outputRoute)
+        val effectiveInputId = if (missingInput) 0 else inputDeviceId
+        val err = Engine.openStreams(effectiveInputId, outputDeviceId, SAMPLE_RATE, isMic, preferMediaOutput)
         if (err.isNotEmpty()) {
             message = err
+            routeState = routeState.copy(
+                requestedInputKey = requestedInputKey,
+                requestedInputLabel = requestedInputLabel,
+                requestedInputDeviceId = effectiveInputId,
+                requestedOutputKey = requestedOutputKey,
+                requestedOutputLabel = requestedOutputLabel,
+                requestedOutputDeviceId = outputDeviceId,
+                inputStatus = if (missingInput) RouteMatchStatus.Missing else RouteMatchStatus.Inactive,
+                outputStatus = if (missingOutput) RouteMatchStatus.Missing else RouteMatchStatus.Inactive,
+                inputAmbiguous = inputAmbiguous,
+                outputAmbiguous = outputAmbiguous,
+                lastError = err,
+            )
             return
         }
+        activeInputRoute = if (missingInput) "" else inputRouteKey
         activeOutputRoute = outputRoute
-        Engine.setInputGain(if (isMic) 10f.pow(micBoostDb / 20f) else 1f)
+        Engine.setInputGain(if (isMic && !missingInput) 10f.pow(micBoostDb / 20f) else 1f)
         syncRecordMonitorBalance()
-        currentInput = input
+        currentInput = if (missingInput) InputDevice.None else input
+
+        // USB capture + Bluetooth stereo output, or phone speaker output: keep software
+        // monitoring OFF by default to prevent echo/feedback (remains switchable manually).
+        val autoDisableMonitor =
+            (!missingInput && isUsbInputKey(inputRouteKey) && isBluetoothOutputKey(outputRoute)) ||
+                outputRoute == "speaker" || outputRoute == "phone"
+        if (autoDisableMonitor) {
+            var next = song
+            var turnedOff = false
+            for (t in next.tracks) {
+                if (t.armed && t.monitor) {
+                    next = next.withTrack(t.copy(monitor = false))
+                    turnedOff = true
+                }
+            }
+            if (turnedOff) {
+                song = next
+                saveFlow.value = next
+                message = if (isBluetoothOutputKey(outputRoute)) {
+                    "Software monitoring turned off for Bluetooth stereo playback"
+                } else {
+                    "Software monitoring turned off for phone speaker output"
+                }
+            }
+        }
+
         // Effective input modes depend on the open device; resync them all.
         for (t in song.tracks) syncParams(t)
+
+        routeState = routeState.copy(
+            requestedInputKey = requestedInputKey,
+            requestedInputLabel = requestedInputLabel,
+            requestedInputDeviceId = effectiveInputId,
+            requestedOutputKey = requestedOutputKey,
+            requestedOutputLabel = requestedOutputLabel,
+            requestedOutputDeviceId = outputDeviceId,
+            inputStatus = if (missingInput) RouteMatchStatus.Missing else RouteMatchStatus.Pending,
+            outputStatus = if (missingOutput) RouteMatchStatus.Missing else RouteMatchStatus.Pending,
+            inputAmbiguous = inputAmbiguous,
+            outputAmbiguous = outputAmbiguous,
+            lastError = "",
+        )
+        refreshRouteDiagnostics()
+    }
+
+    /**
+     * Queries the engine for actual opened device IDs, sample rates, burst sizes,
+     * stream-reported latency, and drift. Never reports Verified solely because a
+     * preference call succeeded: verifies actual IDs against requested IDs and
+     * marks stopped streams as Pending until playback or recording runs.
+     */
+    fun refreshRouteDiagnostics() {
+        val diag = Engine.routeDiagnostics()
+        if (diag.size < 12) return
+        val actualOutId = diag[0].toInt()
+        val actualInId = diag[1].toInt()
+        val outRate = diag[2].toInt().coerceAtLeast(0)
+        val outHwRate = diag[3].toInt().coerceAtLeast(0)
+        val inRate = diag[4].toInt().coerceAtLeast(0)
+        val inHwRate = diag[5].toInt().coerceAtLeast(0)
+        val outBurst = diag[6].toInt().coerceAtLeast(0)
+        val inBurst = diag[7].toInt().coerceAtLeast(0)
+        val outLatMs = diag[8]
+        val inLatMs = diag[9]
+        val totalLatMs = diag[10]
+        val driftPpm = diag[11]
+
+        val activeRolling = status.transport != TRANSPORT_STOPPED || status.recording
+        val cur = routeState
+        val inStatus = when {
+            cur.inputStatus == RouteMatchStatus.Missing -> RouteMatchStatus.Missing
+            actualInId <= 0 -> RouteMatchStatus.Inactive
+            cur.requestedInputDeviceId > 0 && actualInId != cur.requestedInputDeviceId -> RouteMatchStatus.Mismatch
+            !activeRolling -> RouteMatchStatus.Pending
+            else -> RouteMatchStatus.Verified
+        }
+        val outStatus = when {
+            cur.outputStatus == RouteMatchStatus.Missing -> RouteMatchStatus.Missing
+            actualOutId <= 0 -> RouteMatchStatus.Inactive
+            cur.requestedOutputDeviceId > 0 && actualOutId != cur.requestedOutputDeviceId -> RouteMatchStatus.Mismatch
+            !activeRolling -> RouteMatchStatus.Pending
+            else -> RouteMatchStatus.Verified
+        }
+
+        val reportedFrames = if (totalLatMs > 0f && outRate > 0) {
+            kotlin.math.round(totalLatMs * outRate / 1000.0).toInt()
+        } else {
+            Engine.routeLatencyFrames()
+        }
+        if (reportedFrames > 0 && activeOutputRoute.isNotEmpty()) {
+            Latency.learn(context, activeOutputRoute, reportedFrames, activeInputRoute)
+        }
+        val plan = Latency.plan(
+            context = context,
+            inputKey = activeInputRoute.ifEmpty { inputRoute },
+            outputKey = activeOutputRoute.ifEmpty { outputDevice },
+            reportedFrames = reportedFrames,
+            sampleRate = if (outRate > 0) outRate else song.sampleRate,
+        )
+
+        val activeInLabel = if (actualInId > 0) deviceLabelResolver(actualInId, true) else "Not open"
+        val activeOutLabel = if (actualOutId > 0) deviceLabelResolver(actualOutId, false) else "Not open"
+        routeState = cur.copy(
+            activeInputDeviceId = actualInId,
+            activeInputLabel = activeInLabel,
+            activeOutputDeviceId = actualOutId,
+            activeOutputLabel = activeOutLabel,
+            inputStatus = inStatus,
+            outputStatus = outStatus,
+            outSampleRate = outRate,
+            outHwSampleRate = outHwRate,
+            inSampleRate = inRate,
+            inHwSampleRate = inHwRate,
+            outBurstFrames = outBurst,
+            inBurstFrames = inBurst,
+            measuredOutMs = outLatMs,
+            measuredInMs = inLatMs,
+            measuredTotalMs = totalLatMs,
+            driftPpm = driftPpm,
+            alignment = plan,
+        )
+
+        if (inStatus == RouteMatchStatus.Verified && outStatus == RouteMatchStatus.Verified &&
+            (activeInputRoute.isNotEmpty() || activeOutputRoute.isNotEmpty())
+        ) {
+            prefs.rememberVerifiedRoutePair(activeInputRoute, activeOutputRoute)
+        }
     }
 
     // ---- engine sync ----
@@ -1332,6 +1617,10 @@ class SongController(
                 }
                 return
             }
+            if (routeState.inputStatus == RouteMatchStatus.Missing) {
+                message = "Selected input “${routeState.requestedInputLabel}” is disconnected. Reconnect it or choose a fallback in Audio I/O."
+                return
+            }
             if (armedAudio.none { effectiveMode(it) != INPUT_NONE }) {
                 message = "Armed track's input device isn't connected"
                 return
@@ -1354,6 +1643,7 @@ class SongController(
             if (midiRecording) finishMidiRecordingPass()
             message = Engine.lastRecordError()
         } else if (result == REC_TOGGLE_STARTED) {
+            refreshRouteDiagnostics()
             midiHost.clock.onTransportStart(playheadFrame == 0L)
         }
     }
@@ -1381,14 +1671,22 @@ class SongController(
         }
         if (dropped > 0) message = "Recording dropped $dropped frames"
 
-        // The route's own report, not one global constant: a take monitored
-        // over Bluetooth arrives hundreds of ms late, not the interface's ten.
+        // Per-pair latency + user reversible manual offset (measured stream timing preferred,
+        // never double-counting Bluetooth delay).
         val reported = Engine.routeLatencyFrames()
-        Latency.learn(context, activeOutputRoute, reported)
-        val latency = Latency.frames(context, activeOutputRoute, reported)
+        Latency.learn(context, activeOutputRoute, reported, activeInputRoute)
+        val plan = Latency.plan(
+            context = context,
+            inputKey = activeInputRoute.ifEmpty { inputRoute },
+            outputKey = activeOutputRoute.ifEmpty { outputDevice },
+            reportedFrames = reported,
+            sampleRate = song.sampleRate,
+        )
+        val latency = plan.totalLeftShiftFrames
         val before = song
         var s = song
         val touched = mutableListOf<Track>()
+        val placedClips = mutableListOf<Pair<Int, Int>>()
         for (i in 0 until minOf(count, paths.size)) {
             val trackId = result[RR_TAKES + 2 * i].toInt()
             val frames = result[RR_TAKES + 2 * i + 1]
@@ -1425,6 +1723,7 @@ class SongController(
                 takeOrigins = s.takeOrigins + (clip.take to clip.start),
             )
             touched += updated
+            placedClips += (trackId to clip.id)
         }
         // One recording pass across all armed tracks is one undoable edit.
         // A cancelled count-in or failed capture leaves prior material intact.
@@ -1432,7 +1731,11 @@ class SongController(
             markRemovedTakesReclaimable(before, s)
             pushUndo(before)
             commit(s, *touched.toTypedArray())
+            lastRecordedClips = placedClips
+            lastRecordedAppliedOffsetMs = plan.manualOffsetMs
+            lastRecordedPairKey = plan.pairKey
         }
+        refreshRouteDiagnostics()
         // Starting the take turned the engine loop off (capture is linear).
         syncLoop()
     }
@@ -1989,6 +2292,245 @@ class SongController(
         pushUndo()
         commit(song.withTrack(updated))
         syncChain(updated)
+        return true
+    }
+
+    /** Preview summary computed before modifying a track from a validated NOSFX document. */
+    internal data class NosFxImportPreview(
+        val trackId: Int,
+        val trackName: String,
+        val presetName: String,
+        val mode: org.paw.app.model.NosFxApplyMode,
+        val resultingChain: List<Effect>,
+        val incomingEffects: List<org.paw.app.model.NosFxEffectEntry>,
+        val tuneSummary: String,
+        val pocketSummary: String,
+        val pocketSourceId: Int,
+        val pocketDepthSigned: Int,
+        val pocketWillUpdate: Boolean,
+        val followKeyResult: Boolean,
+        val orphanedAutomation: List<String>,
+        val warnings: List<String>,
+        val blockingError: String? = null,
+    ) {
+        val canApply: Boolean get() = blockingError == null
+    }
+
+    /** Serializes the given track's FX chain (or single slot) to NOSFX v1 JSON text. */
+    fun exportTrackNosFx(
+        trackId: Int,
+        includeVocalTune: Boolean = false,
+        includeVocalPocket: Boolean = false,
+        singleSlotIndex: Int? = null,
+    ): String? {
+        val track = song.track(trackId) ?: return null
+        val singleName = singleSlotIndex?.let { idx ->
+            track.effects.getOrNull(idx)?.let { fx ->
+                org.paw.app.model.NosFxCatalog.byId[fx.pluginId]?.name ?: fx.pluginId
+            }
+        }
+        return org.paw.app.model.NosFxCodec.exportTrack(
+            track = track,
+            song = song,
+            presetName = singleName ?: track.name,
+            includeVocalTune = includeVocalTune,
+            includeVocalPocket = includeVocalPocket,
+            singleSlotIndex = singleSlotIndex,
+        )
+    }
+
+    /** Computes a non-mutating preview of applying a validated NOSFX document to [trackId]. */
+    internal fun previewNosFxImport(
+        trackId: Int,
+        doc: org.paw.app.model.NosFxDocument,
+        mode: org.paw.app.model.NosFxApplyMode,
+    ): NosFxImportPreview {
+        val track = song.track(trackId)
+            ?: return NosFxImportPreview(
+                trackId, "Track", doc.name, mode, emptyList(), doc.effects,
+                "Unchanged", "Unchanged", 0, 0, false, false, emptyList(), emptyList(),
+                blockingError = "Target track no longer exists.",
+            )
+        val warnings = mutableListOf<String>()
+        var blocking: String? = null
+
+        val existingTune = track.effects.firstOrNull { it.pluginId == TUNE }
+        val existingNonTune = track.effects.filterNot { it.pluginId == TUNE }
+        val incomingEffects = doc.effects.map { it.effect.copy(values = it.effect.values.toList()) }
+
+        // Resolve Vocal Tune section (omitted => unchanged).
+        var nextTune: Effect? = existingTune
+        var nextFollowKey = track.followKey
+        val tuneSummary = when (val tuneSec = doc.vocalTune) {
+            null -> if (existingTune != null) "Kept unchanged" else "Not included"
+            else -> {
+                if (track.id == MASTER_TRACK_ID || track.kind != TRACK_AUDIO) {
+                    blocking = "Vocal Tune can only be imported onto an audio track (not Master or Instrument)."
+                    "Incompatible with this track"
+                } else {
+                    nextTune = Effect(
+                        pluginId = TUNE,
+                        values = tuneSec.values.toList(),
+                        bypass = !tuneSec.enabled,
+                        mix = (tuneSec.wetPct / 100f).coerceIn(0f, 1f),
+                    )
+                    nextFollowKey = tuneSec.followProjectKey ?: false
+                    val keyName = org.paw.app.model.NosFxCatalog.tuneKeys.getOrElse(tuneSec.values.getOrElse(0) { 0f }.toInt()) { "C" }
+                    val scaleName = org.paw.app.model.NosFxCatalog.tuneScales.getOrElse(tuneSec.values.getOrElse(1) { 0f }.toInt()) { "Chromatic" }
+                    val stateLabel = if (tuneSec.enabled) "Active" else "Bypassed"
+                    val defNote = if (tuneSec.defaultedParams.isNotEmpty()) " (${tuneSec.defaultedParams.size} defaults)" else ""
+                    "$stateLabel · $keyName $scaleName$defNote"
+                }
+            }
+        }
+
+        // Compose resulting non-tune chain for Replace vs Append.
+        val combinedNonTune = when (mode) {
+            org.paw.app.model.NosFxApplyMode.Replace,
+            org.paw.app.model.NosFxApplyMode.SavePreset -> incomingEffects
+            org.paw.app.model.NosFxApplyMode.Append -> existingNonTune + incomingEffects
+        }
+        if (combinedNonTune.size > org.paw.app.model.NOSFX_MAX_EFFECTS) {
+            blocking = "Resulting chain has ${combinedNonTune.size} effects (maximum is ${org.paw.app.model.NOSFX_MAX_EFFECTS})."
+        }
+        val resultingChain = buildList {
+            if (nextTune != null) add(nextTune)
+            addAll(combinedNonTune)
+        }
+        if (blocking == null && !org.paw.app.model.compatibleChain(resultingChain, catalog)) {
+            blocking = "One or more effects are not available in the audio engine."
+        }
+
+        // Resolve Vocal Pocket section (never guess missing/ambiguous sidechain track).
+        var nextPocketSource = track.pocketSource
+        var nextPocketDepth = track.pocketDepth
+        var pocketWillUpdate = false
+        val pocketSummary = when (val pocketSec = doc.vocalPocket) {
+            null -> "Unchanged"
+            else -> {
+                if (!pocketSec.enabled) {
+                    nextPocketSource = 0
+                    nextPocketDepth = 0
+                    pocketWillUpdate = true
+                    "Disabled"
+                } else {
+                    val signedDepth = if (pocketSec.mode == "Broadband") -pocketSec.depthDb else pocketSec.depthDb
+                    val requestedName = pocketSec.sourceTrackName
+                    if (requestedName != null) {
+                        val candidates = song.tracks.filter { it.id != track.id && it.id != MASTER_TRACK_ID }
+                        val exact = candidates.filter { it.name == requestedName }
+                        val matches = exact.ifEmpty { candidates.filter { it.name.equals(requestedName, ignoreCase = true) } }
+                        when (matches.size) {
+                            1 -> {
+                                nextPocketSource = matches.single().id
+                                nextPocketDepth = signedDepth
+                                pocketWillUpdate = true
+                                "${pocketSec.mode} ${pocketSec.depthDb} dB ← ${matches.single().name}"
+                            }
+                            0 -> {
+                                warnings += "Vocal Pocket key track \"$requestedName\" was not found — Vocal Pocket left unchanged."
+                                "Left unchanged (missing \"$requestedName\")"
+                            }
+                            else -> {
+                                warnings += "Multiple tracks match \"$requestedName\" — Vocal Pocket left unchanged."
+                                "Left unchanged (ambiguous \"$requestedName\")"
+                            }
+                        }
+                    } else if (track.pocketSource > 0 && song.track(track.pocketSource) != null) {
+                        nextPocketSource = track.pocketSource
+                        nextPocketDepth = signedDepth
+                        pocketWillUpdate = true
+                        val existingName = song.track(track.pocketSource)?.name ?: "Track"
+                        "${pocketSec.mode} ${pocketSec.depthDb} dB ← $existingName"
+                    } else {
+                        warnings += "Vocal Pocket has no source_track_name and no existing key track — Vocal Pocket left unchanged."
+                        "Left unchanged (no source track)"
+                    }
+                }
+            }
+        }
+
+        // Check for orphaned FX automation lanes when replacing/remapping.
+        val orphaned = mutableListOf<String>()
+        if (mode != org.paw.app.model.NosFxApplyMode.SavePreset) {
+            val existingFxLanes = track.automation.filter { it.kind >= AUTO_FX_WET && it.kind != AUTO_INST_PARAM && it.points.isNotEmpty() }
+            if (existingFxLanes.isNotEmpty()) {
+                val remapped = track.remapChain(resultingChain)
+                for (lane in existingFxLanes) {
+                    val fx = track.effects.getOrNull(lane.slot)
+                    val id = fx?.pluginId ?: continue
+                    val occ = track.effects.take(lane.slot).count { it.pluginId == id }
+                    val newSlot = resultingChain.indices.filter { resultingChain[it].pluginId == id }.getOrNull(occ)
+                    val stillPresent = newSlot != null && remapped.any {
+                        it.kind == lane.kind && it.slot == newSlot && it.port == lane.port
+                    }
+                    if (!stillPresent) {
+                        val fxName = org.paw.app.model.NosFxCatalog.byId[id]?.name ?: id
+                        val paramName = if (lane.kind == AUTO_FX_WET) "Wet/Dry"
+                        else org.paw.app.model.NosFxCatalog.byId[id]?.params?.getOrNull(lane.port)?.label ?: "Param #${lane.port}"
+                        orphaned += "$fxName · $paramName (${lane.points.size} pts)"
+                    }
+                }
+            }
+        }
+
+        return NosFxImportPreview(
+            trackId = track.id,
+            trackName = track.name,
+            presetName = doc.name,
+            mode = mode,
+            resultingChain = resultingChain,
+            incomingEffects = doc.effects,
+            tuneSummary = tuneSummary,
+            pocketSummary = pocketSummary,
+            pocketSourceId = nextPocketSource,
+            pocketDepthSigned = nextPocketDepth,
+            pocketWillUpdate = pocketWillUpdate,
+            followKeyResult = nextFollowKey,
+            orphanedAutomation = orphaned,
+            warnings = warnings,
+            blockingError = blocking,
+        )
+    }
+
+    /**
+     * Atomically applies a validated NOSFX document to [trackId] as a single undoable/redoable edit.
+     * Leaves the project completely unchanged if validation/compatibility fails or orphaned automation
+     * is not confirmed.
+     */
+    internal fun applyNosFxImport(
+        trackId: Int,
+        doc: org.paw.app.model.NosFxDocument,
+        mode: org.paw.app.model.NosFxApplyMode,
+        allowDropOrphanedAutomation: Boolean = false,
+    ): Boolean {
+        if (mode == org.paw.app.model.NosFxApplyMode.SavePreset) return false
+        val track = song.track(trackId) ?: return false
+        val preview = previewNosFxImport(trackId, doc, mode)
+        if (!preview.canApply) {
+            message = preview.blockingError ?: "FX import blocked. Track unchanged."
+            return false
+        }
+        if (preview.orphanedAutomation.isNotEmpty() && !allowDropOrphanedAutomation) {
+            message = "Confirm removal of ${preview.orphanedAutomation.size} orphaned FX automation lane(s) before applying."
+            return false
+        }
+        val updated = track.copy(
+            effects = preview.resultingChain.map { it.copy(values = it.values.toList()) },
+            followKey = preview.followKeyResult,
+            pocketSource = if (preview.pocketWillUpdate) preview.pocketSourceId else track.pocketSource,
+            pocketDepth = if (preview.pocketWillUpdate) preview.pocketDepthSigned else track.pocketDepth,
+            automation = track.remapChain(preview.resultingChain),
+        )
+        if (updated == track) {
+            message = "FX chain already matches \"${doc.name}\""
+            return true
+        }
+        pushUndo()
+        commit(song.withTrack(updated), updated)
+        syncChain(updated)
+        val actionWord = if (mode == org.paw.app.model.NosFxApplyMode.Append) "Appended" else "Applied"
+        message = "$actionWord \"${doc.name}\" (${doc.effects.size} FX) to ${track.name}"
         return true
     }
 

@@ -18,10 +18,33 @@ enum class KeepAwakeMode { Off, FiveMinutes, On }
 
 class AppPrefs private constructor(private val prefs: SharedPreferences) {
 
-    /** Output route: "" = auto (interface, else phone), "phone", "usb:<name>". */
+    /** Output route: "" = System Default, else stable OutputDevice.key ("phone", "usb:<name>", "bt:<name>", ...). */
     var outputDevice: String
         get() = prefs.getString(KEY_OUTPUT_DEVICE, "") ?: ""
         set(value) = prefs.edit().putString(KEY_OUTPUT_DEVICE, value).apply()
+
+    /** Recording input route: "" = System Default, else stable InputEndpoint.key ("mic", "usb:<name>", "wired:<name>", "bt_in:<name>"). */
+    var inputDevice: String
+        get() = prefs.getString(KEY_INPUT_DEVICE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_INPUT_DEVICE, value).apply()
+
+    /** Reversible user recording alignment offset in ms (-300..+300), saved per input->output pair. */
+    fun manualOffsetMs(pairKey: String): Float =
+        prefs.getFloat("$KEY_MANUAL_OFFSET_MS:$pairKey", 0f).coerceIn(-300f, 300f)
+
+    fun setManualOffsetMs(pairKey: String, ms: Float) {
+        val clamped = ms.coerceIn(-300f, 300f)
+        prefs.edit().putFloat("$KEY_MANUAL_OFFSET_MS:$pairKey", clamped).apply()
+    }
+
+    /** Remember successful verified (inputKey->outputKey) combinations across sessions. */
+    fun verifiedRoutePairs(): Set<String> = readStringList(KEY_VERIFIED_ROUTE_PAIRS).toSet()
+
+    fun rememberVerifiedRoutePair(inKey: String, outKey: String) {
+        val pair = routePairKey(inKey, outKey)
+        val next = (listOf(pair) + readStringList(KEY_VERIFIED_ROUTE_PAIRS).filterNot { it == pair }).take(12)
+        prefs.edit().putString(KEY_VERIFIED_ROUTE_PAIRS, next.joinToString("\n")).apply()
+    }
 
     // Songs saved before click, count-in and mic boost moved into the song
     // carry none of the three; they open with what these keys last held.
@@ -215,6 +238,9 @@ class AppPrefs private constructor(private val prefs: SharedPreferences) {
         private const val KEY_FX_RECENTS = "fxRecents"
         private const val KEY_REC_BACKING_DIM_DB = "recBackingDimDb"
         private const val KEY_REC_MONITOR_BOOST_DB = "recMonitorBoostDb"
+        private const val KEY_INPUT_DEVICE = "inputDevice"
+        private const val KEY_MANUAL_OFFSET_MS = "manualRecOffsetMs"
+        private const val KEY_VERIFIED_ROUTE_PAIRS = "verifiedRoutePairs"
 
         /** Measured on the reference rig (Pixel 9a + M-Track Duo, ~10 ms @48k). */
         private const val DEFAULT_LATENCY_FRAMES = 480

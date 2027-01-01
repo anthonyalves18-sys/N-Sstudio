@@ -10,6 +10,7 @@ import org.paw.app.Engine
 import org.paw.app.ST_IN_CHANNELS
 import org.paw.app.ST_IN_DEVICE_ID
 import org.paw.app.ST_INPUT_OPEN
+import org.paw.app.ST_OUT_DEVICE_ID
 import org.paw.app.ST_OUTPUT_OPEN
 import org.paw.app.ST_PLAYHEAD
 import org.paw.app.ST_PREVIEW_POS
@@ -104,7 +105,40 @@ class ShadowEngine {
             takeFrames = mutableMapOf()
             recordResult = null
             metronome = null
+            lastInputId = 42
+            lastOutputId = 8
+            lastPreferMedia = false
+            overrideActualInId = null
+            overrideActualOutId = null
+            outSampleRate = 48000
+            outHwSampleRate = 48000
+            inSampleRate = 48000
+            inHwSampleRate = 48000
+            outBurstFrames = 192
+            inBurstFrames = 192
+            outLatencyMs = -1f
+            inLatencyMs = -1f
+            driftPpm = 0f
+            openStreamsError = ""
+            finishSyncCalled = false
         }
+
+        @Volatile var lastInputId: Int = 42
+        @Volatile var lastOutputId: Int = 8
+        @Volatile var lastPreferMedia: Boolean = false
+        @Volatile var overrideActualInId: Int? = null
+        @Volatile var overrideActualOutId: Int? = null
+        @Volatile var outSampleRate: Int = 48000
+        @Volatile var outHwSampleRate: Int = 48000
+        @Volatile var inSampleRate: Int = 48000
+        @Volatile var inHwSampleRate: Int = 48000
+        @Volatile var outBurstFrames: Int = 192
+        @Volatile var inBurstFrames: Int = 192
+        @Volatile var outLatencyMs: Float = -1f
+        @Volatile var inLatencyMs: Float = -1f
+        @Volatile var driftPpm: Float = 0f
+        @Volatile var openStreamsError: String = ""
+        @Volatile var finishSyncCalled: Boolean = false
     }
 
     /** Swallows the real init block's System.loadLibrary. */
@@ -115,14 +149,51 @@ class ShadowEngine {
     // ---- streams ----
 
     @Implementation
-    fun openStreams(inputDeviceId: Int, outputDeviceId: Int, sampleRate: Int, builtinMic: Boolean): String = ""
+    fun openStreams(
+        inputDeviceId: Int,
+        outputDeviceId: Int,
+        sampleRate: Int,
+        builtinMic: Boolean,
+        preferMediaOutput: Boolean,
+    ): String {
+        if (openStreamsError.isNotEmpty()) return openStreamsError
+        lastInputId = inputDeviceId
+        lastOutputId = outputDeviceId
+        lastPreferMedia = preferMediaOutput
+        inputOpen = inputDeviceId != 0
+        outputOpen = true
+        return ""
+    }
 
     @Implementation
     fun closeStreams() {
     }
 
     @Implementation
-    fun routeLatencyFrames(): Int = -1
+    fun routeLatencyFrames(): Int {
+        if (outLatencyMs <= 0f) return -1
+        val total = outLatencyMs + if (inLatencyMs > 0f) inLatencyMs else 0f
+        return (total * outSampleRate / 1000f + 0.5f).toInt()
+    }
+
+    @Implementation
+    fun routeDiagnostics(): FloatArray {
+        val actualOut = (overrideActualOutId ?: lastOutputId).toFloat()
+        val actualIn = if (inputOpen) (overrideActualInId ?: lastInputId).toFloat() else 0f
+        val total = if (outLatencyMs > 0f) outLatencyMs + if (inLatencyMs > 0f) inLatencyMs else 0f else -1f
+        return floatArrayOf(
+            actualOut, actualIn,
+            outSampleRate.toFloat(), outHwSampleRate.toFloat(),
+            if (inputOpen) inSampleRate.toFloat() else -1f,
+            if (inputOpen) inHwSampleRate.toFloat() else -1f,
+            outBurstFrames.toFloat(),
+            if (inputOpen) inBurstFrames.toFloat() else -1f,
+            outLatencyMs,
+            if (inputOpen) inLatencyMs else -1f,
+            total,
+            driftPpm,
+        )
+    }
 
     @Implementation
     fun setInputGain(gain: Float) {
@@ -186,6 +257,8 @@ class ShadowEngine {
 
     @Implementation
     fun transportStopAll() {
+        transport = 0
+        recording = false
     }
 
     @Implementation
@@ -244,7 +317,12 @@ class ShadowEngine {
     fun finishRecordAsync(keepRolling: Boolean): Boolean = false
 
     @Implementation
-    fun finishRecordSync(keepRolling: Boolean): Boolean = false
+    fun finishRecordSync(keepRolling: Boolean): Boolean {
+        finishSyncCalled = true
+        val had = recording || recordResult != null
+        recording = false
+        return had && recordResult != null
+    }
 
     @Implementation
     fun recordResultLongs(): LongArray = recordResult?.first ?: longArrayOf(0, 0, 1, 0)
@@ -269,8 +347,9 @@ class ShadowEngine {
         dst[ST_OUTPUT_OPEN] = if (outputOpen) 1L else 0L
         dst[ST_INPUT_OPEN] = if (inputOpen) 1L else 0L
         dst[ST_IN_CHANNELS] = inChannels.toLong()
-        dst[ST_IN_DEVICE_ID] = 42L
-        dst[ST_SAMPLE_RATE] = 48000L
+        dst[ST_IN_DEVICE_ID] = if (inputOpen) (overrideActualInId ?: lastInputId).toLong() else 0L
+        dst[ST_OUT_DEVICE_ID] = if (outputOpen) (overrideActualOutId ?: lastOutputId).toLong() else 0L
+        dst[ST_SAMPLE_RATE] = outSampleRate.toLong()
         dst[ST_PREVIEW_POS] = -1L
         dst[ST_REC_RESULT_READY] = if (recordResult != null) 1L else 0L
     }
@@ -477,7 +556,7 @@ private fun builtinCatalogJson(): String {
             plugin(
                 "nos_eq7","Parametric EQ",listOf(60f,150f,400f,1000f,2500f,6000f,12000f).flatMap { f -> listOf(
                     port("On",1f,0f,1f),port("Type",0f,0f,4f),port("Frequency (Hz)",f,20f,20000f,true),
-                    port("Gain (dB)",0f,-18f,18f),port("Q",1f,.1f,12f,true)) }),
+                    port("Gain (dB)",0f,-18f,18f),port("Q",1f,.3f,10f,true)) }),
             plugin(
                 "paw_eq3", "PAW 3-Band EQ",
                 listOf(
@@ -633,6 +712,52 @@ private fun builtinCatalogJson(): String {
                     port("Attack (ms)", 1.73f, 0.2f, 15.0f, log = true),
                     port("Release (ms)", 50.0f, 10.0f, 250.0f, log = true),
                     port("Listen", 0f, 0f, 1f, toggle = true),
+                ),
+            ),
+            plugin(
+                "nos_sat", "Saturation",
+                listOf(
+                    port("Drive (dB)", 6f, 0f, 24f),
+                    port("Output (dB)", -6f, -24f, 0f),
+                ),
+            ),
+            plugin(
+                "nos_dyneq", "Dynamic EQ",
+                listOf(
+                    port("Frequency (Hz)", 3556.56f, 20f, 20000f, log = true),
+                    port("Q", 2.19f, 0.4f, 12f, log = true),
+                    port("Max Gain (dB)", 0f, -18f, 12f),
+                    port("Threshold (dB)", -30f, -60f, 0f),
+                    port("Attack (ms)", 7.07f, 0.5f, 100f, log = true),
+                    port("Release (ms)", 70.71f, 10f, 500f, log = true),
+                    port("Response (%)", 50f, 0f, 100f),
+                    port("Output (dB)", 0f, -12f, 12f),
+                ),
+            ),
+            plugin(
+                "nos_formant", "Formant Shifter",
+                listOf(
+                    port("Formant Shift (st)", 0f, -6f, 6f),
+                    port("Character (%)", 50f, 0f, 100f),
+                    port("Warmth (dB)", 0f, -6f, 6f),
+                    port("Output (dB)", 0f, -12f, 12f),
+                ),
+            ),
+            plugin(
+                "nos_mbcomp", "Multiband Dynamics",
+                listOf(
+                    port("Low Xover (Hz)", 219.09f, 80f, 600f, log = true),
+                    port("High Xover (Hz)", 3098.39f, 1200f, 8000f, log = true),
+                    port("Low Thresh (dB)", -12f, -48f, 0f),
+                    port("Low Ratio (:1)", 1.78f, 1f, 10f, log = true),
+                    port("Low Gain (dB)", 0f, -12f, 12f),
+                    port("Mid Thresh (dB)", -12f, -48f, 0f),
+                    port("Mid Ratio (:1)", 1.78f, 1f, 10f, log = true),
+                    port("Mid Gain (dB)", 0f, -12f, 12f),
+                    port("High Thresh (dB)", -12f, -48f, 0f),
+                    port("High Ratio (:1)", 1.78f, 1f, 10f, log = true),
+                    port("High Gain (dB)", 0f, -12f, 12f),
+                    port("Output (dB)", 0f, -12f, 12f),
                 ),
             ),
             plugin(
